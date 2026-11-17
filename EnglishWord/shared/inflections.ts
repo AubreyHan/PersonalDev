@@ -91,6 +91,32 @@ export function tokenizeIntoSlots(targetText: string): SlotToken[] {
   return result;
 }
 
+/**
+ * 按空格分隔单词分组，确保短语仅在单词边界换行，绝不在单个单词内部截断串行；
+ * 连字符或撇号等单词内符号保留在同一单词分组中，并维持原始 token.index。
+ */
+export function groupTokensByWord(tokens: SlotToken[]): SlotToken[][] {
+  const groups: SlotToken[][] = [];
+  let currentGroup: SlotToken[] = [];
+
+  for (const token of tokens) {
+    if (!token.isSlot && /\s/.test(token.char)) {
+      if (currentGroup.length > 0) {
+        groups.push(currentGroup);
+        currentGroup = [];
+      }
+    } else {
+      currentGroup.push(token);
+    }
+  }
+
+  if (currentGroup.length > 0) {
+    groups.push(currentGroup);
+  }
+
+  return groups;
+}
+
 export interface ClozeSplitResult {
   before: string;
   matchedTarget: string;
