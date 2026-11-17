@@ -1,43 +1,70 @@
 import { create } from 'zustand';
 import { localDb } from '../db';
 import { triggerSync, saveLocalProgressUpdate } from '../db/syncEngine';
-import { initializeFirstStudyState, getTodayDateStr } from '@shared/ebbinghaus';
-import type { TeacherWord, StudentWordProgress, StudyCheckpoint } from '@shared/types';
+import {
+  initializeFirstStudyState,
+  isWordDueForReview,
+  getTodayDateStr,
+} from '@shared/ebbinghaus';
+import type { WordItem, StudyCheckpoint } from '@shared/types';
 
 interface StudyState {
-  words: TeacherWord[];
+  words: WordItem[];
+  allWordsPool: WordItem[];
+  totalLibraryCount: number;
+  todayDueReviewCount: number;
   currentIndex: number;
   currentSubStep: '1' | '2.1' | '2.2' | '2.3' | '2.4';
   checkpoint: StudyCheckpoint | null;
-  selectedTeacherId: string | 'all';
   isLoading: boolean;
   isCompletedAll: boolean;
 
   loadWordsAndProgress: () => Promise<void>;
-  setSelectedTeacherId: (tid: string | 'all') => void;
   startStudyWord: (index: number) => void;
   moveToSubStep: (step: '1' | '2.1' | '2.2' | '2.3' | '2.4') => void;
+  backToCognitiveStep: () => void;
   updateCheckpoint: (partial: Partial<StudyCheckpoint>) => void;
   completeCurrentWord: () => Promise<void>;
+  resetStore: () => void;
 }
 
-export const useStudyStore = create<StudyState>((set, get) => ({
-  words: [],
+const INITIAL_STATE = {
+  words: [] as WordItem[],
+  allWordsPool: [] as WordItem[],
+  totalLibraryCount: 0,
+  todayDueReviewCount: 0,
   currentIndex: 0,
-  currentSubStep: '1',
-  checkpoint: null,
-  selectedTeacherId: 'all',
+  currentSubStep: '1' as const,
+  checkpoint: null as StudyCheckpoint | null,
   isLoading: true,
   isCompletedAll: false,
+};
+
+export const useStudyStore = create<StudyState>((set, get) => ({
+  ...INITIAL_STATE,
 
   loadWordsAndProgress: async () => {
     set({ isLoading: true });
-    // 后台静默触发一次同步
-    triggerSync().catch(() => {});
 
+    const localWordCount = await localDb.words.count();
+    const isOnline = typeof navigator === 'undefined' || navigator.onLine;
+    if (localWordCount === 0 && isOnline) {
+      await triggerSync().catch(() => {});
+    } else {
+      triggerSync().catch(() => {});
+    }
+
+    const todayStr = getTodayDateStr();
     const allWords = await localDb.words.toArray();
     const allProgress = await localDb.progress.toArray();
     const progressMap = new Map(allProgress.map((p) => [p.normalizedText, p]));
+
+    let dueReviewCount = 0;
+    for (const p of allProgress) {
+      if (isWordDueForReview(p, todayStr)) {
+        dueReviewCount++;
+      }
+    }
 
     // 优先筛选未学或正在初学中的词条 (status === 'unlearned' || 'learning')
     const unlearnedWords = allWords.filter((w) => {
@@ -46,7 +73,14 @@ export const useStudyStore = create<StudyState>((set, get) => ({
     });
 
     if (unlearnedWords.length === 0) {
-      set({ words: allWords, isCompletedAll: true, isLoading: false });
+      set({
+        words: [],
+        allWordsPool: allWords,
+        totalLibraryCount: allWords.length,
+        todayDueReviewCount: dueReviewCount,
+        isCompletedAll: true,
+        isLoading: false,
+      });
       return;
     }
 
@@ -57,17 +91,15 @@ export const useStudyStore = create<StudyState>((set, get) => ({
 
     set({
       words: unlearnedWords,
+      allWordsPool: allWords,
+      totalLibraryCount: allWords.length,
+      todayDueReviewCount: dueReviewCount,
       currentIndex: 0,
       currentSubStep: savedCp?.step || '1',
       checkpoint: savedCp,
       isCompletedAll: false,
       isLoading: false,
     });
-  },
-
-  setSelectedTeacherId: (tid) => {
-    set({ selectedTeacherId: tid });
-    get().loadWordsAndProgress();
   },
 
   startStudyWord: (index) => {
@@ -96,10 +128,32 @@ export const useStudyStore = create<StudyState>((set, get) => ({
 
     set({ currentSubStep: step, checkpoint: newCp });
 
-    // 本地持久化子步骤断点
     saveLocalProgressUpdate(word.normalizedText, {
       status: 'learning',
       studyCheckpoint: newCp,
+    });
+  },
+
+  backToCognitiveStep: () => {
+    const { words, currentIndex, checkpoint } = get();
+    const word = words[currentIndex];
+    if (!word) return;
+
+    // FR-3.3: 退回步骤 1 重看后，重置当前项盲打已打遍数
+    const resetCp: StudyCheckpoint = {
+      step: '1',
+      dictationTargetIndex: checkpoint?.dictationTargetIndex ?? 0,
+      dictationRepCount: 0,
+      pronunciationPassCount: checkpoint?.pronunciationPassCount ?? 0,
+      clozeSentenceIndex: checkpoint?.clozeSentenceIndex ?? 0,
+      updatedAt: Date.now(),
+    };
+
+    set({ currentSubStep: '1', checkpoint: resetCp });
+
+    saveLocalProgressUpdate(word.normalizedText, {
+      status: 'learning',
+      studyCheckpoint: resetCp,
     });
   },
 
@@ -147,5 +201,9 @@ export const useStudyStore = create<StudyState>((set, get) => ({
     } else {
       set({ isCompletedAll: true });
     }
+  },
+
+  resetStore: () => {
+    set({ ...INITIAL_STATE });
   },
 }));

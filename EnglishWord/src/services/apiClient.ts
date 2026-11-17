@@ -1,5 +1,13 @@
 const TOKEN_KEY = 'english_word_token';
 const USER_KEY = 'english_word_user';
+const DB_OWNER_KEY = 'english_word_db_owner';
+
+let unauthorizedHandler: (() => void) | null = null;
+let isHandlingUnauthorized = false;
+
+export function registerUnauthorizedHandler(handler: () => void): void {
+  unauthorizedHandler = handler;
+}
 
 export function getStoredToken(): string | null {
   if (typeof localStorage === 'undefined') return null;
@@ -29,6 +37,21 @@ export function getStoredUser(): any | null {
   }
 }
 
+export function getStoredDbOwner(): string | null {
+  if (typeof localStorage === 'undefined') return null;
+  return localStorage.getItem(DB_OWNER_KEY);
+}
+
+export function setStoredDbOwner(userId: string): void {
+  if (typeof localStorage === 'undefined') return;
+  localStorage.setItem(DB_OWNER_KEY, userId);
+}
+
+export function clearStoredDbOwner(): void {
+  if (typeof localStorage === 'undefined') return;
+  localStorage.removeItem(DB_OWNER_KEY);
+}
+
 export async function apiRequest<T = any>(
   path: string,
   options: RequestInit = {}
@@ -50,6 +73,20 @@ export async function apiRequest<T = any>(
   });
 
   if (!response.ok) {
+    if (
+      response.status === 401 &&
+      !path.includes('/api/auth/login') &&
+      unauthorizedHandler &&
+      !isHandlingUnauthorized
+    ) {
+      isHandlingUnauthorized = true;
+      try {
+        unauthorizedHandler();
+      } finally {
+        isHandlingUnauthorized = false;
+      }
+    }
+
     let errBody: any;
     try {
       errBody = await response.json();
