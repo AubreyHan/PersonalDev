@@ -1,4 +1,4 @@
-import { StudentWordProgress, StudyStatus } from './types';
+import { UserWordProgress, StudyStatus } from './types';
 
 export const EBBINGHAUS_INTERVALS = [1, 2, 4, 7, 15, 30] as const;
 
@@ -20,7 +20,7 @@ export function addDays(dateStr: string, days: number): string {
  * 判断单词今天是否到期需要复习（支持未复习自然顺延：nextReviewDate <= todayDateStr）
  */
 export function isWordDueForReview(
-  progress: Pick<StudentWordProgress, 'status' | 'nextReviewDate'>,
+  progress: Pick<UserWordProgress, 'status' | 'nextReviewDate'>,
   todayDateStr: string = getTodayDateStr()
 ): boolean {
   if (progress.status !== 'reviewing' || !progress.nextReviewDate) {
@@ -40,6 +40,76 @@ export interface ReviewStateUpdateResult {
   lastErrorStep: '2.1' | '2.2' | '2.3' | '2.4' | null;
 }
 
+export interface ReviewPenaltyUpdateResult {
+  status: StudyStatus;
+  ebbinghausStage: number;
+  nextReviewDate: string;
+  errorCount: number;
+  stageResetCount: number;
+  lastErrorStep: '2.1' | '2.2' | '2.3' | '2.4' | null;
+}
+
+/**
+ * 复习出错或看提示触发惩罚：
+ * 立即将阶段重置回 Stage 1，并保持 nextReviewDate 为今天（强制完成当日队尾回炉重考）
+ */
+export function applyReviewPenaltyState(
+  current: Pick<UserWordProgress, 'errorCount' | 'stageResetCount'>,
+  errorStep: '2.1' | '2.2' | '2.3' | '2.4' | null = null,
+  todayDateStr: string = getTodayDateStr()
+): ReviewPenaltyUpdateResult {
+  return {
+    status: 'reviewing',
+    ebbinghausStage: 1,
+    nextReviewDate: todayDateStr,
+    errorCount: current.errorCount + 1,
+    stageResetCount: current.stageResetCount + 1,
+    lastErrorStep: errorStep,
+  };
+}
+
+/**
+ * 当日队尾回炉重考零错误通关：
+ * 保持阶段在 Stage 1（而非晋级 Stage 2），并将 nextReviewDate 设为明天 (+1 天)
+ */
+export function completeRequeuedReviewState(
+  current: Pick<
+    UserWordProgress,
+    'totalReviewCount' | 'errorCount' | 'stageResetCount' | 'lastErrorStep'
+  >,
+  todayDateStr: string = getTodayDateStr()
+): ReviewStateUpdateResult {
+  return {
+    status: 'reviewing',
+    ebbinghausStage: 1,
+    nextReviewDate: addDays(todayDateStr, EBBINGHAUS_INTERVALS[0]),
+    lastReviewedDate: todayDateStr,
+    totalReviewCount: current.totalReviewCount + 1,
+    errorCount: current.errorCount,
+    stageResetCount: current.stageResetCount,
+    lastErrorStep: current.lastErrorStep,
+  };
+}
+
+/**
+ * 已掌握词库随机抽查零错误通关：维持 mastered 状态并累加抽查复习次数
+ */
+export function completeSpotCheckPassState(
+  current: Pick<UserWordProgress, 'totalReviewCount' | 'errorCount' | 'stageResetCount'>,
+  todayDateStr: string = getTodayDateStr()
+): ReviewStateUpdateResult {
+  return {
+    status: 'mastered',
+    ebbinghausStage: 6,
+    nextReviewDate: null,
+    lastReviewedDate: todayDateStr,
+    totalReviewCount: current.totalReviewCount + 1,
+    errorCount: current.errorCount,
+    stageResetCount: current.stageResetCount,
+    lastErrorStep: null,
+  };
+}
+
 /**
  * 计算复习完成后的下一阶段状态：
  * - passedWithoutError = true：若 stage < 6 则 stage+1 并计算下次日期；若已是 stage 6 则标记为 mastered
@@ -47,7 +117,7 @@ export interface ReviewStateUpdateResult {
  */
 export function calculateNextReviewState(
   current: Pick<
-    StudentWordProgress,
+    UserWordProgress,
     'status' | 'ebbinghausStage' | 'totalReviewCount' | 'errorCount' | 'stageResetCount'
   >,
   passedWithoutError: boolean,
@@ -105,7 +175,7 @@ export function calculateNextReviewState(
 export function initializeFirstStudyState(
   todayDateStr: string = getTodayDateStr()
 ): Pick<
-  StudentWordProgress,
+  UserWordProgress,
   'status' | 'ebbinghausStage' | 'nextReviewDate' | 'studyCheckpoint'
 > {
   return {

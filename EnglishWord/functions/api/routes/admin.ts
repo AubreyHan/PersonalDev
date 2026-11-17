@@ -11,7 +11,7 @@ adminRouter.use('*', authMiddleware, requireRole('admin'));
 const DEFAULT_NEW_USER_PASSWORD = 'passw0rd';
 
 /**
- * 获取所有普通用户列表及其词条数、已掌握数、最近活跃时间
+ * 获取所有普通用户列表及其词条数、复习中数、已掌握数、最近活跃时间
  */
 adminRouter.get('/users', async (c) => {
   const db = c.env.DB;
@@ -19,6 +19,7 @@ adminRouter.get('/users', async (c) => {
     .prepare(
       `SELECT u.id, u.username, u.display_name as displayName, u.role, u.created_at as createdAt,
               (SELECT COUNT(*) FROM user_words uw WHERE uw.user_id = u.id) as wordCount,
+              (SELECT COUNT(*) FROM user_word_progress uwp WHERE uwp.user_id = u.id AND uwp.status IN ('learning', 'reviewing')) as reviewingCount,
               (SELECT COUNT(*) FROM user_word_progress uwp WHERE uwp.user_id = u.id AND uwp.status = 'mastered') as masteredCount,
               (SELECT MAX(last_studied_at) FROM user_word_progress uwp WHERE uwp.user_id = u.id) as lastActiveAt
        FROM users u
@@ -32,6 +33,7 @@ adminRouter.get('/users', async (c) => {
       role: string;
       createdAt: number;
       wordCount: number;
+      reviewingCount: number;
       masteredCount: number;
       lastActiveAt: number | null;
     }>();
@@ -47,11 +49,22 @@ adminRouter.post('/users', async (c) => {
   const body = await c.req.json().catch(() => ({}));
   const { username, displayName } = body;
 
-  if (!username) {
+  if (!username || typeof username !== 'string') {
     return c.json({ error: 'BAD_REQUEST', message: '用户名不能为空' }, 400);
   }
 
   const trimmedUsername = username.trim();
+  if (!/^[a-zA-Z0-9_.-]{2,32}$/.test(trimmedUsername)) {
+    return c.json(
+      { error: 'BAD_REQUEST', message: '用户名需为 2~32 位字母、数字、下划线、点或短横线' },
+      400
+    );
+  }
+
+  if (trimmedUsername.toLowerCase() === 'admin') {
+    return c.json({ error: 'BAD_REQUEST', message: '该用户名已被系统保留' }, 400);
+  }
+
   const existing = await db
     .prepare('SELECT id FROM users WHERE username = ?')
     .bind(trimmedUsername)

@@ -15,6 +15,25 @@ export function isHomophoneMatch(
   return homophones.some((h) => normalizeText(h) === normInput);
 }
 
+/**
+ * 判断已键入的前缀是否为合法同音异义词的前缀（用于盲打听写时识别并允许键入同音词）
+ */
+export function isHomophonePrefix(
+  prefix: string,
+  target: string,
+  homophones: string[] = []
+): boolean {
+  const normPrefix = normalizeText(prefix);
+  const normTarget = normalizeText(target);
+
+  if (!normPrefix) return false;
+
+  return homophones.some((h) => {
+    const normH = normalizeText(h);
+    return normH !== normTarget && normH.startsWith(normPrefix);
+  });
+}
+
 export function levenshteinDistance(s1: string, s2: string): number {
   const m = s1.length;
   const n = s2.length;

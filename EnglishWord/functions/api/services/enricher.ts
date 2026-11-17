@@ -1,5 +1,60 @@
-import { TeacherWord, WordExample, WordInflections, WordMeaning } from '../../../shared/types';
+import { WordItem, WordExample, WordInflections, WordMeaning } from '../../../shared/types';
 import { normalizeText } from '../../../shared/inflections';
+
+const IRREGULAR_VERBS: Record<string, Partial<WordInflections>> = {
+  be: { thirdPerson: 'is', presentParticiple: 'being', pastTense: 'was', pastParticiple: 'been' },
+  have: { thirdPerson: 'has', presentParticiple: 'having', pastTense: 'had', pastParticiple: 'had' },
+  do: { thirdPerson: 'does', presentParticiple: 'doing', pastTense: 'did', pastParticiple: 'done' },
+  go: { thirdPerson: 'goes', presentParticiple: 'going', pastTense: 'went', pastParticiple: 'gone' },
+  run: { plural: 'runs', thirdPerson: 'runs', presentParticiple: 'running', pastTense: 'ran', pastParticiple: 'run' },
+  give: { thirdPerson: 'gives', presentParticiple: 'giving', pastTense: 'gave', pastParticiple: 'given' },
+  take: { thirdPerson: 'takes', presentParticiple: 'taking', pastTense: 'took', pastParticiple: 'taken' },
+  write: { thirdPerson: 'writes', presentParticiple: 'writing', pastTense: 'wrote', pastParticiple: 'written' },
+  see: { thirdPerson: 'sees', presentParticiple: 'seeing', pastTense: 'saw', pastParticiple: 'seen' },
+  eat: { thirdPerson: 'eats', presentParticiple: 'eating', pastTense: 'ate', pastParticiple: 'eaten' },
+  make: { thirdPerson: 'makes', presentParticiple: 'making', pastTense: 'made', pastParticiple: 'made' },
+  come: { thirdPerson: 'comes', presentParticiple: 'coming', pastTense: 'came', pastParticiple: 'come' },
+  get: { thirdPerson: 'gets', presentParticiple: 'getting', pastTense: 'got', pastParticiple: 'gotten' },
+  know: { thirdPerson: 'knows', presentParticiple: 'knowing', pastTense: 'knew', pastParticiple: 'known' },
+  think: { thirdPerson: 'thinks', presentParticiple: 'thinking', pastTense: 'thought', pastParticiple: 'thought' },
+  buy: { thirdPerson: 'buys', presentParticiple: 'buying', pastTense: 'bought', pastParticiple: 'bought' },
+  bring: { thirdPerson: 'brings', presentParticiple: 'bringing', pastTense: 'brought', pastParticiple: 'brought' },
+  catch: { thirdPerson: 'catches', presentParticiple: 'catching', pastTense: 'caught', pastParticiple: 'caught' },
+  teach: { thirdPerson: 'teaches', presentParticiple: 'teaching', pastTense: 'taught', pastParticiple: 'taught' },
+  speak: { thirdPerson: 'speaks', presentParticiple: 'speaking', pastTense: 'spoke', pastParticiple: 'spoken' },
+  break: { plural: 'breaks', thirdPerson: 'breaks', presentParticiple: 'breaking', pastTense: 'broke', pastParticiple: 'broken' },
+  choose: { thirdPerson: 'chooses', presentParticiple: 'choosing', pastTense: 'chose', pastParticiple: 'chosen' },
+  keep: { thirdPerson: 'keeps', presentParticiple: 'keeping', pastTense: 'kept', pastParticiple: 'kept' },
+  leave: { thirdPerson: 'leaves', presentParticiple: 'leaving', pastTense: 'left', pastParticiple: 'left' },
+  feel: { thirdPerson: 'feels', presentParticiple: 'feeling', pastTense: 'felt', pastParticiple: 'felt' },
+  find: { thirdPerson: 'finds', presentParticiple: 'finding', pastTense: 'found', pastParticiple: 'found' },
+  lose: { thirdPerson: 'loses', presentParticiple: 'losing', pastTense: 'lost', pastParticiple: 'lost' },
+  pay: { thirdPerson: 'pays', presentParticiple: 'paying', pastTense: 'paid', pastParticiple: 'paid' },
+  say: { thirdPerson: 'says', presentParticiple: 'saying', pastTense: 'said', pastParticiple: 'said' },
+  sell: { thirdPerson: 'sells', presentParticiple: 'selling', pastTense: 'sold', pastParticiple: 'sold' },
+  send: { thirdPerson: 'sends', presentParticiple: 'sending', pastTense: 'sent', pastParticiple: 'sent' },
+  spend: { thirdPerson: 'spends', presentParticiple: 'spending', pastTense: 'spent', pastParticiple: 'spent' },
+  stand: { plural: 'stands', thirdPerson: 'stands', presentParticiple: 'standing', pastTense: 'stood', pastParticiple: 'stood' },
+  tell: { thirdPerson: 'tells', presentParticiple: 'telling', pastTense: 'told', pastParticiple: 'told' },
+  understand: { thirdPerson: 'understands', presentParticiple: 'understanding', pastTense: 'understood', pastParticiple: 'understood' },
+  win: { plural: 'wins', thirdPerson: 'wins', presentParticiple: 'winning', pastTense: 'won', pastParticiple: 'won' },
+  put: { thirdPerson: 'puts', presentParticiple: 'putting', pastTense: 'put', pastParticiple: 'put' },
+  cut: { plural: 'cuts', thirdPerson: 'cuts', presentParticiple: 'cutting', pastTense: 'cut', pastParticiple: 'cut' },
+  read: { thirdPerson: 'reads', presentParticiple: 'reading', pastTense: 'read', pastParticiple: 'read' },
+  hear: { thirdPerson: 'hears', presentParticiple: 'hearing', pastTense: 'heard', pastParticiple: 'heard' },
+  meet: { thirdPerson: 'meets', presentParticiple: 'meeting', pastTense: 'met', pastParticiple: 'met' },
+  sit: { thirdPerson: 'sits', presentParticiple: 'sitting', pastTense: 'sat', pastParticiple: 'sat' },
+  sleep: { thirdPerson: 'sleeps', presentParticiple: 'sleeping', pastTense: 'slept', pastParticiple: 'slept' },
+  wear: { thirdPerson: 'wears', presentParticiple: 'wearing', pastTense: 'wore', pastParticiple: 'worn' },
+  fly: { plural: 'flies', thirdPerson: 'flies', presentParticiple: 'flying', pastTense: 'flew', pastParticiple: 'flown' },
+  draw: { thirdPerson: 'draws', presentParticiple: 'drawing', pastTense: 'drew', pastParticiple: 'drawn' },
+  grow: { thirdPerson: 'grows', presentParticiple: 'growing', pastTense: 'grew', pastParticiple: 'grown' },
+  throw: { thirdPerson: 'throws', presentParticiple: 'throwing', pastTense: 'threw', pastParticiple: 'thrown' },
+  begin: { thirdPerson: 'begins', presentParticiple: 'beginning', pastTense: 'began', pastParticiple: 'begun' },
+  drink: { plural: 'drinks', thirdPerson: 'drinks', presentParticiple: 'drinking', pastTense: 'drank', pastParticiple: 'drunk' },
+  sing: { thirdPerson: 'sings', presentParticiple: 'singing', pastTense: 'sang', pastParticiple: 'sung' },
+  swim: { thirdPerson: 'swims', presentParticiple: 'swimming', pastTense: 'swam', pastParticiple: 'swum' },
+};
 
 const COMMON_HOMOPHONE_MAP: Record<string, string[]> = {
   right: ['write', 'rite'],
@@ -118,22 +173,24 @@ function heuristicSyllableSplit(word: string): string {
     });
 }
 
+const NON_VERB_PHRASE_PREFIXES = new Set([
+  'a', 'an', 'the', 'in', 'on', 'at', 'of', 'by', 'for', 'to', 'with', 'from', 'as', 'into', 'out', 'off', 'up', 'down',
+]);
+
 /**
  * 规则推导常见动词/名词词形变化
  */
 export function deriveInflections(word: string): WordInflections {
   const norm = normalizeText(word);
-  if (norm === 'be') {
-    return {
-      thirdPerson: 'is',
-      presentParticiple: 'being',
-      pastTense: 'was',
-      pastParticiple: 'been',
-    };
+  if (IRREGULAR_VERBS[norm]) {
+    return { ...IRREGULAR_VERBS[norm] };
   }
   if (norm.includes(' ')) {
-    const parts = norm.split(' ');
+    const parts = norm.split(/\s+/);
     const first = parts[0];
+    if (NON_VERB_PHRASE_PREFIXES.has(first)) {
+      return {};
+    }
     const rest = parts.slice(1).join(' ');
     const firstInf = deriveInflections(first);
     return {
@@ -195,8 +252,8 @@ export function deriveInflections(word: string): WordInflections {
 }
 
 export type EnrichedWordResult = Omit<
-  TeacherWord,
-  'id' | 'teacherId' | 'teacherName' | 'createdAt' | 'updatedAt'
+  WordItem,
+  'id' | 'userId' | 'createdAt' | 'updatedAt'
 >;
 
 function findTargetInSentence(sentence: string, targetText: string, inflections: WordInflections): string {

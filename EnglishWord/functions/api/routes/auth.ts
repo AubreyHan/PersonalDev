@@ -53,7 +53,7 @@ authRouter.post('/login', async (c) => {
       username: string;
       display_name: string;
       password_hash: string;
-      role: 'admin' | 'teacher' | 'student';
+      role: string;
     }>();
 
   if (!user) {
@@ -69,7 +69,7 @@ authRouter.post('/login', async (c) => {
     id: user.id,
     username: user.username,
     displayName: user.display_name,
-    role: user.role,
+    role: (user.role === 'admin' ? 'admin' : 'user') as 'admin' | 'user',
   };
 
   const token = await signJwt(authUser, c.env.JWT_SECRET);
