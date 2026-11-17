@@ -1,7 +1,7 @@
 import { localDb } from './index';
 import { apiRequest, getStoredToken, getStoredUser } from '../services/apiClient';
 import { prefetchWordAudio } from './audioCache';
-import type { StudentWordProgress } from '../../shared/types';
+import type { UserWordProgress } from '../../shared/types';
 
 let isSyncing = false;
 
@@ -12,7 +12,7 @@ export async function triggerSync(): Promise<void> {
   const token = getStoredToken();
   const user = getStoredUser();
 
-  if (!token || !user || user.role !== 'student' || !navigator.onLine) {
+  if (!token || !user || user.role === 'admin' || !navigator.onLine) {
     return;
   }
 
@@ -24,7 +24,7 @@ export async function triggerSync(): Promise<void> {
     const outboxItems = await localDb.syncOutbox.toArray();
     if (outboxItems.length > 0) {
       const updates = outboxItems.map((item) => item.payload);
-      await apiRequest('/api/student/sync/push', {
+      await apiRequest('/api/sync/push', {
         method: 'POST',
         body: JSON.stringify({ updates }),
       });
@@ -34,18 +34,24 @@ export async function triggerSync(): Promise<void> {
     }
 
     // 2. 从服务端 Pull 最新词条和云端进度
-    const pullData = await apiRequest('/api/student/sync/pull');
+    const pullData = await apiRequest('/api/sync/pull');
     const { words, progress } = pullData;
 
-    if (Array.isArray(words) && words.length > 0) {
-      await localDb.words.bulkPut(words);
-      // 收集发音音频链接，后台静默预缓存
-      const audioUrls = words.map((w: any) => w.audioUsUrl).filter(Boolean);
-      prefetchWordAudio(audioUrls);
+    if (Array.isArray(words)) {
+      await localDb.words.clear();
+      if (words.length > 0) {
+        await localDb.words.bulkPut(words);
+        // 收集发音音频链接，后台静默预缓存
+        const audioUrls = words.map((w: any) => w.audioUsUrl).filter(Boolean);
+        prefetchWordAudio(audioUrls);
+      }
     }
 
-    if (Array.isArray(progress) && progress.length > 0) {
-      await localDb.progress.bulkPut(progress);
+    if (Array.isArray(progress)) {
+      await localDb.progress.clear();
+      if (progress.length > 0) {
+        await localDb.progress.bulkPut(progress);
+      }
     }
   } catch (err) {
     console.warn('[SyncEngine] 同步发生波动，将在网络稳定后重试', err);
@@ -59,12 +65,13 @@ export async function triggerSync(): Promise<void> {
  */
 export async function saveLocalProgressUpdate(
   normalizedText: string,
-  update: Partial<StudentWordProgress>
+  update: Partial<UserWordProgress>
 ): Promise<void> {
   const existing = await localDb.progress.get(normalizedText);
   const now = Date.now();
 
-  const merged: StudentWordProgress = {
+  const merged: UserWordProgress = {
+    userId: existing?.userId || getStoredUser()?.id || '',
     studentId: existing?.studentId || getStoredUser()?.id || '',
     normalizedText,
     status: update.status ?? existing?.status ?? 'unlearned',
