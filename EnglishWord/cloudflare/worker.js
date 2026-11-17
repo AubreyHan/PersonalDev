@@ -2649,7 +2649,7 @@ authRouter.post("/login", async (c) => {
     id: user.id,
     username: user.username,
     displayName: user.display_name,
-    role: user.role
+    role: user.role === "admin" ? "admin" : "user"
   };
   const token = await signJwt(authUser, c.env.JWT_SECRET);
   return c.json({
@@ -2695,6 +2695,7 @@ adminRouter.get("/users", async (c) => {
   const users = await db.prepare(
     `SELECT u.id, u.username, u.display_name as displayName, u.role, u.created_at as createdAt,
               (SELECT COUNT(*) FROM user_words uw WHERE uw.user_id = u.id) as wordCount,
+              (SELECT COUNT(*) FROM user_word_progress uwp WHERE uwp.user_id = u.id AND uwp.status IN ('learning', 'reviewing')) as reviewingCount,
               (SELECT COUNT(*) FROM user_word_progress uwp WHERE uwp.user_id = u.id AND uwp.status = 'mastered') as masteredCount,
               (SELECT MAX(last_studied_at) FROM user_word_progress uwp WHERE uwp.user_id = u.id) as lastActiveAt
        FROM users u
@@ -2707,10 +2708,19 @@ adminRouter.post("/users", async (c) => {
   const db = c.env.DB;
   const body = await c.req.json().catch(() => ({}));
   const { username, displayName } = body;
-  if (!username) {
+  if (!username || typeof username !== "string") {
     return c.json({ error: "BAD_REQUEST", message: "\u7528\u6237\u540D\u4E0D\u80FD\u4E3A\u7A7A" }, 400);
   }
   const trimmedUsername = username.trim();
+  if (!/^[a-zA-Z0-9_.-]{2,32}$/.test(trimmedUsername)) {
+    return c.json(
+      { error: "BAD_REQUEST", message: "\u7528\u6237\u540D\u9700\u4E3A 2~32 \u4F4D\u5B57\u6BCD\u3001\u6570\u5B57\u3001\u4E0B\u5212\u7EBF\u3001\u70B9\u6216\u77ED\u6A2A\u7EBF" },
+      400
+    );
+  }
+  if (trimmedUsername.toLowerCase() === "admin") {
+    return c.json({ error: "BAD_REQUEST", message: "\u8BE5\u7528\u6237\u540D\u5DF2\u88AB\u7CFB\u7EDF\u4FDD\u7559" }, 400);
+  }
   const existing = await db.prepare("SELECT id FROM users WHERE username = ?").bind(trimmedUsername).first();
   if (existing) {
     return c.json({ error: "USERNAME_EXISTS", message: "\u8BE5\u7528\u6237\u540D\u5DF2\u5B58\u5728" }, 409);
@@ -2769,8 +2779,74 @@ adminRouter.delete("/users/:userId", async (c) => {
 function normalizeText(text) {
   return text.trim().toLowerCase();
 }
+var INFLECTION_META = [
+  { key: "plural", label: "\u590D\u6570" },
+  { key: "thirdPerson", label: "\u7B2C\u4E09\u4EBA\u79F0\u5355\u6570" },
+  { key: "presentParticiple", label: "\u73B0\u5728\u5206\u8BCD" },
+  { key: "pastTense", label: "\u8FC7\u53BB\u5F0F" },
+  { key: "pastParticiple", label: "\u8FC7\u53BB\u5206\u8BCD" },
+  { key: "comparative", label: "\u6BD4\u8F83\u7EA7" },
+  { key: "superlative", label: "\u6700\u9AD8\u7EA7" }
+];
+var INFLECTION_LABEL_MAP = Object.fromEntries(
+  INFLECTION_META.map((m) => [m.key, m.label])
+);
 
 // functions/api/services/enricher.ts
+var IRREGULAR_VERBS = {
+  be: { thirdPerson: "is", presentParticiple: "being", pastTense: "was", pastParticiple: "been" },
+  have: { thirdPerson: "has", presentParticiple: "having", pastTense: "had", pastParticiple: "had" },
+  do: { thirdPerson: "does", presentParticiple: "doing", pastTense: "did", pastParticiple: "done" },
+  go: { thirdPerson: "goes", presentParticiple: "going", pastTense: "went", pastParticiple: "gone" },
+  run: { plural: "runs", thirdPerson: "runs", presentParticiple: "running", pastTense: "ran", pastParticiple: "run" },
+  give: { thirdPerson: "gives", presentParticiple: "giving", pastTense: "gave", pastParticiple: "given" },
+  take: { thirdPerson: "takes", presentParticiple: "taking", pastTense: "took", pastParticiple: "taken" },
+  write: { thirdPerson: "writes", presentParticiple: "writing", pastTense: "wrote", pastParticiple: "written" },
+  see: { thirdPerson: "sees", presentParticiple: "seeing", pastTense: "saw", pastParticiple: "seen" },
+  eat: { thirdPerson: "eats", presentParticiple: "eating", pastTense: "ate", pastParticiple: "eaten" },
+  make: { thirdPerson: "makes", presentParticiple: "making", pastTense: "made", pastParticiple: "made" },
+  come: { thirdPerson: "comes", presentParticiple: "coming", pastTense: "came", pastParticiple: "come" },
+  get: { thirdPerson: "gets", presentParticiple: "getting", pastTense: "got", pastParticiple: "gotten" },
+  know: { thirdPerson: "knows", presentParticiple: "knowing", pastTense: "knew", pastParticiple: "known" },
+  think: { thirdPerson: "thinks", presentParticiple: "thinking", pastTense: "thought", pastParticiple: "thought" },
+  buy: { thirdPerson: "buys", presentParticiple: "buying", pastTense: "bought", pastParticiple: "bought" },
+  bring: { thirdPerson: "brings", presentParticiple: "bringing", pastTense: "brought", pastParticiple: "brought" },
+  catch: { thirdPerson: "catches", presentParticiple: "catching", pastTense: "caught", pastParticiple: "caught" },
+  teach: { thirdPerson: "teaches", presentParticiple: "teaching", pastTense: "taught", pastParticiple: "taught" },
+  speak: { thirdPerson: "speaks", presentParticiple: "speaking", pastTense: "spoke", pastParticiple: "spoken" },
+  break: { plural: "breaks", thirdPerson: "breaks", presentParticiple: "breaking", pastTense: "broke", pastParticiple: "broken" },
+  choose: { thirdPerson: "chooses", presentParticiple: "choosing", pastTense: "chose", pastParticiple: "chosen" },
+  keep: { thirdPerson: "keeps", presentParticiple: "keeping", pastTense: "kept", pastParticiple: "kept" },
+  leave: { thirdPerson: "leaves", presentParticiple: "leaving", pastTense: "left", pastParticiple: "left" },
+  feel: { thirdPerson: "feels", presentParticiple: "feeling", pastTense: "felt", pastParticiple: "felt" },
+  find: { thirdPerson: "finds", presentParticiple: "finding", pastTense: "found", pastParticiple: "found" },
+  lose: { thirdPerson: "loses", presentParticiple: "losing", pastTense: "lost", pastParticiple: "lost" },
+  pay: { thirdPerson: "pays", presentParticiple: "paying", pastTense: "paid", pastParticiple: "paid" },
+  say: { thirdPerson: "says", presentParticiple: "saying", pastTense: "said", pastParticiple: "said" },
+  sell: { thirdPerson: "sells", presentParticiple: "selling", pastTense: "sold", pastParticiple: "sold" },
+  send: { thirdPerson: "sends", presentParticiple: "sending", pastTense: "sent", pastParticiple: "sent" },
+  spend: { thirdPerson: "spends", presentParticiple: "spending", pastTense: "spent", pastParticiple: "spent" },
+  stand: { plural: "stands", thirdPerson: "stands", presentParticiple: "standing", pastTense: "stood", pastParticiple: "stood" },
+  tell: { thirdPerson: "tells", presentParticiple: "telling", pastTense: "told", pastParticiple: "told" },
+  understand: { thirdPerson: "understands", presentParticiple: "understanding", pastTense: "understood", pastParticiple: "understood" },
+  win: { plural: "wins", thirdPerson: "wins", presentParticiple: "winning", pastTense: "won", pastParticiple: "won" },
+  put: { thirdPerson: "puts", presentParticiple: "putting", pastTense: "put", pastParticiple: "put" },
+  cut: { plural: "cuts", thirdPerson: "cuts", presentParticiple: "cutting", pastTense: "cut", pastParticiple: "cut" },
+  read: { thirdPerson: "reads", presentParticiple: "reading", pastTense: "read", pastParticiple: "read" },
+  hear: { thirdPerson: "hears", presentParticiple: "hearing", pastTense: "heard", pastParticiple: "heard" },
+  meet: { thirdPerson: "meets", presentParticiple: "meeting", pastTense: "met", pastParticiple: "met" },
+  sit: { thirdPerson: "sits", presentParticiple: "sitting", pastTense: "sat", pastParticiple: "sat" },
+  sleep: { thirdPerson: "sleeps", presentParticiple: "sleeping", pastTense: "slept", pastParticiple: "slept" },
+  wear: { thirdPerson: "wears", presentParticiple: "wearing", pastTense: "wore", pastParticiple: "worn" },
+  fly: { plural: "flies", thirdPerson: "flies", presentParticiple: "flying", pastTense: "flew", pastParticiple: "flown" },
+  draw: { thirdPerson: "draws", presentParticiple: "drawing", pastTense: "drew", pastParticiple: "drawn" },
+  grow: { thirdPerson: "grows", presentParticiple: "growing", pastTense: "grew", pastParticiple: "grown" },
+  throw: { thirdPerson: "throws", presentParticiple: "throwing", pastTense: "threw", pastParticiple: "thrown" },
+  begin: { thirdPerson: "begins", presentParticiple: "beginning", pastTense: "began", pastParticiple: "begun" },
+  drink: { plural: "drinks", thirdPerson: "drinks", presentParticiple: "drinking", pastTense: "drank", pastParticiple: "drunk" },
+  sing: { thirdPerson: "sings", presentParticiple: "singing", pastTense: "sang", pastParticiple: "sung" },
+  swim: { thirdPerson: "swims", presentParticiple: "swimming", pastTense: "swam", pastParticiple: "swum" }
+};
 var COMMON_HOMOPHONE_MAP = {
   right: ["write", "rite"],
   write: ["right", "rite"],
@@ -2862,19 +2938,37 @@ function heuristicSyllableSplit(word) {
     return `${p1}${p2}\xB7${p3}${p4}`;
   });
 }
+var NON_VERB_PHRASE_PREFIXES = /* @__PURE__ */ new Set([
+  "a",
+  "an",
+  "the",
+  "in",
+  "on",
+  "at",
+  "of",
+  "by",
+  "for",
+  "to",
+  "with",
+  "from",
+  "as",
+  "into",
+  "out",
+  "off",
+  "up",
+  "down"
+]);
 function deriveInflections(word) {
   const norm = normalizeText(word);
-  if (norm === "be") {
-    return {
-      thirdPerson: "is",
-      presentParticiple: "being",
-      pastTense: "was",
-      pastParticiple: "been"
-    };
+  if (IRREGULAR_VERBS[norm]) {
+    return { ...IRREGULAR_VERBS[norm] };
   }
   if (norm.includes(" ")) {
-    const parts = norm.split(" ");
+    const parts = norm.split(/\s+/);
     const first = parts[0];
+    if (NON_VERB_PHRASE_PREFIXES.has(first)) {
+      return {};
+    }
     const rest = parts.slice(1).join(" ");
     const firstInf = deriveInflections(first);
     return {
@@ -3145,36 +3239,10 @@ function getTodayDateStr(date = /* @__PURE__ */ new Date()) {
 // functions/api/routes/words.ts
 var wordsRouter = new Hono3();
 wordsRouter.use("*", authMiddleware);
-wordsRouter.post("/enrich", async (c) => {
-  const body = await c.req.json().catch(() => ({}));
-  const { text } = body;
-  if (!text || typeof text !== "string") {
-    return c.json({ error: "BAD_REQUEST", message: "\u8BF7\u8F93\u5165\u8981\u8865\u5168\u7684\u5355\u8BCD\u6216\u8BCD\u7EC4" }, 400);
-  }
-  const enriched = await enrichWord(text, c.env.AI);
-  return c.json({ word: enriched });
-});
-wordsRouter.get("/", async (c) => {
-  const db = c.env.DB;
-  const user = c.get("user");
-  const query = c.req.query("q")?.toLowerCase();
-  const tag2 = c.req.query("tag");
-  let sql = "SELECT * FROM user_words WHERE user_id = ?";
-  const params = [user.id];
-  if (query) {
-    sql += " AND (normalized_text LIKE ? OR meanings_json LIKE ?)";
-    params.push(`%${query}%`, `%${query}%`);
-  }
-  if (tag2) {
-    sql += " AND tags_json LIKE ?";
-    params.push(`%"${tag2}"%`);
-  }
-  sql += " ORDER BY created_at DESC";
-  const rows = await db.prepare(sql).bind(...params).all();
-  const words = rows.results.map((r) => ({
+function mapRowToWordItem(r) {
+  return {
     id: r.id,
     userId: r.user_id,
-    teacherId: r.user_id,
     text: r.text,
     normalizedText: r.normalized_text,
     syllables: r.syllables,
@@ -3189,30 +3257,46 @@ wordsRouter.get("/", async (c) => {
     tags: JSON.parse(r.tags_json || "[]"),
     createdAt: r.created_at,
     updatedAt: r.updated_at
-  }));
+  };
+}
+wordsRouter.post("/enrich", async (c) => {
+  const body = await c.req.json().catch(() => ({}));
+  const { text } = body;
+  if (!text || typeof text !== "string" || !text.trim()) {
+    return c.json({ error: "BAD_REQUEST", message: "\u8BF7\u8F93\u5165\u8981\u8865\u5168\u7684\u5355\u8BCD\u6216\u8BCD\u7EC4" }, 400);
+  }
+  const enriched = await enrichWord(text, c.env.AI);
+  return c.json({ word: enriched });
+});
+wordsRouter.get("/", async (c) => {
+  const db = c.env.DB;
+  const user = c.get("user");
+  const query = c.req.query("q")?.trim().toLowerCase();
+  const tag2 = c.req.query("tag")?.trim();
+  let sql = "SELECT * FROM user_words WHERE user_id = ?";
+  const params = [user.id];
+  if (query) {
+    sql += " AND (normalized_text LIKE ? OR meanings_json LIKE ?)";
+    params.push(`%${query}%`, `%${query}%`);
+  }
+  if (tag2) {
+    sql += " AND tags_json LIKE ?";
+    params.push(`%"${tag2}"%`);
+  }
+  sql += " ORDER BY created_at DESC";
+  const rows = await db.prepare(sql).bind(...params).all();
+  const words = rows.results.map(mapRowToWordItem);
   return c.json({ words });
 });
 wordsRouter.post("/", async (c) => {
   const db = c.env.DB;
   const user = c.get("user");
   const body = await c.req.json().catch(() => ({}));
-  const {
-    text,
-    syllables,
-    phoneticUs,
-    phoneticUk,
-    audioUsUrl,
-    audioUkUrl,
-    meanings,
-    inflections,
-    homophones,
-    examples,
-    tags
-  } = body;
-  if (!text || typeof text !== "string") {
+  const trimmedText = typeof body.text === "string" ? body.text.trim() : "";
+  if (!trimmedText) {
     return c.json({ error: "BAD_REQUEST", message: "\u5355\u8BCD/\u8BCD\u7EC4\u5185\u5BB9\u4E0D\u80FD\u4E3A\u7A7A" }, 400);
   }
-  const normalizedText = normalizeText(text);
+  const normalizedText = normalizeText(trimmedText);
   const existing = await db.prepare("SELECT id, text FROM user_words WHERE user_id = ? AND normalized_text = ?").bind(user.id, normalizedText).first();
   if (existing) {
     return c.json(
@@ -3226,6 +3310,16 @@ wordsRouter.post("/", async (c) => {
   }
   const wordId = crypto.randomUUID();
   const now = Date.now();
+  const audioUsUrl = body.audioUsUrl || `/api/speech/tts?text=${encodeURIComponent(trimmedText)}&accent=us`;
+  const audioUkUrl = body.audioUkUrl || `/api/speech/tts?text=${encodeURIComponent(trimmedText)}&accent=uk`;
+  const meanings = Array.isArray(body.meanings) ? body.meanings : [];
+  const inflections = body.inflections && typeof body.inflections === "object" ? body.inflections : {};
+  const homophones = Array.isArray(body.homophones) ? body.homophones : [];
+  const examples = Array.isArray(body.examples) ? body.examples : [];
+  const tags = Array.isArray(body.tags) ? body.tags : [];
+  const syllables = body.syllables || trimmedText;
+  const phoneticUs = body.phoneticUs || "";
+  const phoneticUk = body.phoneticUk || "";
   await db.prepare(
     `INSERT INTO user_words (
         id, user_id, text, normalized_text, syllables,
@@ -3236,84 +3330,147 @@ wordsRouter.post("/", async (c) => {
   ).bind(
     wordId,
     user.id,
-    text.trim(),
+    trimmedText,
     normalizedText,
-    syllables || text.trim(),
-    phoneticUs || "",
-    phoneticUk || "",
-    audioUsUrl || "",
-    audioUkUrl || "",
-    JSON.stringify(meanings || []),
-    JSON.stringify(inflections || {}),
-    JSON.stringify(homophones || []),
-    JSON.stringify(examples || []),
-    JSON.stringify(tags || []),
+    syllables,
+    phoneticUs,
+    phoneticUk,
+    audioUsUrl,
+    audioUkUrl,
+    JSON.stringify(meanings),
+    JSON.stringify(inflections),
+    JSON.stringify(homophones),
+    JSON.stringify(examples),
+    JSON.stringify(tags),
     now,
     now
   ).run();
-  return c.json({
-    word: {
-      id: wordId,
-      userId: user.id,
-      teacherId: user.id,
-      text: text.trim(),
-      normalizedText,
-      syllables: syllables || text.trim(),
-      phoneticUs: phoneticUs || "",
-      phoneticUk: phoneticUk || "",
-      audioUsUrl: audioUsUrl || "",
-      audioUkUrl: audioUkUrl || "",
-      meanings: meanings || [],
-      inflections: inflections || {},
-      homophones: homophones || [],
-      examples: examples || [],
-      tags: tags || [],
-      createdAt: now,
-      updatedAt: now
-    }
-  }, 201);
+  const word = {
+    id: wordId,
+    userId: user.id,
+    text: trimmedText,
+    normalizedText,
+    syllables,
+    phoneticUs,
+    phoneticUk,
+    audioUsUrl,
+    audioUkUrl,
+    meanings,
+    inflections,
+    homophones,
+    examples,
+    tags,
+    createdAt: now,
+    updatedAt: now
+  };
+  return c.json({ word }, 201);
 });
 wordsRouter.put("/:wordId", async (c) => {
   const db = c.env.DB;
   const user = c.get("user");
   const wordId = c.req.param("wordId");
   const body = await c.req.json().catch(() => ({}));
-  const existing = await db.prepare("SELECT id FROM user_words WHERE id = ? AND user_id = ?").bind(wordId, user.id).first();
+  const existing = await db.prepare("SELECT * FROM user_words WHERE id = ? AND user_id = ?").bind(wordId, user.id).first();
   if (!existing) {
     return c.json({ error: "NOT_FOUND", message: "\u8BCD\u6761\u4E0D\u5B58\u5728\u6216\u65E0\u6743\u7F16\u8F91" }, 404);
   }
+  const nextText = typeof body.text === "string" && body.text.trim() ? body.text.trim() : existing.text;
+  const nextNormalized = normalizeText(nextText);
+  if (nextNormalized !== existing.normalized_text) {
+    const dup = await db.prepare("SELECT id, text FROM user_words WHERE user_id = ? AND normalized_text = ?").bind(user.id, nextNormalized).first();
+    if (dup && dup.id !== wordId) {
+      return c.json(
+        {
+          error: "DUPLICATE_WORD",
+          message: `\u8BCD\u6761 "${dup.text}" \u5DF2\u5B58\u5728\u4E8E\u60A8\u7684\u8BCD\u5E93\u4E2D`,
+          existingId: dup.id
+        },
+        409
+      );
+    }
+  }
   const now = Date.now();
-  await db.prepare(
-    `UPDATE user_words SET
-        text = ?, syllables = ?, phonetic_us = ?, phonetic_uk = ?,
-        audio_us_url = ?, audio_uk_url = ?, meanings_json = ?,
-        inflections_json = ?, homophones_json = ?, examples_json = ?,
-        tags_json = ?, updated_at = ?
-       WHERE id = ? AND user_id = ?`
-  ).bind(
-    body.text?.trim(),
-    body.syllables || body.text?.trim(),
-    body.phoneticUs || "",
-    body.phoneticUk || "",
-    body.audioUsUrl || "",
-    body.audioUkUrl || "",
-    JSON.stringify(body.meanings || []),
-    JSON.stringify(body.inflections || {}),
-    JSON.stringify(body.homophones || []),
-    JSON.stringify(body.examples || []),
-    JSON.stringify(body.tags || []),
-    now,
-    wordId,
-    user.id
-  ).run();
-  return c.json({ success: true, message: "\u8BCD\u6761\u66F4\u65B0\u6210\u529F" });
+  const nextSyllables = body.syllables || nextText;
+  const nextPhoneticUs = body.phoneticUs ?? existing.phonetic_us ?? "";
+  const nextPhoneticUk = body.phoneticUk ?? existing.phonetic_uk ?? "";
+  const nextAudioUsUrl = body.audioUsUrl || (nextNormalized !== existing.normalized_text ? `/api/speech/tts?text=${encodeURIComponent(nextText)}&accent=us` : existing.audio_us_url);
+  const nextAudioUkUrl = body.audioUkUrl || (nextNormalized !== existing.normalized_text ? `/api/speech/tts?text=${encodeURIComponent(nextText)}&accent=uk` : existing.audio_uk_url);
+  const nextMeanings = Array.isArray(body.meanings) ? body.meanings : JSON.parse(existing.meanings_json || "[]");
+  const nextInflections = body.inflections && typeof body.inflections === "object" ? body.inflections : JSON.parse(existing.inflections_json || "{}");
+  const nextHomophones = Array.isArray(body.homophones) ? body.homophones : JSON.parse(existing.homophones_json || "[]");
+  const nextExamples = Array.isArray(body.examples) ? body.examples : JSON.parse(existing.examples_json || "[]");
+  const nextTags = Array.isArray(body.tags) ? body.tags : JSON.parse(existing.tags_json || "[]");
+  const statements = [
+    db.prepare(
+      `UPDATE user_words SET
+          text = ?, normalized_text = ?, syllables = ?, phonetic_us = ?, phonetic_uk = ?,
+          audio_us_url = ?, audio_uk_url = ?, meanings_json = ?,
+          inflections_json = ?, homophones_json = ?, examples_json = ?,
+          tags_json = ?, updated_at = ?
+         WHERE id = ? AND user_id = ?`
+    ).bind(
+      nextText,
+      nextNormalized,
+      nextSyllables,
+      nextPhoneticUs,
+      nextPhoneticUk,
+      nextAudioUsUrl,
+      nextAudioUkUrl,
+      JSON.stringify(nextMeanings),
+      JSON.stringify(nextInflections),
+      JSON.stringify(nextHomophones),
+      JSON.stringify(nextExamples),
+      JSON.stringify(nextTags),
+      now,
+      wordId,
+      user.id
+    )
+  ];
+  if (nextNormalized !== existing.normalized_text) {
+    statements.push(
+      db.prepare(
+        "UPDATE user_word_progress SET normalized_text = ?, updated_at = ? WHERE user_id = ? AND normalized_text = ?"
+      ).bind(nextNormalized, now, user.id, existing.normalized_text)
+    );
+  }
+  await db.batch(statements);
+  const word = {
+    id: wordId,
+    userId: user.id,
+    text: nextText,
+    normalizedText: nextNormalized,
+    syllables: nextSyllables,
+    phoneticUs: nextPhoneticUs,
+    phoneticUk: nextPhoneticUk,
+    audioUsUrl: nextAudioUsUrl,
+    audioUkUrl: nextAudioUkUrl,
+    meanings: nextMeanings,
+    inflections: nextInflections,
+    homophones: nextHomophones,
+    examples: nextExamples,
+    tags: nextTags,
+    createdAt: existing.created_at,
+    updatedAt: now
+  };
+  return c.json({ success: true, message: "\u8BCD\u6761\u66F4\u65B0\u6210\u529F", word });
 });
 wordsRouter.delete("/:wordId", async (c) => {
   const db = c.env.DB;
   const user = c.get("user");
   const wordId = c.req.param("wordId");
-  await db.prepare("DELETE FROM user_words WHERE id = ? AND user_id = ?").bind(wordId, user.id).run();
-  return c.json({ success: true, message: "\u8BCD\u6761\u5DF2\u5220\u9664" });
+  const existing = await db.prepare("SELECT id, normalized_text FROM user_words WHERE id = ? AND user_id = ?").bind(wordId, user.id).first();
+  if (!existing) {
+    return c.json({ error: "NOT_FOUND", message: "\u8BCD\u6761\u4E0D\u5B58\u5728\u6216\u65E0\u6743\u5220\u9664" }, 404);
+  }
+  await db.batch([
+    db.prepare("DELETE FROM user_words WHERE id = ? AND user_id = ?").bind(wordId, user.id),
+    db.prepare("DELETE FROM user_word_progress WHERE user_id = ? AND normalized_text = ?").bind(user.id, existing.normalized_text)
+  ]);
+  return c.json({
+    success: true,
+    message: "\u8BCD\u6761\u5DF2\u5220\u9664",
+    normalizedText: existing.normalized_text
+  });
 });
 wordsRouter.get("/stats", async (c) => {
   const db = c.env.DB;
@@ -3321,33 +3478,43 @@ wordsRouter.get("/stats", async (c) => {
   const today = getTodayDateStr();
   const totalWordsRow = await db.prepare("SELECT COUNT(*) as count FROM user_words WHERE user_id = ?").bind(user.id).first();
   const totalWords = totalWordsRow?.count || 0;
-  const progressRows = await db.prepare("SELECT status, next_review_date, last_reviewed_date FROM user_word_progress WHERE user_id = ?").bind(user.id).all();
-  let unlearnedCount = totalWords;
+  const progressRows = await db.prepare(
+    `SELECT p.status, p.next_review_date, p.last_reviewed_date, p.last_studied_at
+       FROM user_word_progress p
+       INNER JOIN user_words uw ON uw.user_id = p.user_id AND uw.normalized_text = p.normalized_text
+       WHERE p.user_id = ?`
+  ).bind(user.id).all();
+  let learningCount = 0;
   let reviewingCount = 0;
   let masteredCount = 0;
   let todayDueReviewCount = 0;
   let todayCompletedReviewCount = 0;
+  let lastActiveAt = null;
   for (const p of progressRows.results) {
-    if (p.status === "learning" || p.status === "reviewing") {
+    if (p.last_studied_at && (!lastActiveAt || p.last_studied_at > lastActiveAt)) {
+      lastActiveAt = p.last_studied_at;
+    }
+    if (p.status === "learning") {
+      learningCount++;
+    } else if (p.status === "reviewing") {
       reviewingCount++;
-      unlearnedCount--;
       if (p.next_review_date && p.next_review_date <= today) {
         todayDueReviewCount++;
       }
     } else if (p.status === "mastered") {
       masteredCount++;
-      unlearnedCount--;
     }
     if (p.last_reviewed_date === today) {
       todayCompletedReviewCount++;
     }
   }
+  const unlearnedCount = Math.max(0, totalWords - learningCount - reviewingCount - masteredCount);
   const weakRows = await db.prepare(
     `SELECT p.normalized_text, p.error_count, p.stage_reset_count, p.last_error_step,
               p.ebbinghaus_stage, p.next_review_date,
-              uw.text, uw.meanings_json
+              uw.text, uw.audio_us_url, uw.meanings_json
        FROM user_word_progress p
-       JOIN user_words uw ON uw.normalized_text = p.normalized_text AND uw.user_id = p.user_id
+       INNER JOIN user_words uw ON uw.normalized_text = p.normalized_text AND uw.user_id = p.user_id
        WHERE p.user_id = ? AND p.error_count > 0
        ORDER BY p.error_count DESC, p.stage_reset_count DESC
        LIMIT 20`
@@ -3355,6 +3522,7 @@ wordsRouter.get("/stats", async (c) => {
   const weakWords = weakRows.results.map((r) => ({
     normalizedText: r.normalized_text,
     text: r.text,
+    audioUsUrl: r.audio_us_url || void 0,
     meanings: JSON.parse(r.meanings_json || "[]"),
     errorCount: r.error_count,
     stageResetCount: r.stage_reset_count,
@@ -3365,16 +3533,16 @@ wordsRouter.get("/stats", async (c) => {
   return c.json({
     stats: {
       userId: user.id,
-      studentId: user.id,
       username: user.username,
       displayName: user.displayName,
       totalWords,
-      unlearnedCount: Math.max(0, unlearnedCount),
+      unlearnedCount,
+      learningCount,
       reviewingCount,
       masteredCount,
       todayDueReviewCount,
       todayCompletedReviewCount,
-      lastActiveAt: Date.now()
+      lastActiveAt
     },
     weakWords
   });
@@ -3394,7 +3562,6 @@ syncRouter.get("/pull", async (c) => {
   const words = wordRows.results.map((r) => ({
     id: r.id,
     userId: r.user_id,
-    teacherId: r.user_id,
     text: r.text,
     normalizedText: r.normalized_text,
     syllables: r.syllables,
@@ -3413,7 +3580,6 @@ syncRouter.get("/pull", async (c) => {
   const progressRows = await db.prepare("SELECT * FROM user_word_progress WHERE user_id = ?").bind(user.id).all();
   const progressList = progressRows.results.map((r) => ({
     userId: r.user_id,
-    studentId: r.user_id,
     normalizedText: r.normalized_text,
     status: r.status,
     ebbinghausStage: r.ebbinghaus_stage,
@@ -3442,6 +3608,7 @@ syncRouter.post("/push", async (c) => {
     return c.json({ success: true, processedCount: 0 });
   }
   const now = Date.now();
+  let processedCount = 0;
   for (const item of updates) {
     if (!item.normalizedText) continue;
     await db.prepare(
@@ -3479,8 +3646,9 @@ syncRouter.post("/push", async (c) => {
       item.lastErrorStep || null,
       item.updatedAt || now
     ).run();
+    processedCount++;
   }
-  return c.json({ success: true, processedCount: updates.length });
+  return c.json({ success: true, processedCount });
 });
 
 // shared/phonetics.ts
@@ -3560,11 +3728,12 @@ speechRouter.get("/tts", async (c) => {
 speechRouter.post("/evaluate", async (c) => {
   const body = await c.req.json().catch(() => ({}));
   const { targetText, recognizedTextFallback, audioBase64 } = body;
-  if (!targetText) {
+  if (!targetText || typeof targetText !== "string") {
     return c.json({ error: "BAD_REQUEST", message: "targetText is required" }, 400);
   }
-  let recognized = recognizedTextFallback || "";
-  if (audioBase64 && c.env.AI && typeof c.env.AI.run === "function") {
+  let recognized = "";
+  let whisperExecuted = false;
+  if (audioBase64 && typeof audioBase64 === "string" && c.env.AI && typeof c.env.AI.run === "function") {
     try {
       const binaryString = atob(audioBase64);
       const bytes = new Uint8Array(binaryString.length);
@@ -3574,11 +3743,22 @@ speechRouter.post("/evaluate", async (c) => {
       const whisperResp = await c.env.AI.run("@cf/openai/whisper", {
         audio: [...bytes]
       });
-      if (whisperResp && whisperResp.text) {
-        recognized = whisperResp.text;
-      }
+      whisperExecuted = true;
+      recognized = typeof whisperResp?.text === "string" ? whisperResp.text.trim() : "";
     } catch {
+      whisperExecuted = false;
     }
+  }
+  if (!whisperExecuted && typeof recognizedTextFallback === "string") {
+    recognized = recognizedTextFallback.trim();
+  }
+  if (!recognized) {
+    return c.json({
+      recognizedText: "",
+      score: 0,
+      isAccurate: false,
+      feedback: "\u672A\u68C0\u6D4B\u5230\u6E05\u6670\u8BED\u97F3\uFF0C\u8BF7\u9760\u8FD1\u9EA6\u514B\u98CE\u6E05\u6670\u6717\u8BFB\u540E\u518D\u8BD5"
+    });
   }
   const result = evaluatePronunciationSimilarity(targetText, recognized);
   return c.json({
@@ -3603,8 +3783,6 @@ app.route("/admin", adminRouter);
 app.route("/words", wordsRouter);
 app.route("/sync", syncRouter);
 app.route("/speech", speechRouter);
-app.route("/teacher", wordsRouter);
-app.route("/student", syncRouter);
 var onRequest = handle(app);
 var route_default = app;
 

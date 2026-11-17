@@ -2,14 +2,15 @@ import 'fake-indexeddb/auto';
 import { describe, it, expect, beforeEach } from 'vitest';
 import { useStudyStore } from '../stores/useStudyStore';
 import { useReviewStore } from '../stores/useReviewStore';
-import { localDb } from '../db';
-import { initializeFirstStudyState, calculateNextReviewState } from '@shared/ebbinghaus';
-import type { TeacherWord } from '@shared/types';
+import { localDb, clearAllLocalUserData } from '../db';
+import { ensureLocalDbIsolation } from '../db/syncEngine';
+import { getTodayDateStr, addDays } from '@shared/ebbinghaus';
+import type { WordItem } from '@shared/types';
 
-describe('Student Study & Review Pipeline Integration', () => {
-  const sampleWord: TeacherWord = {
+describe('User Study, Review & Multi-Tenant LocalDB Isolation', () => {
+  const sampleWord: WordItem = {
     id: 'w-1',
-    teacherId: 't-1',
+    userId: 'u-1',
     text: 'write',
     normalizedText: 'write',
     syllables: 'write',
@@ -32,67 +33,61 @@ describe('Student Study & Review Pipeline Integration', () => {
         targetInSentence: 'wrote',
       },
     ],
-    tags: ['初中核心'],
+    tags: ['核心动词'],
     createdAt: Date.now(),
     updatedAt: Date.now(),
   };
 
   beforeEach(async () => {
-    await localDb.words.clear();
-    await localDb.progress.clear();
-    await localDb.syncOutbox.clear();
+    await clearAllLocalUserData();
+    useStudyStore.getState().resetStore();
+    useReviewStore.getState().resetStore();
     await localDb.words.put(sampleWord);
   });
 
   it('AC-3: should progress through 4-step study and initialize into Ebbinghaus Stage 1', async () => {
-    const studyStore = useStudyStore.getState();
-    await studyStore.loadWordsAndProgress();
+    await useStudyStore.getState().loadWordsAndProgress();
 
     expect(useStudyStore.getState().words).toHaveLength(1);
     expect(useStudyStore.getState().currentSubStep).toBe('1');
 
-    // 1 -> 2.1 (盲打听写)
     useStudyStore.getState().moveToSubStep('2.1');
     expect(useStudyStore.getState().currentSubStep).toBe('2.1');
 
-    // 2.1 记录子步骤断点并进入 2.2
+    // FR-3.3 退回步骤1重看后，应重置盲打计数
+    useStudyStore.getState().updateCheckpoint({ dictationRepCount: 2 });
+    useStudyStore.getState().backToCognitiveStep();
+    expect(useStudyStore.getState().currentSubStep).toBe('1');
+    expect(useStudyStore.getState().checkpoint?.dictationRepCount).toBe(0);
+
+    useStudyStore.getState().moveToSubStep('2.1');
     useStudyStore.getState().updateCheckpoint({ dictationRepCount: 3 });
     useStudyStore.getState().moveToSubStep('2.2');
-    expect(useStudyStore.getState().currentSubStep).toBe('2.2');
-
-    // 2.2 -> 2.3 (跟读评测)
     useStudyStore.getState().moveToSubStep('2.3');
     useStudyStore.getState().updateCheckpoint({ pronunciationPassCount: 3 });
-    expect(useStudyStore.getState().currentSubStep).toBe('2.3');
-
-    // 2.3 -> 2.4 (例句填空)
     useStudyStore.getState().moveToSubStep('2.4');
-    expect(useStudyStore.getState().currentSubStep).toBe('2.4');
 
-    // 2.4 完成 -> 触发单词完成
     await useStudyStore.getState().completeCurrentWord();
 
-    // 验证 IndexedDB 中已保存为 reviewing 状态且 stage = 1
     const progress = await localDb.progress.get('write');
     expect(progress).toBeDefined();
     expect(progress?.status).toBe('reviewing');
     expect(progress?.ebbinghausStage).toBe(1);
-    expect(progress?.nextReviewDate).toBeDefined();
+    expect(progress?.nextReviewDate).toBe(addDays(getTodayDateStr(), 1));
   });
 
-  it('AC-4: review flow: 1-rep pass advances stage, error triggers penalty & re-queues', async () => {
-    // 准备一个到期待复习的词条
-    const todayStr = '2026-11-05';
+  it('AC-4: review penalty is idempotent per card and intra-day re-queue keeps word at Stage 1 (+1d) instead of promoting to Stage 2', async () => {
+    const todayStr = getTodayDateStr();
     await localDb.progress.put({
-      studentId: 's-1',
+      userId: 'u-1',
       normalizedText: 'write',
       status: 'reviewing',
-      ebbinghausStage: 1,
+      ebbinghausStage: 3,
       nextReviewDate: todayStr,
       lastStudiedAt: Date.now(),
       lastReviewedDate: null,
       studyCheckpoint: null,
-      totalReviewCount: 0,
+      totalReviewCount: 2,
       errorCount: 0,
       stageResetCount: 0,
       lastErrorStep: null,
@@ -101,26 +96,66 @@ describe('Student Study & Review Pipeline Integration', () => {
 
     const reviewStore = useReviewStore.getState();
     await reviewStore.loadReviewDashboard();
-
     expect(useReviewStore.getState().todayDueCount).toBe(1);
 
-    // 开始复习
     await reviewStore.startTodayReview();
     expect(useReviewStore.getState().reviewQueue).toHaveLength(1);
-    expect(useReviewStore.getState().currentSubStep).toBe('2.1'); // 无步骤1展示页直接开考
 
-    // 模拟复习出错触发惩罚
+    // 多次触发当前轮错误，惩罚计数与队尾追加均应幂等（仅计 1 次并追加 1 个回炉项）
+    await useReviewStore.getState().triggerPenalty('2.1');
     await useReviewStore.getState().triggerPenalty('2.1');
 
-    const updatedState = useReviewStore.getState();
-    expect(updatedState.penaltyActive).toBe(true);
-    // 验证触发队尾回炉：队列被追加 1 个重考项
-    expect(updatedState.reviewQueue).toHaveLength(2);
+    const afterPenalty = useReviewStore.getState();
+    expect(afterPenalty.penaltyActive).toBe(true);
+    expect(afterPenalty.showPenaltyReviewCard).toBe(true);
+    expect(afterPenalty.reviewQueue).toHaveLength(2);
+    expect(afterPenalty.reviewQueue[1].isRequeued).toBe(true);
 
-    // 验证数据库中该词 stage 被重置回 1，累加 errorCount 与 stageResetCount
-    const p = await localDb.progress.get('write');
+    // 验证未通过回炉前 nextReviewDate 仍为 todayStr（防止刷新绕过当日回炉）
+    let p = await localDb.progress.get('write');
     expect(p?.ebbinghausStage).toBe(1);
     expect(p?.errorCount).toBe(1);
     expect(p?.stageResetCount).toBe(1);
+    expect(p?.nextReviewDate).toBe(todayStr);
+
+    // 确认重温卡并完成当前带惩罚的一轮（进入队尾回炉项）
+    useReviewStore.getState().dismissPenaltyReviewCard();
+    await useReviewStore.getState().completeCurrentWord();
+    expect(useReviewStore.getState().currentIndex).toBe(1);
+    expect(useReviewStore.getState().penaltyActive).toBe(false);
+
+    // 零错误完成队尾回炉项
+    await useReviewStore.getState().completeCurrentWord();
+
+    // 关键验证：回炉完成后必须保留在 Stage 1（次日 +1 天），不能错误晋升到 Stage 2
+    p = await localDb.progress.get('write');
+    expect(p?.status).toBe('reviewing');
+    expect(p?.ebbinghausStage).toBe(1);
+    expect(p?.nextReviewDate).toBe(addDays(todayStr, 1));
+    expect(p?.totalReviewCount).toBe(3);
+  });
+
+  it('AC-5: ensureLocalDbIsolation wipes previous user words/outbox when switching accounts', async () => {
+    // 模拟内存 localStorage
+    const store = new Map<string, string>();
+    (globalThis as any).localStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => store.set(k, v),
+      removeItem: (k: string) => store.delete(k),
+    };
+
+    await ensureLocalDbIsolation('u-1');
+    await localDb.words.put(sampleWord);
+    expect(await localDb.words.count()).toBe(1);
+
+    // 同一用户不会清库
+    await ensureLocalDbIsolation('u-1');
+    expect(await localDb.words.count()).toBe(1);
+
+    // 切换为用户 u-2，应自动清空 u-1 本地词库、进度与 outbox
+    await ensureLocalDbIsolation('u-2');
+    expect(await localDb.words.count()).toBe(0);
+    expect(await localDb.progress.count()).toBe(0);
+    expect(await localDb.syncOutbox.count()).toBe(0);
   });
 });

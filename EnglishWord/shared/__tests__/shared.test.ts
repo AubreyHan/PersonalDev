@@ -3,15 +3,20 @@ import {
   mergeWordInflections,
   tokenizeIntoSlots,
   normalizeText,
+  splitSentenceForCloze,
+  highlightTargetSegments,
 } from '../inflections';
 import {
   isWordDueForReview,
   calculateNextReviewState,
   initializeFirstStudyState,
-  addDays,
+  applyReviewPenaltyState,
+  completeRequeuedReviewState,
+  completeSpotCheckPassState,
 } from '../ebbinghaus';
 import {
   isHomophoneMatch,
+  isHomophonePrefix,
   levenshteinDistance,
   evaluatePronunciationSimilarity,
 } from '../phonetics';
@@ -22,7 +27,6 @@ describe('shared/inflections', () => {
   });
 
   it('should merge identical inflections and filter base-identical ones', () => {
-    // 规则动词 play: pastTense === pastParticiple === played
     const playedMerged = mergeWordInflections('play', {
       thirdPerson: 'plays',
       presentParticiple: 'playing',
@@ -36,7 +40,6 @@ describe('shared/inflections', () => {
       { labels: ['过去式', '过去分词'], form: 'played' },
     ]);
 
-    // cut: pastTense = pastParticiple = cut (与原词相同，不单独作为变形考核)
     const cutMerged = mergeWordInflections('cut', {
       thirdPerson: 'cuts',
       presentParticiple: 'cutting',
@@ -60,19 +63,39 @@ describe('shared/inflections', () => {
     expect(phrase[0].isSlot).toBe(true);
     expect(phrase[5].isSlot).toBe(true);
   });
+
+  it('should safely split cloze sentences with special regex chars and mask duplicate target answers', () => {
+    const res = splitSentenceForCloze(
+      'Her fear of heights grew, and that fear haunted her (fear).',
+      'fear',
+      'fear'
+    );
+    expect(res.found).toBe(true);
+    expect(res.before).toBe('Her ');
+    expect(res.matchedTarget).toBe('fear');
+    expect(res.after).toBe(' of heights grew, and that ____ haunted her (____).');
+
+    // Special regex characters must not crash
+    const regexSafe = splitSentenceForCloze(
+      'I look forward to [c++?] meeting you.',
+      '[c++?]',
+      '[c++?]'
+    );
+    expect(regexSafe.found).toBe(true);
+    expect(regexSafe.matchedTarget).toBe('[c++?]');
+
+    const segments = highlightTargetSegments('It is related to (a+b) and relates to us.', 'related to');
+    expect(segments.some((s) => s.highlight && s.text === 'related to')).toBe(true);
+  });
 });
 
 describe('shared/ebbinghaus', () => {
   it('should correctly determine due words including overdue natural rollover', () => {
     const today = '2026-11-05';
 
-    // 到期等于今天
     expect(isWordDueForReview({ status: 'reviewing', nextReviewDate: '2026-11-05' }, today)).toBe(true);
-    // 逾期（昨天没复习顺延到今天）
     expect(isWordDueForReview({ status: 'reviewing', nextReviewDate: '2026-11-03' }, today)).toBe(true);
-    // 明天到期，今天不复习
     expect(isWordDueForReview({ status: 'reviewing', nextReviewDate: '2026-11-06' }, today)).toBe(false);
-    // 非 reviewing 状态
     expect(isWordDueForReview({ status: 'unlearned', nextReviewDate: '2026-11-05' }, today)).toBe(false);
     expect(isWordDueForReview({ status: 'mastered', nextReviewDate: '2026-11-05' }, today)).toBe(false);
   });
@@ -81,7 +104,7 @@ describe('shared/ebbinghaus', () => {
     const init = initializeFirstStudyState('2026-11-05');
     expect(init.status).toBe('reviewing');
     expect(init.ebbinghausStage).toBe(1);
-    expect(init.nextReviewDate).toBe('2026-11-06'); // +1 day
+    expect(init.nextReviewDate).toBe('2026-11-06');
   });
 
   it('should advance stage on success and reset on error', () => {
@@ -93,7 +116,6 @@ describe('shared/ebbinghaus', () => {
       stageResetCount: 0,
     };
 
-    // Stage 1 -> 2 (+2 days)
     const passResult = calculateNextReviewState(current, true, null, '2026-11-05');
     expect(passResult.status).toBe('reviewing');
     expect(passResult.ebbinghausStage).toBe(2);
@@ -101,7 +123,6 @@ describe('shared/ebbinghaus', () => {
     expect(passResult.totalReviewCount).toBe(2);
     expect(passResult.errorCount).toBe(0);
 
-    // 出错或看提示 -> 重置回 Stage 1 (+1 day)，累加 errorCount 与 stageResetCount
     const failResult = calculateNextReviewState(current, false, '2.1', '2026-11-05');
     expect(failResult.status).toBe('reviewing');
     expect(failResult.ebbinghausStage).toBe(1);
@@ -110,25 +131,50 @@ describe('shared/ebbinghaus', () => {
     expect(failResult.stageResetCount).toBe(1);
     expect(failResult.lastErrorStep).toBe('2.1');
 
-    // Stage 6 成功 -> mastered
-    const stage6 = {
-      ...current,
-      ebbinghausStage: 6,
-    };
+    const stage6 = { ...current, ebbinghausStage: 6 };
     const masterResult = calculateNextReviewState(stage6, true, null, '2026-11-05');
     expect(masterResult.status).toBe('mastered');
     expect(masterResult.ebbinghausStage).toBe(6);
     expect(masterResult.nextReviewDate).toBeNull();
   });
+
+  it('should handle intra-day penalty & re-queue transitions accurately', () => {
+    const penalty = applyReviewPenaltyState({ errorCount: 1, stageResetCount: 1 }, '2.1', '2026-11-05');
+    expect(penalty.status).toBe('reviewing');
+    expect(penalty.ebbinghausStage).toBe(1);
+    expect(penalty.nextReviewDate).toBe('2026-11-05'); // 保持在今天，直到队尾回炉过关
+    expect(penalty.errorCount).toBe(2);
+    expect(penalty.stageResetCount).toBe(2);
+
+    const requeueDone = completeRequeuedReviewState(
+      { totalReviewCount: 3, errorCount: 2, stageResetCount: 2, lastErrorStep: '2.1' },
+      '2026-11-05'
+    );
+    expect(requeueDone.ebbinghausStage).toBe(1); // 回炉完成不升 Stage 2，而是停留 Stage 1 次日复习
+    expect(requeueDone.nextReviewDate).toBe('2026-11-06');
+    expect(requeueDone.totalReviewCount).toBe(4);
+
+    const spotOk = completeSpotCheckPassState(
+      { totalReviewCount: 5, errorCount: 0, stageResetCount: 0 },
+      '2026-11-05'
+    );
+    expect(spotOk.status).toBe('mastered');
+    expect(spotOk.nextReviewDate).toBeNull();
+    expect(spotOk.totalReviewCount).toBe(6);
+  });
 });
 
 describe('shared/phonetics', () => {
-  it('should detect homophones accurately without false positives on target', () => {
-    const homophones = ['right', 'rite'];
+  it('should detect homophones and homophone prefixes without false positives on target', () => {
+    const homophones = ['right', 'rite', 'here'];
     expect(isHomophoneMatch('right', 'write', homophones)).toBe(true);
     expect(isHomophoneMatch('rite', 'write', homophones)).toBe(true);
     expect(isHomophoneMatch('write', 'write', homophones)).toBe(false);
     expect(isHomophoneMatch('wrong', 'write', homophones)).toBe(false);
+
+    expect(isHomophonePrefix('ri', 'write', homophones)).toBe(true);
+    expect(isHomophonePrefix('her', 'hear', homophones)).toBe(true);
+    expect(isHomophonePrefix('wr', 'write', homophones)).toBe(false);
   });
 
   it('should calculate Levenshtein distance', () => {

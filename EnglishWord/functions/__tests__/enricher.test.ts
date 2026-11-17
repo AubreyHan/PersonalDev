@@ -35,12 +35,25 @@ describe('enrichWord & phrase translation tests', () => {
     expect(isPlaceholderExample('它被认为与食物消费有关。')).toBe(false);
   });
 
-  it('deriveInflections handles "be" and "be related to"', () => {
-    const inf = deriveInflections('be related to');
-    expect(inf.thirdPerson).toBe('is related to');
-    expect(inf.presentParticiple).toBe('being related to');
-    expect(inf.pastTense).toBe('was related to');
-    expect(inf.pastParticiple).toBe('been related to');
+  it('deriveInflections handles irregular verbs, verb phrases, and non-verb phrases accurately', () => {
+    const beInf = deriveInflections('be related to');
+    expect(beInf.thirdPerson).toBe('is related to');
+    expect(beInf.presentParticiple).toBe('being related to');
+    expect(beInf.pastTense).toBe('was related to');
+    expect(beInf.pastParticiple).toBe('been related to');
+
+    const runInf = deriveInflections('run out of');
+    expect(runInf.thirdPerson).toBe('runs out of');
+    expect(runInf.presentParticiple).toBe('running out of');
+    expect(runInf.pastTense).toBe('ran out of');
+    expect(runInf.pastParticiple).toBe('run out of');
+
+    const giveInf = deriveInflections('give up');
+    expect(giveInf.pastTense).toBe('gave up');
+    expect(giveInf.pastParticiple).toBe('given up');
+
+    const nounPhraseInf = deriveInflections('a sense of humour');
+    expect(nounPhraseInf).toEqual({});
   });
 
   it('enrichWord enriches phrases like "be related to" with genuine Chinese and examples', async () => {

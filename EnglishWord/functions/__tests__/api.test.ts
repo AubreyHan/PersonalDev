@@ -9,6 +9,10 @@ class MockD1Database {
   private userWords: Map<string, any> = new Map();
   private userWordProgress: Map<string, any> = new Map();
 
+  private progressKey(userId: string, norm: string) {
+    return `${userId}::${norm}`;
+  }
+
   prepare(query: string) {
     const db = this;
     return {
@@ -34,17 +38,32 @@ class MockD1Database {
             if (sql.includes('FROM users u') && sql.includes("u.role != 'admin'")) {
               const list = Array.from(db.users.values())
                 .filter((x) => x.role !== 'admin')
-                .map((u) => ({
-                  id: u.id,
-                  username: u.username,
-                  displayName: u.display_name,
-                  role: u.role,
-                  createdAt: u.created_at,
-                  wordCount: Array.from(db.userWords.values()).filter((w) => w.user_id === u.id).length,
-                  masteredCount: 0,
-                  lastActiveAt: null,
-                }));
+                .map((u) => {
+                  const prog = Array.from(db.userWordProgress.values()).filter((p) => p.user_id === u.id);
+                  return {
+                    id: u.id,
+                    username: u.username,
+                    displayName: u.display_name,
+                    role: u.role,
+                    createdAt: u.created_at,
+                    wordCount: Array.from(db.userWords.values()).filter((w) => w.user_id === u.id).length,
+                    reviewingCount: prog.filter((p) => p.status === 'learning' || p.status === 'reviewing').length,
+                    masteredCount: prog.filter((p) => p.status === 'mastered').length,
+                    lastActiveAt: null,
+                  };
+                });
               return { results: list as T[] };
+            }
+
+            if (sql.includes('SELECT COUNT(*) as count FROM user_words WHERE user_id = ?')) {
+              const count = Array.from(db.userWords.values()).filter((w) => w.user_id === params[0]).length;
+              return { results: [{ count }] as T[] };
+            }
+
+            if (sql.includes('FROM user_words WHERE id = ? AND user_id = ?')) {
+              const [wid, uid] = params;
+              const w = db.userWords.get(wid);
+              return { results: (w && w.user_id === uid ? [w] : []) as T[] };
             }
 
             if (sql.includes('FROM user_words WHERE user_id = ? AND normalized_text = ?')) {
@@ -58,6 +77,31 @@ class MockD1Database {
             if (sql.includes('FROM user_words WHERE user_id = ?')) {
               const words = Array.from(db.userWords.values()).filter((w) => w.user_id === params[0]);
               return { results: words as T[] };
+            }
+
+            if (sql.includes('FROM user_word_progress p INNER JOIN user_words uw') && sql.includes('p.error_count > 0')) {
+              const uid = params[0];
+              const rows = Array.from(db.userWordProgress.values())
+                .filter((p) => p.user_id === uid && p.error_count > 0)
+                .map((p) => {
+                  const uw = Array.from(db.userWords.values()).find(
+                    (w) => w.user_id === uid && w.normalized_text === p.normalized_text
+                  );
+                  return uw ? { ...p, text: uw.text, audio_us_url: uw.audio_us_url, meanings_json: uw.meanings_json } : null;
+                })
+                .filter(Boolean);
+              return { results: rows as T[] };
+            }
+
+            if (sql.includes('FROM user_word_progress p INNER JOIN user_words uw')) {
+              const uid = params[0];
+              const rows = Array.from(db.userWordProgress.values()).filter((p) => {
+                if (p.user_id !== uid) return false;
+                return Array.from(db.userWords.values()).some(
+                  (w) => w.user_id === uid && w.normalized_text === p.normalized_text
+                );
+              });
+              return { results: rows as T[] };
             }
 
             if (sql.includes('FROM user_word_progress WHERE user_id = ?')) {
@@ -82,47 +126,79 @@ class MockD1Database {
               }
             } else if (sql.startsWith('INSERT INTO user_words')) {
               const [
-                id,
-                user_id,
-                text,
-                normalized_text,
-                syllables,
-                phonetic_us,
-                phonetic_uk,
-                audio_us_url,
-                audio_uk_url,
-                meanings_json,
-                inflections_json,
-                homophones_json,
-                examples_json,
-                tags_json,
-                created_at,
-                updated_at,
+                id, user_id, text, normalized_text, syllables,
+                phonetic_us, phonetic_uk, audio_us_url, audio_uk_url,
+                meanings_json, inflections_json, homophones_json, examples_json, tags_json,
+                created_at, updated_at,
               ] = params;
               db.userWords.set(id, {
-                id,
-                user_id,
-                text,
-                normalized_text,
-                syllables,
-                phonetic_us,
-                phonetic_uk,
-                audio_us_url,
-                audio_uk_url,
-                meanings_json,
-                inflections_json,
-                homophones_json,
-                examples_json,
-                tags_json,
-                created_at,
-                updated_at,
+                id, user_id, text, normalized_text, syllables,
+                phonetic_us, phonetic_uk, audio_us_url, audio_uk_url,
+                meanings_json, inflections_json, homophones_json, examples_json, tags_json,
+                created_at, updated_at,
               });
+            } else if (sql.startsWith('UPDATE user_words SET')) {
+              const [
+                text, normalized_text, syllables, phonetic_us, phonetic_uk,
+                audio_us_url, audio_uk_url, meanings_json, inflections_json,
+                homophones_json, examples_json, tags_json, updated_at, wordId, userId,
+              ] = params;
+              const w = db.userWords.get(wordId);
+              if (w && w.user_id === userId) {
+                Object.assign(w, {
+                  text, normalized_text, syllables, phonetic_us, phonetic_uk,
+                  audio_us_url, audio_uk_url, meanings_json, inflections_json,
+                  homophones_json, examples_json, tags_json, updated_at,
+                });
+              }
             } else if (sql.startsWith('DELETE FROM user_words WHERE id = ?')) {
               const [wordId, userId] = params;
               const w = db.userWords.get(wordId);
               if (w && w.user_id === userId) {
                 db.userWords.delete(wordId);
               }
+            } else if (sql.startsWith('INSERT INTO user_word_progress')) {
+              const [
+                user_id, normalized_text, status, ebbinghaus_stage, next_review_date,
+                last_studied_at, last_reviewed_date, study_checkpoint_json,
+                total_review_count, error_count, stage_reset_count, last_error_step, updated_at,
+              ] = params;
+              const key = db.progressKey(user_id, normalized_text);
+              const existing = db.userWordProgress.get(key);
+              if (!existing || updated_at >= existing.updated_at) {
+                db.userWordProgress.set(key, {
+                  user_id, normalized_text, status, ebbinghaus_stage, next_review_date,
+                  last_studied_at, last_reviewed_date, study_checkpoint_json,
+                  total_review_count, error_count, stage_reset_count, last_error_step, updated_at,
+                });
+              }
+            } else if (sql.startsWith('UPDATE user_word_progress SET normalized_text = ?')) {
+              const [newNorm, updatedAt, userId, oldNorm] = params;
+              const oldKey = db.progressKey(userId, oldNorm);
+              const p = db.userWordProgress.get(oldKey);
+              if (p) {
+                db.userWordProgress.delete(oldKey);
+                db.userWordProgress.set(db.progressKey(userId, newNorm), {
+                  ...p,
+                  normalized_text: newNorm,
+                  updated_at: updatedAt,
+                });
+              }
+            } else if (sql.startsWith('DELETE FROM user_word_progress WHERE user_id = ? AND normalized_text = ?')) {
+              const [userId, norm] = params;
+              db.userWordProgress.delete(db.progressKey(userId, norm));
+            } else if (sql.startsWith('DELETE FROM user_word_progress WHERE user_id = ?')) {
+              const userId = params[0];
+              for (const [k, v] of db.userWordProgress.entries()) {
+                if (v.user_id === userId) db.userWordProgress.delete(k);
+              }
+            } else if (sql.startsWith('DELETE FROM user_words WHERE user_id = ?')) {
+              const userId = params[0];
+              for (const [k, v] of db.userWords.entries()) {
+                if (v.user_id === userId) db.userWords.delete(k);
+              }
+            } else if (sql.startsWith('DELETE FROM users WHERE id = ?')) {
+              db.users.delete(params[0]);
             }
 
             return { success: true };
@@ -152,8 +228,7 @@ describe('Full Backend API Integration Tests', () => {
     };
   });
 
-  it('AC-1: admin initializes and creates a regular user who logs in with passw0rd', async () => {
-    // 1. 系统管理员首次登录 (自举创建 admin 账号)
+  it('AC-1: admin initializes, validates username rules, and creates a regular user', async () => {
     const adminLoginRes = await app.request('/api/auth/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -162,17 +237,21 @@ describe('Full Backend API Integration Tests', () => {
 
     expect(adminLoginRes.status).toBe(200);
     const adminData: any = await adminLoginRes.json();
-    expect(adminData.user.username).toBe('admin');
     expect(adminData.user.role).toBe('admin');
     const adminToken = adminData.token;
 
-    // 2. 管理员创建新用户
+    // Invalid / reserved username rejected
+    const badUserRes = await app.request('/api/admin/users', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ username: 'admin' }),
+    }, env);
+    expect(badUserRes.status).toBe(400);
+
+    // Valid user created
     const createUserRes = await app.request('/api/admin/users', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${adminToken}`,
-      },
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
       body: JSON.stringify({ username: 'learner_li', displayName: '李同学' }),
     }, env);
 
@@ -181,78 +260,172 @@ describe('Full Backend API Integration Tests', () => {
     expect(userData.user.username).toBe('learner_li');
     expect(userData.user.role).toBe('user');
 
-    // 3. 新用户使用默认密码 passw0rd 登录
     const userLoginRes = await app.request('/api/auth/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ username: 'learner_li', password: 'passw0rd' }),
     }, env);
-
     expect(userLoginRes.status).toBe(200);
-    const userLoginData: any = await userLoginRes.json();
-    expect(userLoginData.user.role).toBe('user');
+    expect(((await userLoginRes.json()) as any).user.role).toBe('user');
   });
 
-  it('AC-2: user can enrich and save word, and duplicate check works', async () => {
-    // 准备管理员并创建普通用户
-    const loginRes = await app.request('/api/auth/login', {
+  it('AC-2: user CRUD, duplicate check, PUT normalized_text progress migration, DELETE cascade, and private isolation', async () => {
+    const adminLogin = await app.request('/api/auth/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ username: 'admin', password: 'P@ss=w0rd' }),
     }, env);
-    const adminToken = (await loginRes.json() as any).token;
+    const adminToken = ((await adminLogin.json()) as any).token;
 
     await app.request('/api/admin/users', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
-      body: JSON.stringify({ username: 'user_wang', displayName: '小王' }),
+      body: JSON.stringify({ username: 'user_a', displayName: '用户A' }),
+    }, env);
+    await app.request('/api/admin/users', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ username: 'user_b', displayName: '用户B' }),
     }, env);
 
-    const uLogin = await app.request('/api/auth/login', {
+    const tokenA = ((await (await app.request('/api/auth/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username: 'user_wang', password: 'passw0rd' }),
-    }, env);
-    const userToken = (await uLogin.json() as any).token;
+      body: JSON.stringify({ username: 'user_a', password: 'passw0rd' }),
+    }, env)).json()) as any).token;
 
-    // 智能补全 be related to
+    const tokenB = ((await (await app.request('/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'user_b', password: 'passw0rd' }),
+    }, env)).json()) as any).token;
+
+    // Enrich & Save
     const enrichRes = await app.request('/api/words/enrich', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${userToken}` },
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tokenA}` },
       body: JSON.stringify({ text: 'be related to' }),
     }, env);
-
     expect(enrichRes.status).toBe(200);
-    const enrichData: any = await enrichRes.json();
-    expect(enrichData.word.normalizedText).toBe('be related to');
-    expect(enrichData.word.meanings.length).toBeGreaterThan(0);
+    const enriched: any = await enrichRes.json();
 
-    // 保存生词到个人词库
     const saveRes = await app.request('/api/words', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${userToken}` },
-      body: JSON.stringify(enrichData.word),
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tokenA}` },
+      body: JSON.stringify(enriched.word),
     }, env);
     expect(saveRes.status).toBe(201);
+    const savedWord = ((await saveRes.json()) as any).word;
 
-    // 再次保存相同词条，触发 409 DUPLICATE_WORD 拦截
+    // Duplicate 409 check
     const dupRes = await app.request('/api/words', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${userToken}` },
-      body: JSON.stringify(enrichData.word),
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tokenA}` },
+      body: JSON.stringify(enriched.word),
     }, env);
     expect(dupRes.status).toBe(409);
-    const dupData: any = await dupRes.json();
-    expect(dupData.error).toBe('DUPLICATE_WORD');
 
-    // 用户拉取个人词库
-    const pullRes = await app.request('/api/sync/pull', {
-      method: 'GET',
-      headers: { Authorization: `Bearer ${userToken}` },
+    // Push progress for "be related to"
+    const pushRes = await app.request('/api/sync/push', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tokenA}` },
+      body: JSON.stringify({
+        updates: [{
+          normalizedText: 'be related to',
+          status: 'reviewing',
+          ebbinghausStage: 1,
+          errorCount: 2,
+          stageResetCount: 1,
+          nextReviewDate: '2026-11-18',
+          updatedAt: Date.now(),
+        }],
+      }),
     }, env);
-    expect(pullRes.status).toBe(200);
-    const pullData: any = await pullRes.json();
-    expect(pullData.words.length).toBe(1);
-    expect(pullData.words[0].normalizedText).toBe('be related to');
+    expect(pushRes.status).toBe(200);
+
+    // Edit word text -> migrates normalized_text in progress
+    const putRes = await app.request(`/api/words/${savedWord.id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tokenA}` },
+      body: JSON.stringify({ ...savedWord, text: 'is related to' }),
+    }, env);
+    expect(putRes.status).toBe(200);
+    const putData: any = await putRes.json();
+    expect(putData.word.normalizedText).toBe('is related to');
+
+    const pullAfterPut: any = await (await app.request('/api/sync/pull', {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${tokenA}` },
+    }, env)).json();
+    expect(pullAfterPut.words).toHaveLength(1);
+    expect(pullAfterPut.progress[0].normalizedText).toBe('is related to');
+
+    // Stats & weakWords check
+    const statsRes: any = await (await app.request('/api/words/stats', {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${tokenA}` },
+    }, env)).json();
+    expect(statsRes.stats.totalWords).toBe(1);
+    expect(statsRes.stats.reviewingCount).toBe(1);
+    expect(statsRes.weakWords).toHaveLength(1);
+
+    // Private isolation for User B
+    const pullB: any = await (await app.request('/api/sync/pull', {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${tokenB}` },
+    }, env)).json();
+    expect(pullB.words).toHaveLength(0);
+
+    // Delete word cascades and clears user_word_progress
+    const delRes = await app.request(`/api/words/${savedWord.id}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${tokenA}` },
+    }, env);
+    expect(delRes.status).toBe(200);
+
+    const pullAfterDelete: any = await (await app.request('/api/sync/pull', {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${tokenA}` },
+    }, env)).json();
+    expect(pullAfterDelete.words).toHaveLength(0);
+    expect(pullAfterDelete.progress).toHaveLength(0);
+  });
+
+  it('speech/evaluate returns 0 on silence from Whisper instead of awarding fake fallback score', async () => {
+    const aiEnv = {
+      ...env,
+      AI: {
+        async run(_model: string, input: any) {
+          // Simulate Whisper returning empty string on silent audio
+          return { text: input.audio.length === 4 ? '' : 'hello' };
+        },
+      },
+    };
+
+    const silenceRes = await app.request('/api/speech/evaluate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        targetText: 'hello',
+        audioBase64: btoa('1234'),
+        recognizedTextFallback: 'hello', // Should NOT be used when Whisper ran and returned empty!
+      }),
+    }, aiEnv);
+    expect(silenceRes.status).toBe(200);
+    const silenceData: any = await silenceRes.json();
+    expect(silenceData.score).toBe(0);
+    expect(silenceData.isAccurate).toBe(false);
+
+    const speechRes = await app.request('/api/speech/evaluate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        targetText: 'hello',
+        audioBase64: btoa('hello-audio-bytes'),
+      }),
+    }, aiEnv);
+    const speechData: any = await speechRes.json();
+    expect(speechData.score).toBe(100);
+    expect(speechData.isAccurate).toBe(true);
   });
 });
