@@ -2690,19 +2690,20 @@ authRouter.post("/change-password", authMiddleware, async (c) => {
 var adminRouter = new Hono3();
 adminRouter.use("*", authMiddleware, requireRole("admin"));
 var DEFAULT_NEW_USER_PASSWORD = "passw0rd";
-adminRouter.get("/teachers", async (c) => {
+adminRouter.get("/users", async (c) => {
   const db = c.env.DB;
-  const teachers = await db.prepare(
-    `SELECT u.id, u.username, u.display_name as displayName, u.created_at as createdAt,
-              (SELECT COUNT(*) FROM teacher_students ts WHERE ts.teacher_id = u.id) as studentCount,
-              (SELECT COUNT(*) FROM teacher_words tw WHERE tw.teacher_id = u.id) as wordCount
+  const users = await db.prepare(
+    `SELECT u.id, u.username, u.display_name as displayName, u.role, u.created_at as createdAt,
+              (SELECT COUNT(*) FROM user_words uw WHERE uw.user_id = u.id) as wordCount,
+              (SELECT COUNT(*) FROM user_word_progress uwp WHERE uwp.user_id = u.id AND uwp.status = 'mastered') as masteredCount,
+              (SELECT MAX(last_studied_at) FROM user_word_progress uwp WHERE uwp.user_id = u.id) as lastActiveAt
        FROM users u
-       WHERE u.role = 'teacher'
+       WHERE u.role != 'admin'
        ORDER BY u.created_at DESC`
   ).all();
-  return c.json({ teachers: teachers.results });
+  return c.json({ users: users.results });
 });
-adminRouter.post("/teachers", async (c) => {
+adminRouter.post("/users", async (c) => {
   const db = c.env.DB;
   const body = await c.req.json().catch(() => ({}));
   const { username, displayName } = body;
@@ -2714,182 +2715,54 @@ adminRouter.post("/teachers", async (c) => {
   if (existing) {
     return c.json({ error: "USERNAME_EXISTS", message: "\u8BE5\u7528\u6237\u540D\u5DF2\u5B58\u5728" }, 409);
   }
-  const teacherId = crypto.randomUUID();
+  const id = crypto.randomUUID();
   const passwordHash = await hashPassword(DEFAULT_NEW_USER_PASSWORD);
   const now = Date.now();
   await db.prepare(
     "INSERT INTO users (id, username, display_name, password_hash, role, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
-  ).bind(
-    teacherId,
-    trimmedUsername,
-    displayName?.trim() || trimmedUsername,
-    passwordHash,
-    "teacher",
-    now,
-    now
-  ).run();
+  ).bind(id, trimmedUsername, (displayName || trimmedUsername).trim(), passwordHash, "user", now, now).run();
   return c.json({
-    teacher: {
-      id: teacherId,
+    user: {
+      id,
       username: trimmedUsername,
-      displayName: displayName?.trim() || trimmedUsername,
-      role: "teacher",
-      studentCount: 0,
-      wordCount: 0,
-      createdAt: now
+      displayName: (displayName || trimmedUsername).trim(),
+      role: "user",
+      createdAt: now,
+      updatedAt: now
     }
-  });
-});
-adminRouter.delete("/teachers/:teacherId", async (c) => {
-  const db = c.env.DB;
-  const teacherId = c.req.param("teacherId");
-  const deleteOrphanStudents = c.req.query("deleteOrphanStudents") === "true";
-  const teacher = await db.prepare("SELECT id FROM users WHERE id = ? AND role = 'teacher'").bind(teacherId).first();
-  if (!teacher) {
-    return c.json({ error: "NOT_FOUND", message: "\u6559\u5E08\u4E0D\u5B58\u5728" }, 404);
-  }
-  const boundStudents = await db.prepare("SELECT student_id FROM teacher_students WHERE teacher_id = ?").bind(teacherId).all();
-  const orphanStudentIds = [];
-  for (const s of boundStudents.results) {
-    const otherTeacherCount = await db.prepare("SELECT COUNT(*) as count FROM teacher_students WHERE student_id = ? AND teacher_id != ?").bind(s.student_id, teacherId).first();
-    if (!otherTeacherCount || otherTeacherCount.count === 0) {
-      orphanStudentIds.push(s.student_id);
-    }
-  }
-  if (orphanStudentIds.length > 0 && !deleteOrphanStudents) {
-    return c.json(
-      {
-        error: "ORPHAN_STUDENTS_EXIST",
-        message: `\u5B58\u5728 ${orphanStudentIds.length} \u540D\u4EC5\u5F52\u5C5E\u8BE5\u6559\u5E08\u7684\u5B66\u751F\uFF0C\u8BF7\u786E\u8BA4\u662F\u5426\u8FDE\u5E26\u6E05\u7406\u8D26\u53F7`,
-        orphanCount: orphanStudentIds.length
-      },
-      409
-    );
-  }
-  if (deleteOrphanStudents && orphanStudentIds.length > 0) {
-    for (const orphanId of orphanStudentIds) {
-      await db.prepare("DELETE FROM users WHERE id = ?").bind(orphanId).run();
-    }
-  }
-  await db.prepare("DELETE FROM users WHERE id = ?").bind(teacherId).run();
-  return c.json({ success: true, message: "\u6559\u5E08\u53CA\u5173\u8054\u8D44\u6E90\u5DF2\u6210\u529F\u5220\u9664" });
-});
-adminRouter.get("/teachers/:teacherId/students", async (c) => {
-  const db = c.env.DB;
-  const teacherId = c.req.param("teacherId");
-  const boundStudents = await db.prepare(
-    `SELECT u.id, u.username, u.display_name as displayName, ts.bound_at as boundAt,
-              (SELECT COUNT(*) FROM teacher_students ts2 WHERE ts2.student_id = u.id) as totalTeachersCount
-       FROM users u
-       JOIN teacher_students ts ON u.id = ts.student_id
-       WHERE ts.teacher_id = ?
-       ORDER BY ts.bound_at DESC`
-  ).bind(teacherId).all();
-  const availableStudents = await db.prepare(
-    `SELECT u.id, u.username, u.display_name as displayName,
-              (SELECT COUNT(*) FROM teacher_students ts WHERE ts.student_id = u.id) as totalTeachersCount
-       FROM users u
-       WHERE u.role = 'student'
-         AND u.id NOT IN (SELECT student_id FROM teacher_students WHERE teacher_id = ?)
-       ORDER BY u.created_at DESC`
-  ).bind(teacherId).all();
-  return c.json({
-    boundStudents: boundStudents.results,
-    availableStudents: availableStudents.results
-  });
-});
-adminRouter.post("/teachers/:teacherId/students", async (c) => {
-  const db = c.env.DB;
-  const teacherId = c.req.param("teacherId");
-  const body = await c.req.json().catch(() => ({}));
-  const { mode, username, displayName, studentIds } = body;
-  const teacher = await db.prepare("SELECT id FROM users WHERE id = ? AND role = 'teacher'").bind(teacherId).first();
-  if (!teacher) {
-    return c.json({ error: "TEACHER_NOT_FOUND", message: "\u6307\u5B9A\u6559\u5E08\u4E0D\u5B58\u5728" }, 404);
-  }
-  const now = Date.now();
-  if (mode === "create") {
-    if (!username) {
-      return c.json({ error: "BAD_REQUEST", message: "\u7528\u6237\u540D\u4E0D\u80FD\u4E3A\u7A7A" }, 400);
-    }
-    const trimmedUsername = username.trim();
-    const existing = await db.prepare("SELECT id FROM users WHERE username = ?").bind(trimmedUsername).first();
-    if (existing) {
-      return c.json({ error: "USERNAME_EXISTS", message: "\u8BE5\u7528\u6237\u540D\u5DF2\u5B58\u5728" }, 409);
-    }
-    const studentId = crypto.randomUUID();
-    const passwordHash = await hashPassword(DEFAULT_NEW_USER_PASSWORD);
-    await db.prepare(
-      "INSERT INTO users (id, username, display_name, password_hash, role, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
-    ).bind(
-      studentId,
-      trimmedUsername,
-      displayName?.trim() || trimmedUsername,
-      passwordHash,
-      "student",
-      now,
-      now
-    ).run();
-    await db.prepare("INSERT INTO teacher_students (teacher_id, student_id, bound_at) VALUES (?, ?, ?)").bind(teacherId, studentId, now).run();
-    return c.json({
-      student: {
-        id: studentId,
-        username: trimmedUsername,
-        displayName: displayName?.trim() || trimmedUsername,
-        boundAt: now,
-        totalTeachersCount: 1
-      }
-    });
-  } else if (mode === "bind_existing") {
-    if (!Array.isArray(studentIds) || studentIds.length === 0) {
-      return c.json({ error: "BAD_REQUEST", message: "\u8BF7\u9009\u62E9\u8981\u7ED1\u5B9A\u7684\u5B66\u751F" }, 400);
-    }
-    for (const sid of studentIds) {
-      await db.prepare("INSERT OR IGNORE INTO teacher_students (teacher_id, student_id, bound_at) VALUES (?, ?, ?)").bind(teacherId, sid, now).run();
-    }
-    return c.json({ success: true, boundCount: studentIds.length });
-  }
-  return c.json({ error: "BAD_REQUEST", message: "\u65E0\u6548\u7684 mode \u64CD\u4F5C" }, 400);
-});
-adminRouter.delete("/teachers/:teacherId/students/:studentId", async (c) => {
-  const db = c.env.DB;
-  const teacherId = c.req.param("teacherId");
-  const studentId = c.req.param("studentId");
-  const action = c.req.query("action") || "unbind";
-  if (action === "delete_account") {
-    await db.prepare("DELETE FROM users WHERE id = ?").bind(studentId).run();
-    return c.json({ success: true, message: "\u5B66\u751F\u8D26\u53F7\u5DF2\u5F7B\u5E95\u5220\u9664" });
-  }
-  const otherTeachers = await db.prepare("SELECT COUNT(*) as count FROM teacher_students WHERE student_id = ? AND teacher_id != ?").bind(studentId, teacherId).first();
-  const isOrphan = !otherTeachers || otherTeachers.count === 0;
-  const force = c.req.query("force") === "true";
-  if (isOrphan && !force) {
-    return c.json(
-      {
-        error: "LAST_TEACHER_WARNING",
-        message: "\u8BE5\u5B66\u751F\u5F53\u524D\u4EC5\u5F52\u5C5E\u8FD9\u4E00\u540D\u6559\u5E08\uFF0C\u79FB\u51FA\u540E\u5C06\u5931\u53BB\u6240\u6709\u6559\u5E08\u5F52\u5C5E\u3002\u8BF7\u786E\u8BA4\u662F\u5426\u5F3A\u5236\u79FB\u51FA\u5E76\u5F7B\u5E95\u5220\u9664\u8D26\u53F7\uFF1F"
-      },
-      409
-    );
-  }
-  if (isOrphan && force) {
-    await db.prepare("DELETE FROM users WHERE id = ?").bind(studentId).run();
-    return c.json({ success: true, message: "\u5B66\u751F\u552F\u4E00\u5F52\u5C5E\u5DF2\u89E3\u9664\uFF0C\u8D26\u53F7\u5DF2\u5F7B\u5E95\u6E05\u7406" });
-  }
-  await db.prepare("DELETE FROM teacher_students WHERE teacher_id = ? AND student_id = ?").bind(teacherId, studentId).run();
-  return c.json({ success: true, message: "\u5DF2\u4ECE\u5F53\u524D\u6559\u5E08\u540D\u4E0B\u79FB\u51FA" });
+  }, 201);
 });
 adminRouter.post("/users/:userId/reset-password", async (c) => {
   const db = c.env.DB;
   const userId = c.req.param("userId");
-  const user = await db.prepare("SELECT id FROM users WHERE id = ?").bind(userId).first();
+  const user = await db.prepare("SELECT id, role FROM users WHERE id = ?").bind(userId).first();
   if (!user) {
     return c.json({ error: "NOT_FOUND", message: "\u7528\u6237\u4E0D\u5B58\u5728" }, 404);
+  }
+  if (user.role === "admin") {
+    return c.json({ error: "FORBIDDEN", message: "\u4E0D\u80FD\u5728\u6B64\u91CD\u7F6E\u7BA1\u7406\u5458\u5BC6\u7801" }, 403);
   }
   const newHash = await hashPassword(DEFAULT_NEW_USER_PASSWORD);
   const now = Date.now();
   await db.prepare("UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?").bind(newHash, now, userId).run();
-  return c.json({ success: true, message: `\u5BC6\u7801\u5DF2\u91CD\u7F6E\u4E3A\u9ED8\u8BA4\u5BC6\u7801: ${DEFAULT_NEW_USER_PASSWORD}` });
+  return c.json({ success: true, message: `\u5BC6\u7801\u5DF2\u91CD\u7F6E\u4E3A ${DEFAULT_NEW_USER_PASSWORD}` });
+});
+adminRouter.delete("/users/:userId", async (c) => {
+  const db = c.env.DB;
+  const userId = c.req.param("userId");
+  const user = await db.prepare("SELECT id, role FROM users WHERE id = ?").bind(userId).first();
+  if (!user) {
+    return c.json({ error: "NOT_FOUND", message: "\u7528\u6237\u4E0D\u5B58\u5728" }, 404);
+  }
+  if (user.role === "admin") {
+    return c.json({ error: "FORBIDDEN", message: "\u4E0D\u80FD\u5220\u9664\u7CFB\u7EDF\u7BA1\u7406\u5458\u8D26\u53F7" }, 403);
+  }
+  await db.batch([
+    db.prepare("DELETE FROM user_words WHERE user_id = ?").bind(userId),
+    db.prepare("DELETE FROM user_word_progress WHERE user_id = ?").bind(userId),
+    db.prepare("DELETE FROM users WHERE id = ?").bind(userId)
+  ]);
+  return c.json({ success: true, message: "\u7528\u6237\u8D26\u53F7\u53CA\u76F8\u5173\u6570\u636E\u5DF2\u6210\u529F\u5220\u9664" });
 });
 
 // shared/inflections.ts
@@ -3269,10 +3142,10 @@ function getTodayDateStr(date = /* @__PURE__ */ new Date()) {
   return `${year}-${month}-${day}`;
 }
 
-// functions/api/routes/teacher.ts
-var teacherRouter = new Hono3();
-teacherRouter.use("*", authMiddleware, requireRole("teacher"));
-teacherRouter.post("/words/enrich", async (c) => {
+// functions/api/routes/words.ts
+var wordsRouter = new Hono3();
+wordsRouter.use("*", authMiddleware);
+wordsRouter.post("/enrich", async (c) => {
   const body = await c.req.json().catch(() => ({}));
   const { text } = body;
   if (!text || typeof text !== "string") {
@@ -3281,12 +3154,12 @@ teacherRouter.post("/words/enrich", async (c) => {
   const enriched = await enrichWord(text, c.env.AI);
   return c.json({ word: enriched });
 });
-teacherRouter.get("/words", async (c) => {
+wordsRouter.get("/", async (c) => {
   const db = c.env.DB;
   const user = c.get("user");
   const query = c.req.query("q")?.toLowerCase();
   const tag2 = c.req.query("tag");
-  let sql = "SELECT * FROM teacher_words WHERE teacher_id = ?";
+  let sql = "SELECT * FROM user_words WHERE user_id = ?";
   const params = [user.id];
   if (query) {
     sql += " AND (normalized_text LIKE ? OR meanings_json LIKE ?)";
@@ -3300,7 +3173,8 @@ teacherRouter.get("/words", async (c) => {
   const rows = await db.prepare(sql).bind(...params).all();
   const words = rows.results.map((r) => ({
     id: r.id,
-    teacherId: r.teacher_id,
+    userId: r.user_id,
+    teacherId: r.user_id,
     text: r.text,
     normalizedText: r.normalized_text,
     syllables: r.syllables,
@@ -3318,7 +3192,7 @@ teacherRouter.get("/words", async (c) => {
   }));
   return c.json({ words });
 });
-teacherRouter.post("/words", async (c) => {
+wordsRouter.post("/", async (c) => {
   const db = c.env.DB;
   const user = c.get("user");
   const body = await c.req.json().catch(() => ({}));
@@ -3335,11 +3209,11 @@ teacherRouter.post("/words", async (c) => {
     examples,
     tags
   } = body;
-  if (!text) {
-    return c.json({ error: "BAD_REQUEST", message: "\u5355\u8BCD\u5185\u5BB9\u4E0D\u80FD\u4E3A\u7A7A" }, 400);
+  if (!text || typeof text !== "string") {
+    return c.json({ error: "BAD_REQUEST", message: "\u5355\u8BCD/\u8BCD\u7EC4\u5185\u5BB9\u4E0D\u80FD\u4E3A\u7A7A" }, 400);
   }
   const normalizedText = normalizeText(text);
-  const existing = await db.prepare("SELECT id, text FROM teacher_words WHERE teacher_id = ? AND normalized_text = ?").bind(user.id, normalizedText).first();
+  const existing = await db.prepare("SELECT id, text FROM user_words WHERE user_id = ? AND normalized_text = ?").bind(user.id, normalizedText).first();
   if (existing) {
     return c.json(
       {
@@ -3353,8 +3227,8 @@ teacherRouter.post("/words", async (c) => {
   const wordId = crypto.randomUUID();
   const now = Date.now();
   await db.prepare(
-    `INSERT INTO teacher_words (
-        id, teacher_id, text, normalized_text, syllables,
+    `INSERT INTO user_words (
+        id, user_id, text, normalized_text, syllables,
         phonetic_us, phonetic_uk, audio_us_url, audio_uk_url,
         meanings_json, inflections_json, homophones_json, examples_json, tags_json,
         created_at, updated_at
@@ -3380,6 +3254,7 @@ teacherRouter.post("/words", async (c) => {
   return c.json({
     word: {
       id: wordId,
+      userId: user.id,
       teacherId: user.id,
       text: text.trim(),
       normalizedText,
@@ -3396,25 +3271,25 @@ teacherRouter.post("/words", async (c) => {
       createdAt: now,
       updatedAt: now
     }
-  });
+  }, 201);
 });
-teacherRouter.put("/words/:wordId", async (c) => {
+wordsRouter.put("/:wordId", async (c) => {
   const db = c.env.DB;
   const user = c.get("user");
   const wordId = c.req.param("wordId");
   const body = await c.req.json().catch(() => ({}));
-  const existing = await db.prepare("SELECT id FROM teacher_words WHERE id = ? AND teacher_id = ?").bind(wordId, user.id).first();
+  const existing = await db.prepare("SELECT id FROM user_words WHERE id = ? AND user_id = ?").bind(wordId, user.id).first();
   if (!existing) {
     return c.json({ error: "NOT_FOUND", message: "\u8BCD\u6761\u4E0D\u5B58\u5728\u6216\u65E0\u6743\u7F16\u8F91" }, 404);
   }
   const now = Date.now();
   await db.prepare(
-    `UPDATE teacher_words SET
+    `UPDATE user_words SET
         text = ?, syllables = ?, phonetic_us = ?, phonetic_uk = ?,
         audio_us_url = ?, audio_uk_url = ?, meanings_json = ?,
         inflections_json = ?, homophones_json = ?, examples_json = ?,
         tags_json = ?, updated_at = ?
-       WHERE id = ? AND teacher_id = ?`
+       WHERE id = ? AND user_id = ?`
   ).bind(
     body.text?.trim(),
     body.syllables || body.text?.trim(),
@@ -3433,88 +3308,179 @@ teacherRouter.put("/words/:wordId", async (c) => {
   ).run();
   return c.json({ success: true, message: "\u8BCD\u6761\u66F4\u65B0\u6210\u529F" });
 });
-teacherRouter.delete("/words/:wordId", async (c) => {
+wordsRouter.delete("/:wordId", async (c) => {
   const db = c.env.DB;
   const user = c.get("user");
   const wordId = c.req.param("wordId");
-  await db.prepare("DELETE FROM teacher_words WHERE id = ? AND teacher_id = ?").bind(wordId, user.id).run();
+  await db.prepare("DELETE FROM user_words WHERE id = ? AND user_id = ?").bind(wordId, user.id).run();
   return c.json({ success: true, message: "\u8BCD\u6761\u5DF2\u5220\u9664" });
 });
-teacherRouter.get("/analytics/students", async (c) => {
+wordsRouter.get("/stats", async (c) => {
   const db = c.env.DB;
   const user = c.get("user");
   const today = getTodayDateStr();
-  const students = await db.prepare(
-    `SELECT u.id as studentId, u.username, u.display_name as displayName
-       FROM users u
-       JOIN teacher_students ts ON u.id = ts.student_id
-       WHERE ts.teacher_id = ?
-       ORDER BY ts.bound_at DESC`
-  ).bind(user.id).all();
-  const totalTeacherWords = await db.prepare("SELECT COUNT(*) as count FROM teacher_words WHERE teacher_id = ?").bind(user.id).first();
-  const totalWords = totalTeacherWords?.count || 0;
-  const summaries = [];
-  for (const s of students.results) {
-    const stats = await db.prepare(
-      `SELECT
-          SUM(CASE WHEN p.status = 'reviewing' THEN 1 ELSE 0 END) as reviewingCount,
-          SUM(CASE WHEN p.status = 'mastered' THEN 1 ELSE 0 END) as masteredCount,
-          SUM(CASE WHEN p.status = 'reviewing' AND p.next_review_date <= ? THEN 1 ELSE 0 END) as todayDueCount,
-          SUM(CASE WHEN p.last_reviewed_date = ? THEN 1 ELSE 0 END) as todayCompletedCount,
-          MAX(p.last_studied_at) as lastActiveAt
-         FROM teacher_words tw
-         LEFT JOIN student_word_progress p
-           ON p.student_id = ? AND p.normalized_text = tw.normalized_text
-         WHERE tw.teacher_id = ?`
-    ).bind(today, today, s.studentId, user.id).first();
-    const reviewing = stats?.reviewingCount || 0;
-    const mastered = stats?.masteredCount || 0;
-    const unlearned = Math.max(0, totalWords - reviewing - mastered);
-    summaries.push({
-      studentId: s.studentId,
-      username: s.username,
-      displayName: s.displayName,
-      totalWords,
-      unlearnedCount: unlearned,
-      reviewingCount: reviewing,
-      masteredCount: mastered,
-      todayDueReviewCount: stats?.todayDueCount || 0,
-      todayCompletedReviewCount: stats?.todayCompletedCount || 0,
-      lastActiveAt: stats?.lastActiveAt || null
-    });
+  const totalWordsRow = await db.prepare("SELECT COUNT(*) as count FROM user_words WHERE user_id = ?").bind(user.id).first();
+  const totalWords = totalWordsRow?.count || 0;
+  const progressRows = await db.prepare("SELECT status, next_review_date, last_reviewed_date FROM user_word_progress WHERE user_id = ?").bind(user.id).all();
+  let unlearnedCount = totalWords;
+  let reviewingCount = 0;
+  let masteredCount = 0;
+  let todayDueReviewCount = 0;
+  let todayCompletedReviewCount = 0;
+  for (const p of progressRows.results) {
+    if (p.status === "learning" || p.status === "reviewing") {
+      reviewingCount++;
+      unlearnedCount--;
+      if (p.next_review_date && p.next_review_date <= today) {
+        todayDueReviewCount++;
+      }
+    } else if (p.status === "mastered") {
+      masteredCount++;
+      unlearnedCount--;
+    }
+    if (p.last_reviewed_date === today) {
+      todayCompletedReviewCount++;
+    }
   }
-  return c.json({ summaries });
+  const weakRows = await db.prepare(
+    `SELECT p.normalized_text, p.error_count, p.stage_reset_count, p.last_error_step,
+              p.ebbinghaus_stage, p.next_review_date,
+              uw.text, uw.meanings_json
+       FROM user_word_progress p
+       JOIN user_words uw ON uw.normalized_text = p.normalized_text AND uw.user_id = p.user_id
+       WHERE p.user_id = ? AND p.error_count > 0
+       ORDER BY p.error_count DESC, p.stage_reset_count DESC
+       LIMIT 20`
+  ).bind(user.id).all();
+  const weakWords = weakRows.results.map((r) => ({
+    normalizedText: r.normalized_text,
+    text: r.text,
+    meanings: JSON.parse(r.meanings_json || "[]"),
+    errorCount: r.error_count,
+    stageResetCount: r.stage_reset_count,
+    lastErrorStep: r.last_error_step,
+    currentStage: r.ebbinghaus_stage,
+    nextReviewDate: r.next_review_date
+  }));
+  return c.json({
+    stats: {
+      userId: user.id,
+      studentId: user.id,
+      username: user.username,
+      displayName: user.displayName,
+      totalWords,
+      unlearnedCount: Math.max(0, unlearnedCount),
+      reviewingCount,
+      masteredCount,
+      todayDueReviewCount,
+      todayCompletedReviewCount,
+      lastActiveAt: Date.now()
+    },
+    weakWords
+  });
 });
-teacherRouter.get("/analytics/students/:studentId/weak-words", async (c) => {
+
+// functions/api/routes/sync.ts
+var syncRouter = new Hono3();
+syncRouter.use("*", authMiddleware);
+syncRouter.get("/pull", async (c) => {
   const db = c.env.DB;
   const user = c.get("user");
-  const studentId = c.req.param("studentId");
-  const isBound = await db.prepare("SELECT 1 FROM teacher_students WHERE teacher_id = ? AND student_id = ?").bind(user.id, studentId).first();
-  if (!isBound) {
-    return c.json({ error: "FORBIDDEN", message: "\u65E0\u6743\u67E5\u770B\u975E\u540D\u4E0B\u5B66\u751F\u5B66\u60C5" }, 403);
-  }
-  const rows = await db.prepare(
-    `SELECT tw.text, tw.normalized_text as normalizedText, tw.meanings_json as meaningsJson,
-              p.error_count as errorCount, p.stage_reset_count as stageResetCount,
-              p.last_error_step as lastErrorStep, p.ebbinghaus_stage as currentStage,
-              p.next_review_date as nextReviewDate
-       FROM student_word_progress p
-       JOIN teacher_words tw ON tw.normalized_text = p.normalized_text
-       WHERE p.student_id = ? AND tw.teacher_id = ? AND p.error_count > 0
-       ORDER BY p.error_count DESC, p.stage_reset_count DESC
-       LIMIT 50`
-  ).bind(studentId, user.id).all();
-  const weakWords = rows.results.map((r) => ({
+  const wordRows = await db.prepare(
+    `SELECT * FROM user_words
+       WHERE user_id = ?
+       ORDER BY created_at ASC`
+  ).bind(user.id).all();
+  const words = wordRows.results.map((r) => ({
+    id: r.id,
+    userId: r.user_id,
+    teacherId: r.user_id,
     text: r.text,
-    normalizedText: r.normalizedText,
-    meanings: JSON.parse(r.meaningsJson || "[]"),
-    errorCount: r.errorCount,
-    stageResetCount: r.stageResetCount,
-    lastErrorStep: r.lastErrorStep,
-    currentStage: r.currentStage,
-    nextReviewDate: r.nextReviewDate
+    normalizedText: r.normalized_text,
+    syllables: r.syllables,
+    phoneticUs: r.phonetic_us,
+    phoneticUk: r.phonetic_uk,
+    audioUsUrl: r.audio_us_url,
+    audioUkUrl: r.audio_uk_url,
+    meanings: JSON.parse(r.meanings_json || "[]"),
+    inflections: JSON.parse(r.inflections_json || "{}"),
+    homophones: JSON.parse(r.homophones_json || "[]"),
+    examples: JSON.parse(r.examples_json || "[]"),
+    tags: JSON.parse(r.tags_json || "[]"),
+    createdAt: r.created_at,
+    updatedAt: r.updated_at
   }));
-  return c.json({ weakWords });
+  const progressRows = await db.prepare("SELECT * FROM user_word_progress WHERE user_id = ?").bind(user.id).all();
+  const progressList = progressRows.results.map((r) => ({
+    userId: r.user_id,
+    studentId: r.user_id,
+    normalizedText: r.normalized_text,
+    status: r.status,
+    ebbinghausStage: r.ebbinghaus_stage,
+    nextReviewDate: r.next_review_date,
+    lastStudiedAt: r.last_studied_at,
+    lastReviewedDate: r.last_reviewed_date,
+    studyCheckpoint: r.study_checkpoint_json ? JSON.parse(r.study_checkpoint_json) : null,
+    totalReviewCount: r.total_review_count,
+    errorCount: r.error_count,
+    stageResetCount: r.stage_reset_count,
+    lastErrorStep: r.last_error_step,
+    updatedAt: r.updated_at
+  }));
+  return c.json({
+    words,
+    progress: progressList,
+    serverTime: Date.now()
+  });
+});
+syncRouter.post("/push", async (c) => {
+  const db = c.env.DB;
+  const user = c.get("user");
+  const body = await c.req.json().catch(() => ({}));
+  const updates = body.updates || [];
+  if (!Array.isArray(updates) || updates.length === 0) {
+    return c.json({ success: true, processedCount: 0 });
+  }
+  const now = Date.now();
+  for (const item of updates) {
+    if (!item.normalizedText) continue;
+    await db.prepare(
+      `INSERT INTO user_word_progress (
+          user_id, normalized_text, status, ebbinghaus_stage, next_review_date,
+          last_studied_at, last_reviewed_date, study_checkpoint_json,
+          total_review_count, error_count, stage_reset_count, last_error_step,
+          updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(user_id, normalized_text) DO UPDATE SET
+          status = excluded.status,
+          ebbinghaus_stage = excluded.ebbinghaus_stage,
+          next_review_date = excluded.next_review_date,
+          last_studied_at = COALESCE(excluded.last_studied_at, user_word_progress.last_studied_at),
+          last_reviewed_date = COALESCE(excluded.last_reviewed_date, user_word_progress.last_reviewed_date),
+          study_checkpoint_json = excluded.study_checkpoint_json,
+          total_review_count = excluded.total_review_count,
+          error_count = excluded.error_count,
+          stage_reset_count = excluded.stage_reset_count,
+          last_error_step = excluded.last_error_step,
+          updated_at = excluded.updated_at
+        WHERE excluded.updated_at >= user_word_progress.updated_at`
+    ).bind(
+      user.id,
+      item.normalizedText,
+      item.status || "unlearned",
+      item.ebbinghausStage ?? 0,
+      item.nextReviewDate || null,
+      item.lastStudiedAt || null,
+      item.lastReviewedDate || null,
+      item.studyCheckpoint ? JSON.stringify(item.studyCheckpoint) : null,
+      item.totalReviewCount ?? 0,
+      item.errorCount ?? 0,
+      item.stageResetCount ?? 0,
+      item.lastErrorStep || null,
+      item.updatedAt || now
+    ).run();
+  }
+  return c.json({ success: true, processedCount: updates.length });
 });
 
 // shared/phonetics.ts
@@ -3623,140 +3589,6 @@ speechRouter.post("/evaluate", async (c) => {
   });
 });
 
-// functions/api/routes/student.ts
-var studentRouter = new Hono3();
-studentRouter.use("*", authMiddleware, requireRole("student"));
-studentRouter.get("/sync/pull", async (c) => {
-  const db = c.env.DB;
-  const user = c.get("user");
-  const teachers = await db.prepare(
-    `SELECT u.id, u.display_name as displayName
-       FROM users u
-       JOIN teacher_students ts ON u.id = ts.teacher_id
-       WHERE ts.student_id = ?`
-  ).bind(user.id).all();
-  const teacherIds = teachers.results.map((t) => t.id);
-  if (teacherIds.length === 0) {
-    return c.json({
-      teachers: [],
-      words: [],
-      progress: [],
-      serverTime: Date.now()
-    });
-  }
-  const placeholders = teacherIds.map(() => "?").join(",");
-  const wordRows = await db.prepare(
-    `SELECT tw.*, u.display_name as teacherName
-       FROM teacher_words tw
-       JOIN users u ON u.id = tw.teacher_id
-       WHERE tw.teacher_id IN (${placeholders})
-       ORDER BY tw.created_at ASC`
-  ).bind(...teacherIds).all();
-  const wordMap = /* @__PURE__ */ new Map();
-  for (const r of wordRows.results) {
-    const norm = r.normalized_text;
-    const examples = JSON.parse(r.examples_json || "[]");
-    if (!wordMap.has(norm)) {
-      wordMap.set(norm, {
-        id: r.id,
-        teacherId: r.teacher_id,
-        teacherName: r.teacherName,
-        text: r.text,
-        normalizedText: norm,
-        syllables: r.syllables,
-        phoneticUs: r.phonetic_us,
-        phoneticUk: r.phonetic_uk,
-        audioUsUrl: r.audio_us_url,
-        audioUkUrl: r.audio_uk_url,
-        meanings: JSON.parse(r.meanings_json || "[]"),
-        inflections: JSON.parse(r.inflections_json || "{}"),
-        homophones: JSON.parse(r.homophones_json || "[]"),
-        examples,
-        tags: JSON.parse(r.tags_json || "[]"),
-        createdAt: r.created_at,
-        updatedAt: r.updated_at
-      });
-    } else {
-      const existing = wordMap.get(norm);
-      for (const ex of examples) {
-        if (!existing.examples.some((e) => e.en === ex.en)) {
-          existing.examples.push(ex);
-        }
-      }
-    }
-  }
-  const progressRows = await db.prepare("SELECT * FROM student_word_progress WHERE student_id = ?").bind(user.id).all();
-  const progressList = progressRows.results.map((r) => ({
-    studentId: r.student_id,
-    normalizedText: r.normalized_text,
-    status: r.status,
-    ebbinghausStage: r.ebbinghaus_stage,
-    nextReviewDate: r.next_review_date,
-    lastStudiedAt: r.last_studied_at,
-    lastReviewedDate: r.last_reviewed_date,
-    studyCheckpoint: r.study_checkpoint_json ? JSON.parse(r.study_checkpoint_json) : null,
-    totalReviewCount: r.total_review_count,
-    errorCount: r.error_count,
-    stageResetCount: r.stage_reset_count,
-    lastErrorStep: r.last_error_step,
-    updatedAt: r.updated_at
-  }));
-  return c.json({
-    teachers: teachers.results,
-    words: Array.from(wordMap.values()),
-    progress: progressList,
-    serverTime: Date.now()
-  });
-});
-studentRouter.post("/sync/push", async (c) => {
-  const db = c.env.DB;
-  const user = c.get("user");
-  const body = await c.req.json().catch(() => ({}));
-  const updates = body.updates || [];
-  if (!Array.isArray(updates) || updates.length === 0) {
-    return c.json({ success: true, processedCount: 0 });
-  }
-  const now = Date.now();
-  for (const item of updates) {
-    if (!item.normalizedText) continue;
-    await db.prepare(
-      `INSERT INTO student_word_progress (
-          student_id, normalized_text, status, ebbinghaus_stage, next_review_date,
-          last_studied_at, last_reviewed_date, study_checkpoint_json,
-          total_review_count, error_count, stage_reset_count, last_error_step, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(student_id, normalized_text) DO UPDATE SET
-          status = excluded.status,
-          ebbinghaus_stage = excluded.ebbinghaus_stage,
-          next_review_date = excluded.next_review_date,
-          last_studied_at = excluded.last_studied_at,
-          last_reviewed_date = excluded.last_reviewed_date,
-          study_checkpoint_json = excluded.study_checkpoint_json,
-          total_review_count = excluded.total_review_count,
-          error_count = excluded.error_count,
-          stage_reset_count = excluded.stage_reset_count,
-          last_error_step = excluded.last_error_step,
-          updated_at = excluded.updated_at
-        WHERE excluded.updated_at >= student_word_progress.updated_at`
-    ).bind(
-      user.id,
-      item.normalizedText,
-      item.status || "unlearned",
-      item.ebbinghausStage ?? 0,
-      item.nextReviewDate || null,
-      item.lastStudiedAt || null,
-      item.lastReviewedDate || null,
-      item.studyCheckpoint ? JSON.stringify(item.studyCheckpoint) : null,
-      item.totalReviewCount ?? 0,
-      item.errorCount ?? 0,
-      item.stageResetCount ?? 0,
-      item.lastErrorStep || null,
-      item.updatedAt || now
-    ).run();
-  }
-  return c.json({ success: true, processedCount: updates.length });
-});
-
 // functions/api/[[route]].ts
 var app = new Hono3().basePath("/api");
 app.use("*", async (c, next) => {
@@ -3768,9 +3600,11 @@ app.use("*", async (c, next) => {
 app.options("*", (c) => c.body(null, 204));
 app.route("/auth", authRouter);
 app.route("/admin", adminRouter);
-app.route("/teacher", teacherRouter);
+app.route("/words", wordsRouter);
+app.route("/sync", syncRouter);
 app.route("/speech", speechRouter);
-app.route("/student", studentRouter);
+app.route("/teacher", wordsRouter);
+app.route("/student", syncRouter);
 var onRequest = handle(app);
 var route_default = app;
 
