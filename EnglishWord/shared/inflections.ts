@@ -4,7 +4,11 @@ export function normalizeText(text: string): string {
   return text.trim().toLowerCase();
 }
 
-const INFLECTION_META: Array<{ key: keyof WordInflections; label: string }> = [
+export function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export const INFLECTION_META: Array<{ key: keyof WordInflections; label: string }> = [
   { key: 'plural', label: '复数' },
   { key: 'thirdPerson', label: '第三人称单数' },
   { key: 'presentParticiple', label: '现在分词' },
@@ -13,6 +17,10 @@ const INFLECTION_META: Array<{ key: keyof WordInflections; label: string }> = [
   { key: 'comparative', label: '比较级' },
   { key: 'superlative', label: '最高级' },
 ];
+
+export const INFLECTION_LABEL_MAP: Record<string, string> = Object.fromEntries(
+  INFLECTION_META.map((m) => [m.key, m.label])
+);
 
 /**
  * 自动合并相同拼写的词形变化，过滤与原词拼写完全一致的无意义重复项
@@ -81,4 +89,106 @@ export function tokenizeIntoSlots(targetText: string): SlotToken[] {
   }
 
   return result;
+}
+
+export interface ClozeSplitResult {
+  before: string;
+  matchedTarget: string;
+  after: string;
+  found: boolean;
+}
+
+/**
+ * 安全切分例句用于 2.4 语境挖空填空，并对后续句中重复出现的同形词进行遮罩防剧透
+ */
+export function splitSentenceForCloze(
+  sentence: string,
+  targetInSentence: string,
+  baseWord: string,
+  inflections?: WordInflections
+): ClozeSplitResult {
+  const rawCandidates = [
+    targetInSentence,
+    baseWord,
+    inflections?.pastTense,
+    inflections?.pastParticiple,
+    inflections?.presentParticiple,
+    inflections?.thirdPerson,
+    inflections?.plural,
+    inflections?.comparative,
+    inflections?.superlative,
+  ];
+
+  const candidates: string[] = [];
+  for (const cand of rawCandidates) {
+    if (typeof cand === 'string') {
+      const trimmed = cand.trim();
+      if (trimmed && !candidates.some((c) => c.toLowerCase() === trimmed.toLowerCase())) {
+        candidates.push(trimmed);
+      }
+    }
+  }
+
+  for (const cand of candidates) {
+    const escaped = escapeRegExp(cand);
+    const wordBoundaryRegex = new RegExp(`\\b(${escaped})\\b`, 'i');
+    const plainRegex = new RegExp(`(${escaped})`, 'i');
+    const match = wordBoundaryRegex.exec(sentence) || plainRegex.exec(sentence);
+
+    if (match && match.index !== undefined) {
+      const matchedTarget = match[1];
+      const before = sentence.slice(0, match.index);
+      const afterRaw = sentence.slice(match.index + matchedTarget.length);
+      const maskRegex = new RegExp(`\\b${escapeRegExp(matchedTarget)}\\b`, 'gi');
+      const after = afterRaw.replace(maskRegex, '____');
+      return {
+        before,
+        matchedTarget,
+        after,
+        found: true,
+      };
+    }
+  }
+
+  return {
+    before: sentence,
+    matchedTarget: (targetInSentence || baseWord || '').trim(),
+    after: '',
+    found: false,
+  };
+}
+
+export interface SentenceSegment {
+  text: string;
+  highlight: boolean;
+}
+
+/**
+ * 安全高亮例句中的目标词或词组（转义正则特殊字符）
+ */
+export function highlightTargetSegments(
+  sentence: string,
+  targetInSentence: string
+): SentenceSegment[] {
+  const target = (targetInSentence || '').trim();
+  if (!target) {
+    return [{ text: sentence, highlight: false }];
+  }
+
+  const escaped = escapeRegExp(target);
+  const boundaryRegex = new RegExp(`(\\b${escaped}\\b)`, 'gi');
+  let parts = sentence.split(boundaryRegex);
+
+  if (parts.length === 1) {
+    const plainRegex = new RegExp(`(${escaped})`, 'gi');
+    parts = sentence.split(plainRegex);
+  }
+
+  const lowerTarget = target.toLowerCase();
+  return parts
+    .filter((p) => p.length > 0)
+    .map((part) => ({
+      text: part,
+      highlight: part.toLowerCase() === lowerTarget,
+    }));
 }

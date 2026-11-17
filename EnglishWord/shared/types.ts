@@ -1,4 +1,4 @@
-export type UserRole = 'admin' | 'user' | 'teacher' | 'student';
+export type UserRole = 'admin' | 'user';
 
 export interface User {
   id: string;
@@ -41,9 +41,7 @@ export interface WordExample {
 
 export interface WordItem {
   id: string;
-  userId?: string;
-  teacherId?: string;          // 兼容历史字段
-  teacherName?: string;
+  userId: string;
   text: string;
   normalizedText: string;
   syllables: string;           // 如 "in·for·ma·tion"
@@ -60,8 +58,6 @@ export interface WordItem {
   updatedAt: number;
 }
 
-export type TeacherWord = WordItem;
-
 export type StudyStatus = 'unlearned' | 'learning' | 'reviewing' | 'mastered';
 
 /**
@@ -77,8 +73,7 @@ export interface StudyCheckpoint {
 }
 
 export interface UserWordProgress {
-  userId?: string;
-  studentId?: string;             // 兼容历史字段
+  userId: string;
   normalizedText: string;
   status: StudyStatus;
   ebbinghausStage: number;        // 0:未入池, 1:+1d, 2:+2d, 3:+4d, 4:+7d, 5:+15d, 6:+30d
@@ -93,15 +88,13 @@ export interface UserWordProgress {
   updatedAt: number;
 }
 
-export type StudentWordProgress = UserWordProgress;
-
 export interface UserAnalyticsSummary {
   userId: string;
-  studentId?: string;
   username: string;
   displayName: string;
   totalWords: number;
   unlearnedCount: number;
+  learningCount: number;
   reviewingCount: number;
   masteredCount: number;
   todayDueReviewCount: number;
@@ -109,11 +102,10 @@ export interface UserAnalyticsSummary {
   lastActiveAt: number | null;
 }
 
-export type StudentAnalyticsSummary = UserAnalyticsSummary;
-
 export interface UserWeakWord {
   normalizedText: string;
   text: string;
+  audioUsUrl?: string;
   meanings: WordMeaning[];
   errorCount: number;
   stageResetCount: number;
@@ -121,5 +113,3 @@ export interface UserWeakWord {
   currentStage: number;
   nextReviewDate: string | null;
 }
-
-export type StudentWeakWord = UserWeakWord;
