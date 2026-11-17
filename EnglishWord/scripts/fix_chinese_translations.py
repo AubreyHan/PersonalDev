@@ -176,7 +176,7 @@ def fetch_chinese_enrichment(text):
 
 def main():
     print("🔍 查询当前数据库中的词条...")
-    res = query_d1("SELECT id, text, meanings_json, examples_json FROM teacher_words")
+    res = query_d1("SELECT id, text, meanings_json, examples_json FROM user_words")
     rows = res.get("results", [])
     print(f"共发现 {len(rows)} 个词条")
 
@@ -211,7 +211,7 @@ def main():
                 continue
 
             sql = """
-            UPDATE teacher_words
+            UPDATE user_words
             SET meanings_json = ?, examples_json = ?, phonetic_us = CASE WHEN phonetic_us = '' THEN ? ELSE phonetic_us END, updated_at = ?
             WHERE id = ?
             """

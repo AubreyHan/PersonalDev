@@ -28,7 +28,6 @@ syncRouter.get('/pull', async (c) => {
   const words: WordItem[] = wordRows.results.map((r) => ({
     id: r.id,
     userId: r.user_id,
-    teacherId: r.user_id,
     text: r.text,
     normalizedText: r.normalized_text,
     syllables: r.syllables,
@@ -53,7 +52,6 @@ syncRouter.get('/pull', async (c) => {
 
   const progressList: UserWordProgress[] = progressRows.results.map((r) => ({
     userId: r.user_id,
-    studentId: r.user_id,
     normalizedText: r.normalized_text,
     status: r.status,
     ebbinghausStage: r.ebbinghaus_stage,
@@ -89,6 +87,7 @@ syncRouter.post('/push', async (c) => {
   }
 
   const now = Date.now();
+  let processedCount = 0;
 
   for (const item of updates) {
     if (!item.normalizedText) continue;
@@ -131,7 +130,8 @@ syncRouter.post('/push', async (c) => {
         item.updatedAt || now
       )
       .run();
+    processedCount++;
   }
 
-  return c.json({ success: true, processedCount: updates.length });
+  return c.json({ success: true, processedCount });
 });

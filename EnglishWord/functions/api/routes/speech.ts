@@ -45,19 +45,21 @@ speechRouter.get('/tts', async (c) => {
 
 /**
  * 跟读发音评测接口 (Cloudflare Workers AI Whisper + 音素评分)
+ * 严格区分“Whisper 执行后未识别到语音(返回 0 分)”与“本地无 AI 绑定时显式传入文本转写”
  */
 speechRouter.post('/evaluate', async (c) => {
   const body = await c.req.json().catch(() => ({}));
   const { targetText, recognizedTextFallback, audioBase64 } = body;
 
-  if (!targetText) {
+  if (!targetText || typeof targetText !== 'string') {
     return c.json({ error: 'BAD_REQUEST', message: 'targetText is required' }, 400);
   }
 
-  let recognized = recognizedTextFallback || '';
+  let recognized = '';
+  let whisperExecuted = false;
 
   // 若提供了音频且绑定了 Workers AI，调用 Whisper 转写
-  if (audioBase64 && c.env.AI && typeof c.env.AI.run === 'function') {
+  if (audioBase64 && typeof audioBase64 === 'string' && c.env.AI && typeof c.env.AI.run === 'function') {
     try {
       const binaryString = atob(audioBase64);
       const bytes = new Uint8Array(binaryString.length);
@@ -69,12 +71,25 @@ speechRouter.post('/evaluate', async (c) => {
         audio: [...bytes],
       });
 
-      if (whisperResp && whisperResp.text) {
-        recognized = whisperResp.text;
-      }
+      whisperExecuted = true;
+      recognized = typeof whisperResp?.text === 'string' ? whisperResp.text.trim() : '';
     } catch {
-      // 若 Whisper 报错，降级使用 recognizedTextFallback
+      whisperExecuted = false;
     }
+  }
+
+  // 仅当 Whisper 未执行（如浏览器本地 SpeechRecognition 已给出识别文本，或离线无 AI 绑定）时使用显式传回的转写文本
+  if (!whisperExecuted && typeof recognizedTextFallback === 'string') {
+    recognized = recognizedTextFallback.trim();
+  }
+
+  if (!recognized) {
+    return c.json({
+      recognizedText: '',
+      score: 0,
+      isAccurate: false,
+      feedback: '未检测到清晰语音，请靠近麦克风清晰朗读后再试',
+    });
   }
 
   const result = evaluatePronunciationSimilarity(targetText, recognized);

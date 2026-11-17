@@ -86,7 +86,26 @@ def main():
         )
         """,
         "CREATE INDEX IF NOT EXISTS idx_uwp_review ON user_word_progress(user_id, status, next_review_date)",
-        "UPDATE users SET role = 'user' WHERE role != 'admin'",
+        """
+        CREATE TABLE IF NOT EXISTS users_new (
+            id TEXT PRIMARY KEY,
+            username TEXT NOT NULL UNIQUE,
+            display_name TEXT NOT NULL,
+            password_hash TEXT NOT NULL,
+            role TEXT NOT NULL CHECK (role IN ('admin', 'user')),
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        )
+        """,
+        """
+        INSERT INTO users_new (id, username, display_name, password_hash, role, created_at, updated_at)
+        SELECT id, username, display_name, password_hash,
+               CASE WHEN role = 'admin' THEN 'admin' ELSE 'user' END,
+               created_at, updated_at
+        FROM users
+        """,
+        "DROP TABLE users",
+        "ALTER TABLE users_new RENAME TO users",
     ]
 
     for stmt in statements:

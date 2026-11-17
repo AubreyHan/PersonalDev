@@ -25,9 +25,5 @@ app.route('/words', wordsRouter);
 app.route('/sync', syncRouter);
 app.route('/speech', speechRouter);
 
-// 兼容过渡：将旧的 /teacher 和 /student 路径映射至新的通用路由
-app.route('/teacher', wordsRouter);
-app.route('/student', syncRouter);
-
 export const onRequest = handle(app);
 export default app;
