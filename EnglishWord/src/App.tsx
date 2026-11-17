@@ -6,7 +6,6 @@ import { LoginPage } from './pages/LoginPage';
 import { AdminDashboard } from './pages/admin/AdminDashboard';
 import { TeacherWordList } from './pages/teacher/TeacherWordList';
 import { TeacherAnalytics } from './pages/teacher/TeacherAnalytics';
-import { StudentHome } from './pages/student/StudentHome';
 import { StudyPage } from './pages/student/StudyPage';
 import { ReviewPage } from './pages/student/ReviewPage';
 import type { UserRole } from '@shared/types';
@@ -25,8 +24,7 @@ const ProtectedRoute: React.FC<{
   if (allowedRoles && !allowedRoles.includes(user.role)) {
     // 角色不匹配，重定向到该角色的主页面
     if (user.role === 'admin') return <Navigate to="/admin" replace />;
-    if (user.role === 'teacher') return <Navigate to="/teacher/words" replace />;
-    return <Navigate to="/student/home" replace />;
+    return <Navigate to="/words" replace />;
   }
 
   return <AppLayout>{children}</AppLayout>;
@@ -48,10 +46,8 @@ export const App: React.FC = () => {
               <Navigate to="/login" replace />
             ) : user.role === 'admin' ? (
               <Navigate to="/admin" replace />
-            ) : user.role === 'teacher' ? (
-              <Navigate to="/teacher/words" replace />
             ) : (
-              <Navigate to="/student/home" replace />
+              <Navigate to="/words" replace />
             )
           }
         />
@@ -66,59 +62,50 @@ export const App: React.FC = () => {
           }
         />
 
-        {/* Teacher 路由 */}
+        {/* User 专属词库与学习复习路由 */}
         <Route
-          path="/teacher/words"
+          path="/words"
           element={
-            <ProtectedRoute allowedRoles={['teacher']}>
+            <ProtectedRoute allowedRoles={['user', 'teacher', 'student']}>
               <TeacherWordList />
             </ProtectedRoute>
           }
         />
         <Route
-          path="/teacher/analytics"
+          path="/study"
           element={
-            <ProtectedRoute allowedRoles={['teacher']}>
-              <TeacherAnalytics />
-            </ProtectedRoute>
-          }
-        />
-
-        {/* Student 路由 */}
-        <Route
-          path="/student"
-          element={<Navigate to="/student/home" replace />}
-        />
-        <Route
-          path="/student/home"
-          element={
-            <ProtectedRoute allowedRoles={['student']}>
-              <StudentHome />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/student/study"
-          element={
-            <ProtectedRoute allowedRoles={['student']}>
+            <ProtectedRoute allowedRoles={['user', 'teacher', 'student']}>
               <StudyPage />
             </ProtectedRoute>
           }
         />
         <Route
-          path="/student/review"
+          path="/review"
           element={
-            <ProtectedRoute allowedRoles={['student']}>
+            <ProtectedRoute allowedRoles={['user', 'teacher', 'student']}>
               <ReviewPage />
             </ProtectedRoute>
           }
         />
+        <Route
+          path="/analytics"
+          element={
+            <ProtectedRoute allowedRoles={['user', 'teacher', 'student']}>
+              <TeacherAnalytics />
+            </ProtectedRoute>
+          }
+        />
 
-        {/* 404 兜底 */}
+        {/* 历史路由平滑重定向 */}
+        <Route path="/teacher/words" element={<Navigate to="/words" replace />} />
+        <Route path="/teacher/analytics" element={<Navigate to="/analytics" replace />} />
+        <Route path="/student/home" element={<Navigate to="/words" replace />} />
+        <Route path="/student/study" element={<Navigate to="/study" replace />} />
+        <Route path="/student/review" element={<Navigate to="/review" replace />} />
+
+        {/* 未知路由回退 */}
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </BrowserRouter>
   );
 };
-
-export default App;

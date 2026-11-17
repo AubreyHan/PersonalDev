@@ -123,13 +123,13 @@ export const TeacherWordList: React.FC = () => {
 
     try {
       if (editingWordId) {
-        await apiRequest(`/api/teacher/words/${editingWordId}`, {
+        await apiRequest(`/api/words/${editingWordId}`, {
           method: 'PUT',
           body: JSON.stringify(payload),
         });
         setSuccess('词条更新成功！');
       } else {
-        await apiRequest('/api/teacher/words', {
+        await apiRequest('/api/words', {
           method: 'POST',
           body: JSON.stringify(payload),
         });
@@ -149,7 +149,7 @@ export const TeacherWordList: React.FC = () => {
     if (!window.confirm(`确认删除词条 "${text}"？`)) return;
 
     try {
-      await apiRequest(`/api/teacher/words/${id}`, { method: 'DELETE' });
+      await apiRequest(`/api/words/${id}`, { method: 'DELETE' });
       setSuccess(`词条 "${text}" 已删除`);
       fetchWords();
     } catch (err: any) {
@@ -164,10 +164,10 @@ export const TeacherWordList: React.FC = () => {
         <div>
           <h1 className="text-2xl font-bold text-slate-900 tracking-tight flex items-center gap-2">
             <Library className="w-7 h-7 text-blue-600" />
-            生词与词组管理中心
+            个人专属词库管理
           </h1>
           <p className="text-sm text-slate-500 mt-1">
-            单条智能录入：自动补全音节切分、音标、全套词形变化、同音词表与带挖空双语例句；录入后默认对名下全体学生生效。
+            单条智能录入：支持单词与词组，自动补全真实中文释义、音标、音节切分、全套词形变化、同音词表与带挖空双语例句。
           </p>
         </div>
 
@@ -176,7 +176,7 @@ export const TeacherWordList: React.FC = () => {
           className="flex items-center gap-2 px-4 py-2.5 rounded-xl font-semibold text-sm text-white bg-blue-600 hover:bg-blue-700 shadow-md shadow-blue-500/20 transition-colors"
         >
           <Plus className="w-4 h-4" />
-          添加生词/词组
+          添加单词/词组
         </button>
       </div>
 

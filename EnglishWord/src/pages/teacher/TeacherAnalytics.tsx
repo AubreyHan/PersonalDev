@@ -2,260 +2,188 @@ import React, { useState, useEffect } from 'react';
 import { apiRequest } from '../../services/apiClient';
 import {
   BarChart3,
-  User,
+  BookOpen,
+  CheckCircle2,
   AlertTriangle,
   RotateCcw,
-  CheckCircle2,
-  Clock,
-  BookOpen,
-  X,
+  Sparkles,
   Volume2,
 } from 'lucide-react';
 import { playWordAudio } from '../../db/audioCache';
-import type { StudentAnalyticsSummary, StudentWeakWord, WordMeaning } from '@shared/types';
+import type { UserAnalyticsSummary, UserWeakWord } from '@shared/types';
 
 export const TeacherAnalytics: React.FC = () => {
-  const [summaries, setSummaries] = useState<StudentAnalyticsSummary[]>([]);
+  const [stats, setStats] = useState<UserAnalyticsSummary | null>(null);
+  const [weakWords, setWeakWords] = useState<UserWeakWord[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
-  // 选中的学生 (查看薄弱错词榜抽屉)
-  const [selectedStudent, setSelectedStudent] = useState<StudentAnalyticsSummary | null>(null);
-  const [weakWords, setWeakWords] = useState<StudentWeakWord[]>([]);
-  const [loadingWeakWords, setLoadingWeakWords] = useState(false);
-
-  const fetchSummaries = async () => {
+  const fetchStats = async () => {
     setLoading(true);
     try {
-      const data = await apiRequest('/api/teacher/analytics/students');
-      setSummaries(data.summaries || []);
+      const data = await apiRequest('/api/words/stats');
+      setStats(data.stats || null);
+      setWeakWords(data.weakWords || []);
     } catch (err: any) {
-      setError(err.message || '获取学情数据失败');
+      setError(err.message || '获取个人学情数据失败');
     } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => {
-    fetchSummaries();
+    fetchStats();
   }, []);
-
-  const openWeakWordsDrawer = async (student: StudentAnalyticsSummary) => {
-    setSelectedStudent(student);
-    setLoadingWeakWords(true);
-    try {
-      const data = await apiRequest(`/api/teacher/analytics/students/${student.studentId}/weak-words`);
-      setWeakWords(data.weakWords || []);
-    } catch (err: any) {
-      console.error('获取错词榜失败', err);
-    } finally {
-      setLoadingWeakWords(false);
-    }
-  };
 
   const getStepLabel = (step: string | null) => {
     switch (step) {
       case '2.1':
         return '听写拼写';
       case '2.2':
-        return '中文翻译';
+        return '中文释义';
       case '2.3':
         return '跟读发音';
       case '2.4':
         return '例句填空';
       default:
-        return '综合考核';
+        return '综合环节';
     }
   };
 
   return (
     <div className="space-y-6">
-      {/* 顶部标题栏 */}
+      {/* 顶部标题 */}
       <div>
         <h1 className="text-2xl font-bold text-slate-900 tracking-tight flex items-center gap-2">
           <BarChart3 className="w-7 h-7 text-blue-600" />
-          学生单词学情与薄弱错词看板
+          个人学情统计与薄弱词看板
         </h1>
         <p className="text-sm text-slate-500 mt-1">
-          实时监测名下每位学生的学习进度（未学 / 艾宾浩斯复习中 / 彻底掌握）及今日复习完成度；点击学生查看多次降级的顽固错词榜单。
+          实时统计个人词汇掌握进度、今日艾宾浩斯复习情况与高频顽固错词榜单。
         </p>
       </div>
 
       {error && (
-        <div className="p-4 bg-red-50 border border-red-200 rounded-2xl text-red-700 text-sm">
-          {error}
+        <div className="p-4 rounded-xl bg-red-50 border border-red-200 text-red-700 text-sm flex items-center gap-2">
+          <AlertTriangle className="w-4 h-4 flex-shrink-0" />
+          <span>{error}</span>
         </div>
       )}
 
-      {/* 学生列表表格 */}
-      <div className="bg-white rounded-3xl border border-slate-200/80 shadow-sm overflow-hidden">
-        {loading ? (
-          <div className="text-center py-16 text-slate-400 text-sm">加载学生学情中...</div>
-        ) : summaries.length === 0 ? (
-          <div className="text-center py-16 text-slate-400 text-sm">暂无名下学生数据</div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="bg-slate-50/80 border-b border-slate-200 text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
-                  <th className="py-3.5 px-6">学生信息</th>
-                  <th className="py-3.5 px-4 text-center">本词库进度 (未学/复习/掌握)</th>
-                  <th className="py-3.5 px-4 text-center">今日待复习完成情况</th>
-                  <th className="py-3.5 px-4 text-center">最近学习时间</th>
-                  <th className="py-3.5 px-6 text-right">操作</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 text-sm">
-                {summaries.map((s) => {
-                  const masterPercent = s.totalWords > 0 ? Math.round((s.masteredCount / s.totalWords) * 100) : 0;
-                  const reviewPercent = s.totalWords > 0 ? Math.round((s.reviewingCount / s.totalWords) * 100) : 0;
-                  const unlearnPercent = Math.max(0, 100 - masterPercent - reviewPercent);
-
-                  return (
-                    <tr key={s.studentId} className="hover:bg-slate-50/60 transition-colors">
-                      <td className="py-4 px-6">
-                        <div className="font-semibold text-slate-900">{s.displayName}</div>
-                        <div className="text-xs text-slate-400">@{s.username}</div>
-                      </td>
-
-                      <td className="py-4 px-4">
-                        <div className="max-w-xs mx-auto">
-                          {/* 进度条 */}
-                          <div className="h-2 w-full bg-slate-100 rounded-full overflow-hidden flex">
-                            <div style={{ width: `${masterPercent}%` }} className="bg-emerald-500" title={`已掌握: ${s.masteredCount}`} />
-                            <div style={{ width: `${reviewPercent}%` }} className="bg-blue-500" title={`复习中: ${s.reviewingCount}`} />
-                            <div style={{ width: `${unlearnPercent}%` }} className="bg-slate-200" title={`未学: ${s.unlearnedCount}`} />
-                          </div>
-                          <div className="flex justify-between text-[11px] text-slate-500 mt-1.5 font-medium">
-                            <span className="text-slate-400">未学 {s.unlearnedCount}</span>
-                            <span className="text-blue-600">复习中 {s.reviewingCount}</span>
-                            <span className="text-emerald-600">掌握 {s.masteredCount}</span>
-                          </div>
-                        </div>
-                      </td>
-
-                      <td className="py-4 px-4 text-center">
-                        <span className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold ${
-                          s.todayDueReviewCount === 0
-                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                            : 'bg-amber-50 text-amber-700 border border-amber-200'
-                        }`}>
-                          {s.todayDueReviewCount === 0 ? (
-                            <>
-                              <CheckCircle2 className="w-3.5 h-3.5" />
-                              今日复习已全部清零
-                            </>
-                          ) : (
-                            <>
-                              <Clock className="w-3.5 h-3.5" />
-                              今日尚余 {s.todayDueReviewCount} 词待复习
-                            </>
-                          )}
-                        </span>
-                      </td>
-
-                      <td className="py-4 px-4 text-center text-xs text-slate-500">
-                        {s.lastActiveAt ? new Date(s.lastActiveAt).toLocaleString() : '暂无记录'}
-                      </td>
-
-                      <td className="py-4 px-6 text-right">
-                        <button
-                          onClick={() => openWeakWordsDrawer(s)}
-                          className="px-3 py-1.5 rounded-xl text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 transition-colors inline-flex items-center gap-1"
-                        >
-                          <AlertTriangle className="w-3.5 h-3.5 text-amber-500" />
-                          薄弱错词榜
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
-
-      {/* 薄弱错词详情抽屉 */}
-      {selectedStudent && (
-        <div className="fixed inset-0 z-50 overflow-hidden bg-black/40 backdrop-blur-sm flex justify-end">
-          <div className="w-full max-w-xl bg-white h-full shadow-2xl flex flex-col animate-in slide-in-from-right duration-200">
-            {/* 抽屉头部 */}
-            <div className="px-6 py-5 border-b border-slate-100 flex items-center justify-between bg-slate-50/70">
-              <div>
-                <div className="flex items-center gap-2">
-                  <h2 className="text-lg font-bold text-slate-900">{selectedStudent.displayName} 的顽固错词榜单</h2>
-                  <span className="text-xs px-2 py-0.5 rounded-full bg-slate-200 text-slate-700">
-                    @{selectedStudent.username}
-                  </span>
-                </div>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  统计复习中多次拼错、看提示或被重置回 Stage 1 的词汇，辅助针对性教学
-                </p>
+      {loading ? (
+        <div className="p-12 text-center text-slate-400">
+          <div className="w-6 h-6 border-2 border-blue-600 border-t-transparent rounded-full animate-spin mx-auto mb-2" />
+          <span>正在加载学情数据...</span>
+        </div>
+      ) : (
+        <>
+          {/* 核心指标卡片 */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+            <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm">
+              <div className="flex items-center justify-between text-slate-500 text-xs font-semibold uppercase tracking-wider mb-2">
+                <span>词库总词数</span>
+                <BookOpen className="w-4 h-4 text-blue-500" />
               </div>
-              <button
-                onClick={() => setSelectedStudent(null)}
-                className="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 hover:bg-slate-200/60"
-              >
-                <X className="w-5 h-5" />
-              </button>
+              <div className="text-2xl font-bold text-slate-900">{stats?.totalWords || 0}</div>
+              <div className="text-xs text-slate-400 mt-1">未学: {stats?.unlearnedCount || 0}</div>
             </div>
 
-            {/* 抽屉内容 */}
-            <div className="flex-1 overflow-y-auto p-6">
-              {loadingWeakWords ? (
-                <div className="text-center py-16 text-slate-400 text-sm">加载错词分析中...</div>
-              ) : weakWords.length === 0 ? (
-                <div className="text-center py-16 text-slate-400">
-                  <CheckCircle2 className="w-12 h-12 text-emerald-500 mx-auto mb-3" />
-                  <p className="font-semibold text-slate-700">该学生暂无显著高频错词记录！</p>
-                  <p className="text-xs text-slate-400 mt-1">目前所有复习考核掌握良好</p>
-                </div>
-              ) : (
-                <div className="space-y-3">
-                  {weakWords.map((w, idx) => (
-                    <div
-                      key={idx}
-                      className="p-4 rounded-2xl border border-slate-200 bg-white hover:border-slate-300 shadow-sm flex items-start justify-between gap-4"
-                    >
+            <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm">
+              <div className="flex items-center justify-between text-slate-500 text-xs font-semibold uppercase tracking-wider mb-2">
+                <span>艾宾浩斯复习中</span>
+                <RotateCcw className="w-4 h-4 text-indigo-500" />
+              </div>
+              <div className="text-2xl font-bold text-indigo-600">{stats?.reviewingCount || 0}</div>
+              <div className="text-xs text-slate-400 mt-1">今日到期: {stats?.todayDueReviewCount || 0}</div>
+            </div>
+
+            <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm">
+              <div className="flex items-center justify-between text-slate-500 text-xs font-semibold uppercase tracking-wider mb-2">
+                <span>已彻底掌握</span>
+                <CheckCircle2 className="w-4 h-4 text-emerald-500" />
+              </div>
+              <div className="text-2xl font-bold text-emerald-600">{stats?.masteredCount || 0}</div>
+              <div className="text-xs text-slate-400 mt-1">修满 6 阶段毕业</div>
+            </div>
+
+            <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm">
+              <div className="flex items-center justify-between text-slate-500 text-xs font-semibold uppercase tracking-wider mb-2">
+                <span>今日已完成复习</span>
+                <Sparkles className="w-4 h-4 text-amber-500" />
+              </div>
+              <div className="text-2xl font-bold text-amber-600">{stats?.todayCompletedReviewCount || 0}</div>
+              <div className="text-xs text-slate-400 mt-1">保持每日连续复习</div>
+            </div>
+          </div>
+
+          {/* 高频顽固薄弱错词榜单 */}
+          <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden">
+            <div className="p-5 border-b border-slate-100 flex items-center justify-between">
+              <div>
+                <h3 className="font-bold text-slate-900 flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 text-amber-500" />
+                  高频薄弱与顽固错词榜单
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  累计出错次数或被重置回 Stage 1 次数最多的词条，建议重点强化记忆。
+                </p>
+              </div>
+              <span className="text-xs font-medium text-slate-400">TOP {weakWords.length} 词条</span>
+            </div>
+
+            {weakWords.length === 0 ? (
+              <div className="p-12 text-center text-slate-400 space-y-1">
+                <CheckCircle2 className="w-10 h-10 mx-auto text-emerald-400 stroke-1" />
+                <p className="text-sm font-medium text-slate-600">目前暂无高频错词记录！</p>
+                <p className="text-xs text-slate-400">继续保持优秀的复习状态</p>
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-100">
+                {weakWords.map((w, idx) => (
+                  <div key={w.normalizedText} className="p-4 sm:px-6 hover:bg-slate-50/70 transition-colors flex items-center justify-between gap-4">
+                    <div className="flex items-center gap-3">
+                      <span className="w-6 text-center text-xs font-bold text-slate-400">
+                        #{idx + 1}
+                      </span>
                       <div>
                         <div className="flex items-center gap-2">
-                          <span className="font-bold text-base text-slate-900">{w.text}</span>
+                          <span className="font-bold text-slate-900 text-base">{w.text}</span>
                           <button
-                            onClick={() => playWordAudio(undefined, w.text)}
-                            className="p-1 text-blue-600 hover:bg-blue-50 rounded"
+                            onClick={() => playWordAudio(w.normalizedText)}
+                            className="p-1 text-slate-400 hover:text-blue-600 rounded-lg hover:bg-blue-50 transition-colors"
+                            title="播放发音"
                           >
-                            <Volume2 className="w-4 h-4" />
+                            <Volume2 className="w-3.5 h-3.5" />
                           </button>
-                          <span className="text-xs px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 font-mono">
-                            Stage {w.currentStage}
-                          </span>
                         </div>
-
-                        <div className="text-xs text-slate-600 mt-1 line-clamp-1">
-                          {w.meanings.map((m: WordMeaning) => `${m.pos} ${m.zh}`).join('； ')}
-                        </div>
-
-                        <div className="text-[11px] text-amber-700 bg-amber-50 px-2 py-1 rounded-lg mt-2 inline-flex items-center gap-1.5 border border-amber-200/60">
-                          <span>容易卡壳环节：{getStepLabel(w.lastErrorStep)}</span>
-                        </div>
-                      </div>
-
-                      <div className="text-right flex-shrink-0">
-                        <div className="text-xs font-bold text-red-600">
-                          累计出错 {w.errorCount} 次
-                        </div>
-                        <div className="text-[11px] text-slate-400 mt-0.5">
-                          重置回第1阶段 {w.stageResetCount} 次
+                        <div className="text-xs text-slate-500 mt-0.5">
+                          {w.meanings.map((m) => `[${m.pos}] ${m.zh}`).join('； ')}
                         </div>
                       </div>
                     </div>
-                  ))}
-                </div>
-              )}
-            </div>
+
+                    <div className="flex items-center gap-4 text-right">
+                      <div className="hidden sm:block text-xs text-slate-500">
+                        <div>易错环节: <span className="font-semibold text-slate-700">{getStepLabel(w.lastErrorStep)}</span></div>
+                        <div className="text-slate-400 text-[11px]">当前阶段: Stage {w.currentStage}</div>
+                      </div>
+                      <div className="space-y-1">
+                        <span className="inline-flex items-center gap-1 text-xs font-semibold px-2 py-0.5 rounded-full bg-red-50 text-red-600 border border-red-200">
+                          错题 {w.errorCount} 次
+                        </span>
+                        {w.stageResetCount > 0 && (
+                          <div className="text-[10px] text-amber-600 font-medium">
+                            降级重置 {w.stageResetCount} 次
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
-        </div>
+        </>
       )}
     </div>
   );
