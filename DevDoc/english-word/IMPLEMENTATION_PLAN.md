@@ -76,3 +76,17 @@
   - admin 创建新用户；
   - 普通用户登录并自主录入 `be related to`，验证自动补全释义与例句；
   - 学习四步闯关与艾宾浩斯复习。
+
+---
+
+## 阶段五：全终端响应式与防串行 UI 加固 (Phase 5: Cross-Device Responsive & Anti-Collision UI)
+
+- **目标**：确保 Mac 桌面端、iPad 竖屏/横屏 (`768px` / `1024px`) 与 iPhone (`375px`–`430px`) 及 iOS PWA 独立模式下均无串行、单词槽位断行、按钮挤压或横向溢出。
+- **关键改动**：
+  - **字母盲打槽位防断词 (`shared/inflections.ts`, `src/components/study/LetterSlotInput.tsx`)**：新增 `groupTokensByWord` 按空格将字母槽位分组为不可折行的单词单元 (`inline-flex flex-nowrap shrink-0`)，词组仅在空格处换行；并按最长单词长度分 5 档自适应缩小移动端槽位尺寸。
+  - **导航栏断点与安全区 (`src/components/common/AppLayout.tsx`, `index.html`, `src/index.css`)**：桌面端导航断点切换至 `md:` (`768px+`) 并对链接、角标添加 `whitespace-nowrap shrink-0`；适配 `viewport-fit=cover`、`100dvh`、`safe-area-inset` 与移动端 `<16px` 输入框防自动缩放规则。
+  - **页面卡片、弹窗与管理表格自适应 (`CognitiveCard`, `Step*`, `StudyPage`, `ReviewPage`, `WordLibraryPage`, `AdminDashboard`, `AnalyticsPage`, `LoginPage`)**：移动端提供 `AdminDashboard` 卡片视图、统一学习/复习步骤卡最大宽度 (`max-w-2xl`) 与精简徽标防折叠、修复词库弹窗内嵌输入框窄屏溢出与登录页占位提示。
+- **验证指令**：
+  ```bash
+  npm run typecheck && npm run test && npm run build:all
+  ```
