@@ -238,7 +238,7 @@ export const useReviewStore = create<ReviewState>((set, get) => ({
   },
 
   dismissPenaltyReviewCard: () => {
-    set({ showPenaltyReviewCard: false });
+    set({ showPenaltyReviewCard: false, currentSubStep: '2.1' });
   },
 
   completeCurrentWord: async () => {
