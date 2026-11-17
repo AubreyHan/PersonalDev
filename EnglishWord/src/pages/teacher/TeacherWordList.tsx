@@ -43,7 +43,7 @@ export const TeacherWordList: React.FC = () => {
     setLoading(true);
     try {
       const q = search ? `?q=${encodeURIComponent(search)}` : '';
-      const data = await apiRequest(`/api/teacher/words${q}`);
+      const data = await apiRequest(`/api/words${q}`);
       setWords(data.words || []);
     } catch (err: any) {
       setError(err.message || '获取词库列表失败');
@@ -81,7 +81,7 @@ export const TeacherWordList: React.FC = () => {
     setError('');
     setIsEnriching(true);
     try {
-      const res = await apiRequest('/api/teacher/words/enrich', {
+      const res = await apiRequest('/api/words/enrich', {
         method: 'POST',
         body: JSON.stringify({ text: formText.trim() }),
       });

@@ -7,8 +7,6 @@ import {
   KeyRound,
   Wifi,
   WifiOff,
-  User as UserIcon,
-  GraduationCap,
   Sparkles,
   RotateCcw,
   Users,
@@ -36,13 +34,14 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
 
   if (!user) return <>{children}</>;
 
-  const roleNameMap = {
+  const roleNameMap: Record<string, { label: string; bg: string }> = {
     admin: { label: '管理员', bg: 'bg-purple-100 text-purple-700 border-purple-200' },
-    teacher: { label: '教师', bg: 'bg-blue-100 text-blue-700 border-blue-200' },
-    student: { label: '学生', bg: 'bg-emerald-100 text-emerald-700 border-emerald-200' },
+    user: { label: '学习者', bg: 'bg-emerald-100 text-emerald-700 border-emerald-200' },
+    teacher: { label: '学习者', bg: 'bg-emerald-100 text-emerald-700 border-emerald-200' },
+    student: { label: '学习者', bg: 'bg-emerald-100 text-emerald-700 border-emerald-200' },
   };
 
-  const currentRole = roleNameMap[user.role] || { label: user.role, bg: 'bg-slate-100 text-slate-700' };
+  const currentRole = roleNameMap[user.role] || { label: '学习者', bg: 'bg-emerald-100 text-emerald-700 border-emerald-200' };
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col font-sans">
@@ -69,7 +68,7 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
 
           {/* 角色专属导航菜单 */}
           <nav className="flex items-center gap-1 sm:gap-2">
-            {user.role === 'admin' && (
+            {user.role === 'admin' ? (
               <Link
                 to="/admin"
                 className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-sm font-medium transition-colors ${
@@ -79,60 +78,53 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
                 }`}
               >
                 <Users className="w-4 h-4" />
-                <span>教师与学生管理</span>
+                <span>用户管理</span>
               </Link>
-            )}
-
-            {user.role === 'teacher' && (
+            ) : (
               <>
                 <Link
-                  to="/teacher/words"
+                  to="/words"
                   className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-sm font-medium transition-colors ${
-                    location.pathname.startsWith('/teacher/words')
+                    location.pathname.startsWith('/words')
                       ? 'bg-blue-50 text-blue-600 font-semibold'
                       : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
                   }`}
                 >
                   <Library className="w-4 h-4" />
-                  <span>单词词库管理</span>
+                  <span>词库管理</span>
                 </Link>
                 <Link
-                  to="/teacher/analytics"
+                  to="/study"
                   className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-sm font-medium transition-colors ${
-                    location.pathname.startsWith('/teacher/analytics')
-                      ? 'bg-blue-50 text-blue-600 font-semibold'
-                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-                  }`}
-                >
-                  <BarChart3 className="w-4 h-4" />
-                  <span>学生学情与错词榜</span>
-                </Link>
-              </>
-            )}
-
-            {user.role === 'student' && (
-              <>
-                <Link
-                  to="/student/study"
-                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-sm font-medium transition-colors ${
-                    location.pathname.startsWith('/student/study')
+                    location.pathname.startsWith('/study')
                       ? 'bg-blue-50 text-blue-600 font-semibold'
                       : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
                   }`}
                 >
                   <Sparkles className="w-4 h-4" />
-                  <span>单词学习</span>
+                  <span>今日学习</span>
                 </Link>
                 <Link
-                  to="/student/review"
+                  to="/review"
                   className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-sm font-medium transition-colors ${
-                    location.pathname.startsWith('/student/review')
+                    location.pathname.startsWith('/review')
                       ? 'bg-blue-50 text-blue-600 font-semibold'
                       : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
                   }`}
                 >
                   <RotateCcw className="w-4 h-4" />
-                  <span>艾宾浩斯复习</span>
+                  <span>今日复习</span>
+                </Link>
+                <Link
+                  to="/analytics"
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-sm font-medium transition-colors ${
+                    location.pathname.startsWith('/analytics')
+                      ? 'bg-blue-50 text-blue-600 font-semibold'
+                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                  }`}
+                >
+                  <BarChart3 className="w-4 h-4" />
+                  <span>学情统计</span>
                 </Link>
               </>
             )}

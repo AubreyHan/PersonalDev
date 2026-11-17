@@ -1,317 +1,349 @@
 import React, { useState, useEffect } from 'react';
 import { apiRequest } from '../../services/apiClient';
-import { TeacherStudentsDrawer } from './TeacherStudentsDrawer';
 import {
   Users,
   Plus,
   RotateCcw,
   Trash2,
   BookOpen,
-  UserCheck,
-  AlertCircle,
   CheckCircle,
+  AlertCircle,
   X,
   Search,
+  Clock,
+  ShieldCheck,
 } from 'lucide-react';
 
+interface UserRow {
+  id: string;
+  username: string;
+  displayName: string;
+  role: string;
+  createdAt: number;
+  wordCount: number;
+  masteredCount: number;
+  lastActiveAt: number | null;
+}
+
 export const AdminDashboard: React.FC = () => {
-  const [teachers, setTeachers] = useState<any[]>([]);
+  const [users, setUsers] = useState<UserRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const [searchTerm, setSearchTerm] = useState('');
 
-  // 新建教师弹窗
+  // 新建用户弹窗
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [newUsername, setNewUsername] = useState('');
   const [newDisplayName, setNewDisplayName] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
-  // 选中的教师 (打开抽屉)
-  const [selectedTeacher, setSelectedTeacher] = useState<any | null>(null);
-
-  // 删除教师孤儿弹窗
-  const [deleteWarning, setDeleteWarning] = useState<{
+  // 删除确认弹窗
+  const [deleteConfirm, setDeleteConfirm] = useState<{
     isOpen: boolean;
-    teacherId: string;
-    teacherName: string;
-    orphanCount: number;
-  }>({ isOpen: false, teacherId: '', teacherName: '', orphanCount: 0 });
+    userId: string;
+    username: string;
+  }>({ isOpen: false, userId: '', username: '' });
 
-  const fetchTeachers = async () => {
+  const fetchUsers = async () => {
     setLoading(true);
     try {
-      const data = await apiRequest('/api/admin/teachers');
-      setTeachers(data.teachers || []);
+      const data = await apiRequest('/api/admin/users');
+      setUsers(data.users || []);
     } catch (err: any) {
-      setError(err.message || '获取教师列表失败');
+      setError(err.message || '获取用户列表失败');
     } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => {
-    fetchTeachers();
+    fetchUsers();
   }, []);
 
-  const handleCreateTeacher = async (e: React.FormEvent) => {
+  const handleCreateUser = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
     setSuccess('');
     setSubmitting(true);
 
     try {
-      await apiRequest('/api/admin/teachers', {
+      await apiRequest('/api/admin/users', {
         method: 'POST',
         body: JSON.stringify({
           username: newUsername,
           displayName: newDisplayName,
         }),
       });
-      setSuccess(`教师 "${newUsername}" 创建成功，默认密码为 passw0rd`);
+      setSuccess(`用户 "${newUsername}" 创建成功！默认初始密码为 passw0rd`);
       setIsAddModalOpen(false);
       setNewUsername('');
       setNewDisplayName('');
-      fetchTeachers();
+      fetchUsers();
     } catch (err: any) {
-      setError(err.data?.message || err.message || '创建教师失败');
+      setError(err.message || '创建用户失败');
     } finally {
       setSubmitting(false);
     }
   };
 
-  const handleResetPassword = async (teacherId: string, name: string) => {
-    if (!window.confirm(`确认将教师 "${name}" 的密码重置为默认密码 passw0rd？`)) {
-      return;
-    }
+  const handleResetPassword = async (userId: string, username: string) => {
+    if (!window.confirm(`确定要将用户 "${username}" 的密码重置为 passw0rd 吗？`)) return;
 
-    try {
-      await apiRequest(`/api/admin/users/${teacherId}/reset-password`, { method: 'POST' });
-      setSuccess(`教师 "${name}" 的密码已成功重置为 passw0rd`);
-    } catch (err: any) {
-      setError(err.data?.message || err.message || '重置密码失败');
-    }
-  };
-
-  const handleDeleteTeacher = async (teacherId: string, name: string, deleteOrphans: boolean = false) => {
     setError('');
     setSuccess('');
-
     try {
-      const url = `/api/admin/teachers/${teacherId}${deleteOrphans ? '?deleteOrphanStudents=true' : ''}`;
-      await apiRequest(url, { method: 'DELETE' });
-      setSuccess(`教师 "${name}" 已成功删除`);
-      setDeleteWarning({ isOpen: false, teacherId: '', teacherName: '', orphanCount: 0 });
-      fetchTeachers();
+      await apiRequest(`/api/admin/users/${userId}/reset-password`, {
+        method: 'POST',
+      });
+      setSuccess(`用户 "${username}" 的密码已成功重置为 passw0rd`);
     } catch (err: any) {
-      if (err.data?.error === 'ORPHAN_STUDENTS_EXIST') {
-        setDeleteWarning({
-          isOpen: true,
-          teacherId,
-          teacherName: name,
-          orphanCount: err.data.orphanCount,
-        });
-      } else {
-        setError(err.data?.message || err.message || '删除教师失败');
-      }
+      setError(err.message || '重置密码失败');
     }
   };
 
-  const filteredTeachers = teachers.filter(
-    (t) =>
-      t.username.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      t.displayName.toLowerCase().includes(searchTerm.toLowerCase())
+  const handleDeleteUser = async () => {
+    setError('');
+    setSuccess('');
+    try {
+      await apiRequest(`/api/admin/users/${deleteConfirm.userId}`, {
+        method: 'DELETE',
+      });
+      setSuccess(`用户 "${deleteConfirm.username}" 及其个人词库与进度已彻底删除`);
+      setDeleteConfirm({ isOpen: false, userId: '', username: '' });
+      fetchUsers();
+    } catch (err: any) {
+      setError(err.message || '删除用户失败');
+    }
+  };
+
+  const filteredUsers = users.filter(
+    (u) =>
+      u.username.toLowerCase().includes(searchTerm.toLowerCase()) ||
+      u.displayName.toLowerCase().includes(searchTerm.toLowerCase())
   );
 
   return (
     <div className="space-y-6">
-      {/* 顶部标题栏与添加按钮 */}
-      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+      {/* 顶部标题与操作栏 */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold text-slate-900 tracking-tight flex items-center gap-2">
-            <Users className="w-7 h-7 text-blue-600" />
-            多租户师生架构管理中心
+            <Users className="w-6 h-6 text-blue-600" />
+            用户账号管理
           </h1>
           <p className="text-sm text-slate-500 mt-1">
-            由管理员统一创建教师账号；进入教师视图为其指派或关联学生，构建多对多师生绑定。
+            统筹管理系统中的所有学习者账号，支持新建账号、重置密码及查看各用户专属词库与学习概览。
           </p>
         </div>
 
         <button
-          onClick={() => setIsAddModalOpen(true)}
-          className="flex items-center gap-2 px-4 py-2.5 rounded-xl font-semibold text-sm text-white bg-blue-600 hover:bg-blue-700 shadow-md shadow-blue-500/20 transition-colors"
+          onClick={() => {
+            setError('');
+            setSuccess('');
+            setIsAddModalOpen(true);
+          }}
+          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-medium text-sm shadow-md shadow-blue-500/20 transition-all hover:scale-[1.02] active:scale-[0.98]"
         >
           <Plus className="w-4 h-4" />
-          添加新教师
+          <span>添加新用户</span>
         </button>
       </div>
 
-      {/* 消息提示 */}
+      {/* 提示反馈 */}
       {error && (
-        <div className="p-4 bg-red-50 border border-red-200 rounded-2xl text-red-700 text-sm flex items-center gap-2.5">
-          <AlertCircle className="w-5 h-5 flex-shrink-0" />
+        <div className="p-4 rounded-xl bg-red-50 border border-red-200 text-red-700 text-sm flex items-center gap-2.5 animate-shake">
+          <AlertCircle className="w-4 h-4 flex-shrink-0" />
           <span>{error}</span>
+          <button onClick={() => setError('')} className="ml-auto text-red-500 hover:text-red-700">
+            <X className="w-4 h-4" />
+          </button>
         </div>
       )}
       {success && (
-        <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-2xl text-emerald-700 text-sm flex items-center gap-2.5">
-          <CheckCircle className="w-5 h-5 flex-shrink-0" />
+        <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-sm flex items-center gap-2.5">
+          <CheckCircle className="w-4 h-4 flex-shrink-0" />
           <span>{success}</span>
+          <button onClick={() => setSuccess('')} className="ml-auto text-emerald-500 hover:text-emerald-700">
+            <X className="w-4 h-4" />
+          </button>
         </div>
       )}
 
-      {/* 搜索与过滤 */}
-      <div className="relative max-w-md">
-        <Search className="w-4 h-4 absolute left-3.5 top-3 text-slate-400" />
-        <input
-          type="text"
-          value={searchTerm}
-          onChange={(e) => setSearchTerm(e.target.value)}
-          placeholder="搜索教师账号或显示姓名..."
-          className="w-full pl-10 pr-4 py-2 text-sm rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 bg-white"
-        />
+      {/* 搜索框 */}
+      <div className="flex items-center gap-3">
+        <div className="relative flex-1 max-w-md">
+          <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+          <input
+            type="text"
+            value={searchTerm}
+            onChange={(e) => setSearchTerm(e.target.value)}
+            placeholder="按账号或姓名搜索用户..."
+            className="w-full pl-10 pr-4 py-2 bg-white border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all"
+          />
+        </div>
       </div>
 
-      {/* 教师卡片网格 */}
-      {loading ? (
-        <div className="text-center py-16 text-slate-400 text-sm">加载教师列表中...</div>
-      ) : filteredTeachers.length === 0 ? (
-        <div className="bg-white rounded-3xl p-12 text-center border border-slate-200/80">
-          <div className="w-12 h-12 rounded-2xl bg-slate-100 flex items-center justify-center text-slate-400 mx-auto mb-3">
-            <Users className="w-6 h-6" />
+      {/* 用户列表卡片/表格 */}
+      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden">
+        {loading ? (
+          <div className="p-12 text-center text-slate-400">
+            <div className="w-6 h-6 border-2 border-blue-600 border-t-transparent rounded-full animate-spin mx-auto mb-2" />
+            <span>加载用户列表中...</span>
           </div>
-          <p className="text-slate-700 font-semibold text-base">暂无教师账号</p>
-          <p className="text-slate-400 text-xs mt-1">请点击右上角按钮添加系统第一名教师</p>
-        </div>
-      ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-          {filteredTeachers.map((t) => (
-            <div
-              key={t.id}
-              className="bg-white rounded-2xl p-5 border border-slate-200/80 shadow-sm hover:shadow-md hover:border-slate-300 transition-all flex flex-col justify-between"
-            >
-              <div>
-                <div className="flex items-start justify-between gap-3 mb-3">
-                  <div>
-                    <h3 className="font-bold text-slate-900 text-base">{t.displayName}</h3>
-                    <p className="text-xs text-slate-400">@{t.username}</p>
-                  </div>
-                  <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-blue-50 text-blue-600 border border-blue-100">
-                    教师
-                  </span>
-                </div>
+        ) : filteredUsers.length === 0 ? (
+          <div className="p-12 text-center text-slate-400 space-y-2">
+            <Users className="w-10 h-10 mx-auto text-slate-300 stroke-1" />
+            <p className="text-sm font-medium text-slate-600">暂无匹配的用户账号</p>
+            <p className="text-xs text-slate-400">点击右上角“添加新用户”即可录入新账号</p>
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-sm">
+              <thead>
+                <tr className="border-b border-slate-100 bg-slate-50/60 text-slate-500 text-xs font-semibold uppercase tracking-wider">
+                  <th className="py-3.5 px-4 sm:px-6">用户姓名 / 账号</th>
+                  <th className="py-3.5 px-4">角色</th>
+                  <th className="py-3.5 px-4 text-center">个人专属词数</th>
+                  <th className="py-3.5 px-4 text-center">已彻底掌握</th>
+                  <th className="py-3.5 px-4">最近学习</th>
+                  <th className="py-3.5 px-4">创建时间</th>
+                  <th className="py-3.5 px-4 sm:px-6 text-right">管理操作</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 text-slate-700">
+                {filteredUsers.map((u) => (
+                  <tr key={u.id} className="hover:bg-slate-50/70 transition-colors">
+                    <td className="py-4 px-4 sm:px-6">
+                      <div className="font-semibold text-slate-900">{u.displayName}</div>
+                      <div className="text-xs text-slate-400 font-mono">@{u.username}</div>
+                    </td>
+                    <td className="py-4 px-4">
+                      <span className="inline-flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+                        <ShieldCheck className="w-3 h-3" />
+                        学习者
+                      </span>
+                    </td>
+                    <td className="py-4 px-4 text-center font-semibold text-slate-800">
+                      <span className="inline-flex items-center gap-1">
+                        <BookOpen className="w-3.5 h-3.5 text-blue-500" />
+                        {u.wordCount}
+                      </span>
+                    </td>
+                    <td className="py-4 px-4 text-center">
+                      <span className="inline-flex items-center gap-1 font-semibold text-emerald-600">
+                        <CheckCircle className="w-3.5 h-3.5" />
+                        {u.masteredCount}
+                      </span>
+                    </td>
+                    <td className="py-4 px-4 text-xs text-slate-500">
+                      {u.lastActiveAt ? (
+                        <span className="flex items-center gap-1">
+                          <Clock className="w-3.5 h-3.5 text-slate-400" />
+                          {new Date(u.lastActiveAt).toLocaleDateString()}
+                        </span>
+                      ) : (
+                        <span className="text-slate-400">尚未开始学习</span>
+                      )}
+                    </td>
+                    <td className="py-4 px-4 text-xs text-slate-400">
+                      {new Date(u.createdAt).toLocaleDateString()}
+                    </td>
+                    <td className="py-4 px-4 sm:px-6 text-right">
+                      <div className="flex items-center justify-end gap-1.5">
+                        <button
+                          onClick={() => handleResetPassword(u.id, u.username)}
+                          title="重置密码为 passw0rd"
+                          className="p-1.5 text-slate-400 hover:text-amber-600 hover:bg-amber-50 rounded-lg transition-colors"
+                        >
+                          <RotateCcw className="w-4 h-4" />
+                        </button>
+                        <button
+                          onClick={() =>
+                            setDeleteConfirm({
+                              isOpen: true,
+                              userId: u.id,
+                              username: u.username,
+                            })
+                          }
+                          title="删除该用户"
+                          className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
 
-                <div className="grid grid-cols-2 gap-3 py-3 px-3.5 bg-slate-50/80 rounded-xl mb-4 border border-slate-100">
-                  <div className="flex items-center gap-2">
-                    <UserCheck className="w-4 h-4 text-emerald-600" />
-                    <div>
-                      <div className="text-xs text-slate-400">名下学生</div>
-                      <div className="text-sm font-bold text-slate-800">{t.studentCount} 人</div>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <BookOpen className="w-4 h-4 text-blue-600" />
-                    <div>
-                      <div className="text-xs text-slate-400">词库词数</div>
-                      <div className="text-sm font-bold text-slate-800">{t.wordCount} 词</div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              {/* 底部操作栏 */}
-              <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2">
-                <button
-                  onClick={() => setSelectedTeacher(t)}
-                  className="flex-1 py-1.5 px-3 rounded-xl text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 transition-colors flex items-center justify-center gap-1.5"
-                >
-                  <Users className="w-3.5 h-3.5" />
-                  管理名下学生
-                </button>
-
-                <div className="flex items-center gap-1">
-                  <button
-                    onClick={() => handleResetPassword(t.id, t.displayName)}
-                    className="p-1.5 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100"
-                    title="重置密码为 passw0rd"
-                  >
-                    <RotateCcw className="w-4 h-4" />
-                  </button>
-                  <button
-                    onClick={() => handleDeleteTeacher(t.id, t.displayName)}
-                    className="p-1.5 rounded-xl text-slate-400 hover:text-red-600 hover:bg-red-50"
-                    title="删除教师"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                </div>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-
-      {/* 新建教师弹窗 */}
+      {/* 新建用户弹窗 */}
       {isAddModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-md bg-white rounded-2xl p-6 shadow-2xl animate-in zoom-in-95 duration-150">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-              <h3 className="font-bold text-slate-900 text-base">添加新教师账号</h3>
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-sm animate-fade-in">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl border border-slate-100">
+            <div className="flex items-center justify-between pb-4 border-b border-slate-100">
+              <h3 className="font-bold text-slate-900 flex items-center gap-2">
+                <Plus className="w-5 h-5 text-blue-600" />
+                添加新用户
+              </h3>
               <button
                 onClick={() => setIsAddModalOpen(false)}
-                className="p-1 rounded-lg text-slate-400 hover:text-slate-600"
+                className="text-slate-400 hover:text-slate-600 p-1 rounded-lg"
               >
-                <X className="w-5 h-5" />
+                <X className="w-4 h-4" />
               </button>
             </div>
 
-            <form onSubmit={handleCreateTeacher} className="mt-4 space-y-4">
+            <form onSubmit={handleCreateUser} className="space-y-4 pt-4">
               <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">
-                  教师登录用户名 (唯一) *
+                <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1.5">
+                  登录账号 (Username) <span className="text-red-500">*</span>
                 </label>
                 <input
                   type="text"
                   required
+                  placeholder="如 zhangsan, lily"
                   value={newUsername}
                   onChange={(e) => setNewUsername(e.target.value)}
-                  className="w-full px-3.5 py-2 text-sm rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
-                  placeholder="如 teacher_zhang / teacher01"
+                  className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">
-                  显示姓名 (真名/昵称，可选)
+                <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1.5">
+                  姓名 / 昵称 (Display Name)
                 </label>
                 <input
                   type="text"
+                  placeholder="如 张三、小明 (留空默认同账号)"
                   value={newDisplayName}
                   onChange={(e) => setNewDisplayName(e.target.value)}
-                  className="w-full px-3.5 py-2 text-sm rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
-                  placeholder="如 张老师 (留空默认同用户名)"
+                  className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
                 />
               </div>
 
-              <div className="p-3 bg-slate-50 rounded-xl text-xs text-slate-500">
-                新教师默认初始密码为 <code className="font-bold text-slate-800">passw0rd</code>
-                ，教师可自行修改或由管理员随时重置。
+              <div className="p-3 bg-blue-50/70 border border-blue-200/60 rounded-xl text-xs text-blue-700">
+                新创建的用户默认初始密码均为 <code className="font-bold bg-blue-100/80 px-1 py-0.5 rounded">passw0rd</code>。用户登录后可随时自行修改密码。
               </div>
 
-              <div className="flex justify-end gap-3 pt-2">
+              <div className="flex items-center justify-end gap-3 pt-3">
                 <button
                   type="button"
                   onClick={() => setIsAddModalOpen(false)}
-                  className="px-4 py-2 text-sm text-slate-600 hover:bg-slate-100 rounded-xl"
+                  className="px-4 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100 rounded-xl transition-colors"
                 >
                   取消
                 </button>
                 <button
                   type="submit"
                   disabled={submitting}
-                  className="px-5 py-2 text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-50 rounded-xl shadow-sm"
+                  className="px-5 py-2 text-sm font-medium bg-blue-600 hover:bg-blue-700 text-white rounded-xl shadow-md shadow-blue-500/20 transition-all disabled:opacity-50"
                 >
-                  {submitting ? '创建中...' : '确认创建'}
+                  {submitting ? '创建中...' : '立即创建'}
                 </button>
               </div>
             </form>
@@ -319,44 +351,36 @@ export const AdminDashboard: React.FC = () => {
         </div>
       )}
 
-      {/* 教师删除孤儿学生警告弹窗 */}
-      {deleteWarning.isOpen && (
-        <div className="fixed inset-0 z-60 flex items-center justify-center bg-black/60 p-4">
-          <div className="w-full max-w-md bg-white rounded-2xl p-6 shadow-2xl animate-in zoom-in-95 duration-150">
-            <div className="flex items-center gap-2 text-red-600 font-bold text-base mb-2">
-              <AlertCircle className="w-5 h-5 flex-shrink-0" />
-              删除教师安全确认
+      {/* 删除确认弹窗 */}
+      {deleteConfirm.isOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-sm animate-fade-in">
+          <div className="bg-white rounded-2xl max-w-sm w-full p-6 shadow-xl border border-slate-100 space-y-4">
+            <div className="w-12 h-12 rounded-full bg-red-100 text-red-600 flex items-center justify-center mx-auto">
+              <Trash2 className="w-6 h-6" />
             </div>
-            <p className="text-sm text-slate-600 mb-6 leading-relaxed">
-              教师 <span className="font-semibold text-slate-900">"{deleteWarning.teacherName}"</span> 名下存在{' '}
-              <span className="font-bold text-red-600">{deleteWarning.orphanCount}</span> 名仅归属该教师的独占学生。
-              若直接删除教师，这些学生将成为无归属游离账号。
-              是否连带彻底清理这些学生的账号？
-            </p>
-            <div className="flex justify-end gap-3">
+            <div className="text-center">
+              <h3 className="font-bold text-slate-900 text-base">确认删除该用户账号？</h3>
+              <p className="text-xs text-slate-500 mt-1.5 leading-relaxed">
+                删除用户 <span className="font-semibold text-slate-800">@{deleteConfirm.username}</span> 将永久清空其拥有的全部个人词库、艾宾浩斯复习记录与学习进度，且不可恢复。
+              </p>
+            </div>
+            <div className="flex items-center justify-center gap-3 pt-2">
               <button
-                onClick={() => setDeleteWarning({ isOpen: false, teacherId: '', teacherName: '', orphanCount: 0 })}
-                className="px-4 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100 rounded-xl"
+                onClick={() => setDeleteConfirm({ isOpen: false, userId: '', username: '' })}
+                className="px-4 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100 rounded-xl transition-colors flex-1"
               >
-                取消删除
+                取消
               </button>
               <button
-                onClick={() => handleDeleteTeacher(deleteWarning.teacherId, deleteWarning.teacherName, true)}
-                className="px-4 py-2 text-sm font-medium text-white bg-red-600 hover:bg-red-700 rounded-xl shadow-sm"
+                onClick={handleDeleteUser}
+                className="px-4 py-2 text-sm font-medium bg-red-600 hover:bg-red-700 text-white rounded-xl shadow-md shadow-red-500/20 transition-all flex-1"
               >
-                确认删除教师并清理独占学生
+                确认删除
               </button>
             </div>
           </div>
         </div>
       )}
-
-      {/* 教师名下学生管理抽屉 */}
-      <TeacherStudentsDrawer
-        teacher={selectedTeacher}
-        onClose={() => setSelectedTeacher(null)}
-        onRefreshParent={fetchTeachers}
-      />
     </div>
   );
 };
