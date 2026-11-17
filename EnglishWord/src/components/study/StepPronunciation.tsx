@@ -204,48 +204,52 @@ export const StepPronunciation: React.FC<StepPronunciationProps> = ({
     }
   };
 
+  const headingSizeClass = word.text.length > 14 ? 'text-2xl sm:text-4xl' : 'text-3xl sm:text-4xl';
+
   return (
-    <div className="max-w-xl mx-auto bg-white rounded-3xl p-6 sm:p-8 border border-slate-200/80 shadow-lg shadow-slate-200/40 animate-in fade-in zoom-in-95 duration-200 text-center">
+    <div className="max-w-2xl mx-auto bg-white rounded-3xl p-4 sm:p-8 border border-slate-200/80 shadow-lg shadow-slate-200/40 animate-in fade-in zoom-in-95 duration-200 text-center">
       {/* 顶部阶段提示与星级进度 */}
-      <div className="flex items-center justify-between pb-4 border-b border-slate-100">
-        <span className="flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1 rounded-full bg-blue-50 text-blue-700 border border-blue-200/60">
-          <Mic className="w-3.5 h-3.5" />
-          步骤 2.3：跟读发音评测 (累计 {targetRequired} 次达标)
+      <div className="flex items-center justify-between gap-2 pb-4 border-b border-slate-100">
+        <span className="flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1 rounded-full bg-blue-50 text-blue-700 border border-blue-200/60 whitespace-nowrap shrink-0">
+          <Mic className="w-3.5 h-3.5 shrink-0" />
+          步骤 2.3：跟读评测
+          <span className="hidden sm:inline"> (累计 {targetRequired} 次达标)</span>
         </span>
 
         {/* 静音兜底开关 */}
         <button
           type="button"
           onClick={() => setIsSilentMode(!isSilentMode)}
-          className={`text-xs px-2.5 py-1 rounded-full border flex items-center gap-1 font-medium transition-colors ${
+          className={`text-xs px-2.5 py-1 rounded-full border flex items-center gap-1 font-medium transition-colors whitespace-nowrap shrink-0 ${
             isSilentMode
               ? 'bg-amber-50 text-amber-700 border-amber-200'
               : 'bg-slate-50 text-slate-500 border-slate-200 hover:bg-slate-100'
           }`}
           title="在图书馆等静音环境下切换"
         >
-          {isSilentMode ? <VolumeX className="w-3 h-3" /> : <Volume2 className="w-3 h-3" />}
-          <span>{isSilentMode ? '静音免开麦中' : '静音环境开关'}</span>
+          {isSilentMode ? <VolumeX className="w-3 h-3 shrink-0" /> : <Volume2 className="w-3 h-3 shrink-0" />}
+          <span className="sm:hidden">{isSilentMode ? '静音免开麦' : '静音模式'}</span>
+          <span className="hidden sm:inline">{isSilentMode ? '静音免开麦中' : '静音环境开关'}</span>
         </button>
       </div>
 
       {/* 考核单词与音节展示 */}
-      <div className="py-6">
-        <div className="flex items-center justify-center gap-3">
-          <h2 className="text-3xl sm:text-4xl font-extrabold text-slate-900 tracking-tight font-serif">
+      <div className="py-5 sm:py-6">
+        <div className="flex items-center justify-center gap-2.5 sm:gap-3">
+          <h2 className={`${headingSizeClass} font-extrabold text-slate-900 tracking-tight font-serif break-words min-w-0 leading-tight`}>
             {word.text}
           </h2>
           <button
             type="button"
             onClick={() => playWordAudio(word.audioUsUrl, word.text)}
-            className="p-2 rounded-xl text-blue-600 bg-blue-50 hover:bg-blue-100"
+            className="p-2 rounded-xl text-blue-600 bg-blue-50 hover:bg-blue-100 shrink-0"
             title="听标准示范音"
           >
             <Volume2 className="w-5 h-5" />
           </button>
         </div>
 
-        <div className="flex items-center justify-center gap-2 text-sm text-slate-500 mt-2">
+        <div className="flex flex-wrap items-center justify-center gap-2 text-sm text-slate-500 mt-2">
           {word.syllables && word.syllables !== word.text && (
             <span className="font-mono text-blue-700 bg-blue-50 px-2 py-0.5 rounded text-xs font-bold">
               {word.syllables}

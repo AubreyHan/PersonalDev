@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   mergeWordInflections,
   tokenizeIntoSlots,
+  groupTokensByWord,
   normalizeText,
   splitSentenceForCloze,
   highlightTargetSegments,
@@ -62,6 +63,29 @@ describe('shared/inflections', () => {
     expect(phrase[4]).toEqual({ index: 4, char: ' ', isSlot: false });
     expect(phrase[0].isSlot).toBe(true);
     expect(phrase[5].isSlot).toBe(true);
+  });
+
+  it('should group slot tokens by word boundaries and keep original token indices', () => {
+    const infoTokens = tokenizeIntoSlots('information');
+    const infoGroups = groupTokensByWord(infoTokens);
+    expect(infoGroups).toHaveLength(1);
+    expect(infoGroups[0]).toHaveLength(11);
+    expect(infoGroups[0][0].index).toBe(0);
+    expect(infoGroups[0][10].index).toBe(10);
+
+    const phraseTokens = tokenizeIntoSlots('be related to');
+    const phraseGroups = groupTokensByWord(phraseTokens);
+    expect(phraseGroups).toHaveLength(3);
+    expect(phraseGroups.map((g) => g.length)).toEqual([2, 7, 2]);
+    expect(phraseGroups[0].map((t) => t.index)).toEqual([0, 1]);
+    expect(phraseGroups[1].map((t) => t.index)).toEqual([3, 4, 5, 6, 7, 8, 9]);
+    expect(phraseGroups[2].map((t) => t.index)).toEqual([11, 12]);
+
+    const hyphenTokens = tokenizeIntoSlots('well-known');
+    const hyphenGroups = groupTokensByWord(hyphenTokens);
+    expect(hyphenGroups).toHaveLength(1);
+    expect(hyphenGroups[0]).toHaveLength(10);
+    expect(hyphenGroups[0][4]).toEqual({ index: 4, char: '-', isSlot: false });
   });
 
   it('should safely split cloze sentences with special regex chars and mask duplicate target answers', () => {

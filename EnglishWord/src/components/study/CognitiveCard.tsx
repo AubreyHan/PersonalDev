@@ -32,28 +32,39 @@ export const CognitiveCard: React.FC<CognitiveCardProps> = ({
     ([, v]) => typeof v === 'string' && v.trim().length > 0
   );
 
+  const headingSizeClass =
+    word.text.length > 16
+      ? 'text-2xl sm:text-4xl'
+      : word.text.length > 10
+      ? 'text-2xl sm:text-5xl'
+      : 'text-3xl sm:text-5xl';
+
   return (
-    <div className="max-w-2xl mx-auto bg-white rounded-3xl p-6 sm:p-8 border border-slate-200/80 shadow-lg shadow-slate-200/40 animate-in fade-in zoom-in-95 duration-200 flex flex-col justify-between min-h-[480px]">
+    <div className="max-w-2xl mx-auto bg-white rounded-3xl p-4 sm:p-8 border border-slate-200/80 shadow-lg shadow-slate-200/40 animate-in fade-in zoom-in-95 duration-200 flex flex-col justify-between min-h-[460px] sm:min-h-[480px]">
       <div>
         {/* 顶部阶段提示 */}
-        <div className="flex items-center justify-between pb-4 border-b border-slate-100">
-          <span className="flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1 rounded-full bg-blue-50 text-blue-700 border border-blue-200/60">
-            <Sparkles className="w-3.5 h-3.5" />
+        <div className="flex items-center justify-between gap-2 pb-4 border-b border-slate-100">
+          <span className="flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1 rounded-full bg-blue-50 text-blue-700 border border-blue-200/60 whitespace-nowrap shrink-0">
+            <Sparkles className="w-3.5 h-3.5 shrink-0" />
             {badgeLabel}
           </span>
-          <span className="text-xs text-slate-400">请仔细观察拼写、音节、词义与变形</span>
+          <span className="hidden sm:inline text-xs text-slate-400 whitespace-nowrap">
+            请仔细观察拼写、音节、词义与变形
+          </span>
         </div>
 
         {/* 单词主体展示与分音节 */}
-        <div className="text-center py-6 sm:py-8">
-          <div className="flex items-center justify-center gap-3">
-            <h1 className="text-3xl sm:text-5xl font-extrabold text-slate-900 tracking-tight font-serif">
+        <div className="text-center py-5 sm:py-8">
+          <div className="flex items-center justify-center gap-2.5 sm:gap-3">
+            <h1
+              className={`${headingSizeClass} font-extrabold text-slate-900 tracking-tight font-serif break-words leading-tight min-w-0`}
+            >
               {word.text}
             </h1>
             <button
               type="button"
               onClick={() => playWordAudio(word.audioUsUrl, word.text)}
-              className="p-2 sm:p-3 rounded-2xl text-blue-600 bg-blue-50 hover:bg-blue-100 hover:scale-105 transition-all shadow-sm"
+              className="p-2 sm:p-3 rounded-2xl text-blue-600 bg-blue-50 hover:bg-blue-100 hover:scale-105 transition-all shadow-sm shrink-0"
               title="点击反复播放读音"
             >
               <Volume2 className="w-5 h-5 sm:w-6 sm:h-6" />
@@ -61,7 +72,7 @@ export const CognitiveCard: React.FC<CognitiveCardProps> = ({
           </div>
 
           {/* 音标与分音节切分展示 */}
-          <div className="flex items-center justify-center gap-2 sm:gap-3 text-sm text-slate-500 mt-2">
+          <div className="flex flex-wrap items-center justify-center gap-2 sm:gap-3 text-sm text-slate-500 mt-2">
             {word.syllables && word.syllables !== word.text && (
               <span className="font-mono text-blue-700 bg-blue-50 px-2 py-0.5 rounded-lg border border-blue-100 text-xs sm:text-sm font-semibold">
                 {word.syllables}
@@ -80,8 +91,8 @@ export const CognitiveCard: React.FC<CognitiveCardProps> = ({
             </div>
             {word.meanings.map((m, idx) => (
               <div key={idx} className="flex items-baseline gap-2 text-sm text-slate-800">
-                <span className="font-bold text-blue-600 italic min-w-[2.2rem] text-xs">{m.pos}</span>
-                <span className="font-medium">{m.zh}</span>
+                <span className="font-bold text-blue-600 italic min-w-[2.2rem] text-xs shrink-0">{m.pos}</span>
+                <span className="font-medium break-words min-w-0">{m.zh}</span>
               </div>
             ))}
           </div>

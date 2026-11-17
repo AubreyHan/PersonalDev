@@ -96,25 +96,29 @@ export const StepMeaningQuiz: React.FC<StepMeaningQuizProps> = ({
     }
   };
 
+  const headingSizeClass = word.text.length > 14 ? 'text-2xl sm:text-3xl' : 'text-3xl';
+
   return (
-    <div className="max-w-xl mx-auto bg-white rounded-3xl p-6 sm:p-8 border border-slate-200/80 shadow-lg shadow-slate-200/40 animate-in fade-in zoom-in-95 duration-200 text-center">
+    <div className="max-w-2xl mx-auto bg-white rounded-3xl p-4 sm:p-8 border border-slate-200/80 shadow-lg shadow-slate-200/40 animate-in fade-in zoom-in-95 duration-200 text-center">
       {/* 顶部阶段提示 */}
-      <div className="flex items-center justify-between pb-4 border-b border-slate-100">
-        <span className="flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1 rounded-full bg-blue-50 text-blue-700 border border-blue-200/60">
-          <HelpCircle className="w-3.5 h-3.5" />
+      <div className="flex items-center justify-between gap-2 pb-4 border-b border-slate-100">
+        <span className="flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1 rounded-full bg-blue-50 text-blue-700 border border-blue-200/60 whitespace-nowrap shrink-0">
+          <HelpCircle className="w-3.5 h-3.5 shrink-0" />
           步骤 2.2：单词翻译四选一
         </span>
-        <span className="text-xs text-slate-400">选择正确的中文含义</span>
+        <span className="hidden sm:inline text-xs text-slate-400 whitespace-nowrap">选择正确的中文含义</span>
       </div>
 
       {/* 考题展示 */}
-      <div className="py-6">
-        <div className="flex items-center justify-center gap-3">
-          <h2 className="text-3xl font-extrabold text-slate-900 tracking-tight">{word.text}</h2>
+      <div className="py-5 sm:py-6">
+        <div className="flex items-center justify-center gap-2.5 sm:gap-3">
+          <h2 className={`${headingSizeClass} font-extrabold text-slate-900 tracking-tight break-words min-w-0`}>
+            {word.text}
+          </h2>
           <button
             type="button"
             onClick={() => playWordAudio(word.audioUsUrl, word.text)}
-            className="p-1.5 rounded-xl text-blue-600 bg-blue-50 hover:bg-blue-100"
+            className="p-1.5 rounded-xl text-blue-600 bg-blue-50 hover:bg-blue-100 shrink-0"
           >
             <Volume2 className="w-5 h-5" />
           </button>
@@ -143,11 +147,11 @@ export const StepMeaningQuiz: React.FC<StepMeaningQuizProps> = ({
               type="button"
               onClick={() => handleSelectOption(opt)}
               disabled={selectedAnswer !== null}
-              className={`w-full p-4 rounded-2xl border text-left text-sm font-medium transition-all flex items-center justify-between shadow-2xs ${btnStyle}`}
+              className={`w-full p-4 rounded-2xl border text-left text-sm font-medium transition-all flex items-center justify-between gap-3 shadow-2xs ${btnStyle}`}
             >
-              <span>{opt}</span>
-              {isSelected && isCorrect && <CheckCircle2 className="w-5 h-5 text-emerald-600" />}
-              {isSelected && !isCorrect && <AlertCircle className="w-5 h-5 text-red-600" />}
+              <span className="flex-1 min-w-0 break-words">{opt}</span>
+              {isSelected && isCorrect && <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />}
+              {isSelected && !isCorrect && <AlertCircle className="w-5 h-5 text-red-600 shrink-0" />}
             </button>
           );
         })}

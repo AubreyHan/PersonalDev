@@ -115,16 +115,17 @@ export const StepDictation: React.FC<StepDictationProps> = ({
   };
 
   return (
-    <div className="max-w-xl mx-auto bg-white rounded-3xl p-6 sm:p-8 border border-slate-200/80 shadow-lg shadow-slate-200/40 animate-in fade-in zoom-in-95 duration-200 text-center">
+    <div className="max-w-2xl mx-auto bg-white rounded-3xl p-4 sm:p-8 border border-slate-200/80 shadow-lg shadow-slate-200/40 animate-in fade-in zoom-in-95 duration-200 text-center">
       {/* 顶部阶段提示 */}
-      <div className="flex items-center justify-between pb-4 border-b border-slate-100">
-        <span className="flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1 rounded-full bg-blue-50 text-blue-700 border border-blue-200/60">
-          <Headphones className="w-3.5 h-3.5" />
-          步骤 2.1：盲打听写 (原词与词形变化)
+      <div className="flex items-center justify-between gap-2 pb-4 border-b border-slate-100">
+        <span className="flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1 rounded-full bg-blue-50 text-blue-700 border border-blue-200/60 whitespace-nowrap shrink-0">
+          <Headphones className="w-3.5 h-3.5 shrink-0" />
+          步骤 2.1：盲打听写
+          <span className="hidden sm:inline"> (原词与词形变化)</span>
         </span>
-        <div className="flex items-center gap-1.5">
-          <span className="text-xs text-slate-500 font-medium">当前遍数:</span>
-          <span className="text-xs font-mono font-bold text-blue-600 bg-blue-50 px-2 py-0.5 rounded-full border border-blue-100">
+        <div className="flex items-center gap-1.5 shrink-0 whitespace-nowrap">
+          <span className="hidden sm:inline text-xs text-slate-500 font-medium">当前遍数:</span>
+          <span className="text-xs font-mono font-bold text-blue-600 bg-blue-50 px-2 py-0.5 rounded-full border border-blue-100 whitespace-nowrap">
             {currentReps} / {requiredReps} 遍
           </span>
         </div>
