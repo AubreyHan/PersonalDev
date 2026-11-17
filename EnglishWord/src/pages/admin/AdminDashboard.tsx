@@ -21,6 +21,7 @@ interface UserRow {
   role: string;
   createdAt: number;
   wordCount: number;
+  reviewingCount: number;
   masteredCount: number;
   lastActiveAt: number | null;
 }
@@ -205,6 +206,7 @@ export const AdminDashboard: React.FC = () => {
                   <th className="py-3.5 px-4 sm:px-6">用户姓名 / 账号</th>
                   <th className="py-3.5 px-4">角色</th>
                   <th className="py-3.5 px-4 text-center">个人专属词数</th>
+                  <th className="py-3.5 px-4 text-center">学习/复习中</th>
                   <th className="py-3.5 px-4 text-center">已彻底掌握</th>
                   <th className="py-3.5 px-4">最近学习</th>
                   <th className="py-3.5 px-4">创建时间</th>
@@ -229,6 +231,9 @@ export const AdminDashboard: React.FC = () => {
                         <BookOpen className="w-3.5 h-3.5 text-blue-500" />
                         {u.wordCount}
                       </span>
+                    </td>
+                    <td className="py-4 px-4 text-center font-semibold text-indigo-600">
+                      {u.reviewingCount || 0}
                     </td>
                     <td className="py-4 px-4 text-center">
                       <span className="inline-flex items-center gap-1 font-semibold text-emerald-600">

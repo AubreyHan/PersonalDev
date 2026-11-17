@@ -4,10 +4,10 @@ import { useAuthStore } from './stores/useAuthStore';
 import { AppLayout } from './components/common/AppLayout';
 import { LoginPage } from './pages/LoginPage';
 import { AdminDashboard } from './pages/admin/AdminDashboard';
-import { TeacherWordList } from './pages/teacher/TeacherWordList';
-import { TeacherAnalytics } from './pages/teacher/TeacherAnalytics';
-import { StudyPage } from './pages/student/StudyPage';
-import { ReviewPage } from './pages/student/ReviewPage';
+import { WordLibraryPage } from './pages/words/WordLibraryPage';
+import { StudyPage } from './pages/study/StudyPage';
+import { ReviewPage } from './pages/review/ReviewPage';
+import { AnalyticsPage } from './pages/analytics/AnalyticsPage';
 import type { UserRole } from '@shared/types';
 
 // 路由守卫高阶组件
@@ -22,7 +22,6 @@ const ProtectedRoute: React.FC<{
   }
 
   if (allowedRoles && !allowedRoles.includes(user.role)) {
-    // 角色不匹配，重定向到该角色的主页面
     if (user.role === 'admin') return <Navigate to="/admin" replace />;
     return <Navigate to="/words" replace />;
   }
@@ -66,15 +65,15 @@ export const App: React.FC = () => {
         <Route
           path="/words"
           element={
-            <ProtectedRoute allowedRoles={['user', 'teacher', 'student']}>
-              <TeacherWordList />
+            <ProtectedRoute allowedRoles={['user']}>
+              <WordLibraryPage />
             </ProtectedRoute>
           }
         />
         <Route
           path="/study"
           element={
-            <ProtectedRoute allowedRoles={['user', 'teacher', 'student']}>
+            <ProtectedRoute allowedRoles={['user']}>
               <StudyPage />
             </ProtectedRoute>
           }
@@ -82,7 +81,7 @@ export const App: React.FC = () => {
         <Route
           path="/review"
           element={
-            <ProtectedRoute allowedRoles={['user', 'teacher', 'student']}>
+            <ProtectedRoute allowedRoles={['user']}>
               <ReviewPage />
             </ProtectedRoute>
           }
@@ -90,18 +89,11 @@ export const App: React.FC = () => {
         <Route
           path="/analytics"
           element={
-            <ProtectedRoute allowedRoles={['user', 'teacher', 'student']}>
-              <TeacherAnalytics />
+            <ProtectedRoute allowedRoles={['user']}>
+              <AnalyticsPage />
             </ProtectedRoute>
           }
         />
-
-        {/* 历史路由平滑重定向 */}
-        <Route path="/teacher/words" element={<Navigate to="/words" replace />} />
-        <Route path="/teacher/analytics" element={<Navigate to="/analytics" replace />} />
-        <Route path="/student/home" element={<Navigate to="/words" replace />} />
-        <Route path="/student/study" element={<Navigate to="/study" replace />} />
-        <Route path="/student/review" element={<Navigate to="/review" replace />} />
 
         {/* 未知路由回退 */}
         <Route path="*" element={<Navigate to="/" replace />} />

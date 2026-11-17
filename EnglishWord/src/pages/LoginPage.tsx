@@ -18,10 +18,8 @@ export const LoginPage: React.FC = () => {
       const user = await login(username, password);
       if (user.role === 'admin') {
         navigate('/admin');
-      } else if (user.role === 'teacher') {
-        navigate('/teacher/words');
       } else {
-        navigate('/student/study');
+        navigate('/words');
       }
     } catch (err: any) {
       setError(err.data?.message || err.message || '登录失败，请检查账号密码');

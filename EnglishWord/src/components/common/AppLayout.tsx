@@ -34,19 +34,28 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
 
   if (!user) return <>{children}</>;
 
-  const roleNameMap: Record<string, { label: string; bg: string }> = {
+  const roleNameMap = {
     admin: { label: '管理员', bg: 'bg-purple-100 text-purple-700 border-purple-200' },
     user: { label: '学习者', bg: 'bg-emerald-100 text-emerald-700 border-emerald-200' },
-    teacher: { label: '学习者', bg: 'bg-emerald-100 text-emerald-700 border-emerald-200' },
-    student: { label: '学习者', bg: 'bg-emerald-100 text-emerald-700 border-emerald-200' },
   };
 
-  const currentRole = roleNameMap[user.role] || { label: '学习者', bg: 'bg-emerald-100 text-emerald-700 border-emerald-200' };
+  const currentRole =
+    roleNameMap[user.role] || {
+      label: '学习者',
+      bg: 'bg-emerald-100 text-emerald-700 border-emerald-200',
+    };
+
+  const userNavItems = [
+    { path: '/words', label: '词库管理', shortLabel: '词库', icon: Library },
+    { path: '/study', label: '今日学习', shortLabel: '学习', icon: Sparkles },
+    { path: '/review', label: '今日复习', shortLabel: '复习', icon: RotateCcw },
+    { path: '/analytics', label: '学情统计', shortLabel: '统计', icon: BarChart3 },
+  ];
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col font-sans">
+    <div className="min-h-screen bg-slate-50 flex flex-col font-sans pb-16 sm:pb-0">
       {/* 顶部现代化导航栏 */}
-      <header className="sticky top-0 z-40 bg-white/80 backdrop-blur-md border-b border-slate-200/80 px-4 sm:px-6">
+      <header className="sticky top-0 z-40 bg-white/85 backdrop-blur-md border-b border-slate-200/80 px-4 sm:px-6">
         <div className="max-w-7xl mx-auto h-16 flex items-center justify-between gap-4">
           {/* Logo 与主标题 */}
           <Link to="/" className="flex items-center gap-2.5 group">
@@ -66,8 +75,8 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
             </div>
           </Link>
 
-          {/* 角色专属导航菜单 */}
-          <nav className="flex items-center gap-1 sm:gap-2">
+          {/* 桌面端导航菜单 (移动端改至底部 Dock 避免挤压溢出) */}
+          <nav className="hidden sm:flex items-center gap-1.5">
             {user.role === 'admin' ? (
               <Link
                 to="/admin"
@@ -81,58 +90,29 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
                 <span>用户管理</span>
               </Link>
             ) : (
-              <>
-                <Link
-                  to="/words"
-                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-sm font-medium transition-colors ${
-                    location.pathname.startsWith('/words')
-                      ? 'bg-blue-50 text-blue-600 font-semibold'
-                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-                  }`}
-                >
-                  <Library className="w-4 h-4" />
-                  <span>词库管理</span>
-                </Link>
-                <Link
-                  to="/study"
-                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-sm font-medium transition-colors ${
-                    location.pathname.startsWith('/study')
-                      ? 'bg-blue-50 text-blue-600 font-semibold'
-                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-                  }`}
-                >
-                  <Sparkles className="w-4 h-4" />
-                  <span>今日学习</span>
-                </Link>
-                <Link
-                  to="/review"
-                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-sm font-medium transition-colors ${
-                    location.pathname.startsWith('/review')
-                      ? 'bg-blue-50 text-blue-600 font-semibold'
-                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-                  }`}
-                >
-                  <RotateCcw className="w-4 h-4" />
-                  <span>今日复习</span>
-                </Link>
-                <Link
-                  to="/analytics"
-                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-sm font-medium transition-colors ${
-                    location.pathname.startsWith('/analytics')
-                      ? 'bg-blue-50 text-blue-600 font-semibold'
-                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-                  }`}
-                >
-                  <BarChart3 className="w-4 h-4" />
-                  <span>学情统计</span>
-                </Link>
-              </>
+              userNavItems.map((item) => {
+                const Icon = item.icon;
+                const active = location.pathname.startsWith(item.path);
+                return (
+                  <Link
+                    key={item.path}
+                    to={item.path}
+                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-sm font-medium transition-colors ${
+                      active
+                        ? 'bg-blue-50 text-blue-600 font-semibold'
+                        : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                    }`}
+                  >
+                    <Icon className="w-4 h-4" />
+                    <span>{item.label}</span>
+                  </Link>
+                );
+              })
             )}
           </nav>
 
           {/* 右侧：离线徽标 + 用户信息 + 操作 */}
-          <div className="flex items-center gap-3">
-            {/* 在线/离线指示器 */}
+          <div className="flex items-center gap-2 sm:gap-3">
             <div
               className={`flex items-center gap-1 text-xs px-2 py-1 rounded-full border ${
                 isOnline
@@ -145,7 +125,6 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
               <span className="hidden md:inline">{isOnline ? '在线' : '离线模式'}</span>
             </div>
 
-            {/* 用户角色与名称 */}
             <div className="flex items-center gap-2 pl-2 border-l border-slate-200">
               <div className="text-right hidden sm:block">
                 <div className="text-sm font-medium text-slate-800 leading-tight">
@@ -159,7 +138,6 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
                 {currentRole.label}
               </span>
 
-              {/* 修改密码按钮 */}
               <button
                 onClick={() => setIsPwdModalOpen(true)}
                 title="修改密码"
@@ -168,9 +146,8 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
                 <KeyRound className="w-4 h-4" />
               </button>
 
-              {/* 退出登录 */}
               <button
-                onClick={logout}
+                onClick={() => logout()}
                 title="退出登录"
                 className="p-1.5 rounded-xl text-slate-400 hover:text-red-600 hover:bg-red-50 transition-colors"
               >
@@ -185,6 +162,28 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
       <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 lg:p-8">
         {children}
       </main>
+
+      {/* 移动端底部固定导航栏 */}
+      {user.role !== 'admin' && (
+        <nav className="sm:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 px-2 py-1.5 grid grid-cols-4 gap-1">
+          {userNavItems.map((item) => {
+            const Icon = item.icon;
+            const active = location.pathname.startsWith(item.path);
+            return (
+              <Link
+                key={item.path}
+                to={item.path}
+                className={`flex flex-col items-center justify-center py-1 rounded-xl text-[11px] font-medium transition-colors ${
+                  active ? 'text-blue-600 bg-blue-50/70 font-semibold' : 'text-slate-500'
+                }`}
+              >
+                <Icon className="w-4 h-4 mb-0.5" />
+                <span>{item.shortLabel}</span>
+              </Link>
+            );
+          })}
+        </nav>
+      )}
 
       {/* 密码修改模态框 */}
       <ChangePasswordModal isOpen={isPwdModalOpen} onClose={() => setIsPwdModalOpen(false)} />
