@@ -190,7 +190,7 @@ export const StepDictation: React.FC<StepDictationProps> = ({
       {mergedInflections.length > 0 && (
         <div className="pt-4 border-t border-slate-100 flex flex-wrap items-center justify-center gap-2">
           <span
-            className={`text-[11px] px-2 py-0.5 rounded-full font-medium ${
+            className={`text-[11px] px-2 py-0.5 rounded-full font-medium whitespace-nowrap ${
               currentTargetIndex === 0 ? 'bg-blue-600 text-white' : 'bg-emerald-100 text-emerald-700'
             }`}
           >
@@ -199,7 +199,7 @@ export const StepDictation: React.FC<StepDictationProps> = ({
           {mergedInflections.map((item, idx) => (
             <span
               key={idx}
-              className={`text-[11px] px-2 py-0.5 rounded-full font-medium ${
+              className={`text-[11px] px-2 py-0.5 rounded-full font-medium whitespace-nowrap ${
                 currentTargetIndex === idx + 1
                   ? 'bg-blue-600 text-white'
                   : currentTargetIndex > idx + 1

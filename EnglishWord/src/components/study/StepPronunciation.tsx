@@ -300,7 +300,7 @@ export const StepPronunciation: React.FC<StepPronunciationProps> = ({
             {/* 反馈信息 */}
             {feedback && (
               <div
-                className={`text-xs font-semibold py-1.5 px-3 rounded-full inline-block ${
+                className={`max-w-full break-words text-xs font-semibold py-1.5 px-3.5 rounded-2xl inline-block ${
                   (lastScore ?? 0) >= 80
                     ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
                     : 'bg-amber-50 text-amber-700 border border-amber-200'
@@ -313,24 +313,24 @@ export const StepPronunciation: React.FC<StepPronunciationProps> = ({
 
             {/* 我的录音 vs 标准音对比播放 */}
             {studentAudioUrl && (
-              <div className="pt-2 flex justify-center gap-3">
+              <div className="pt-2 flex flex-wrap justify-center gap-3">
                 <button
                   type="button"
                   onClick={() => {
                     const audio = new Audio(studentAudioUrl);
                     audio.play().catch(() => {});
                   }}
-                  className="px-3 py-1.5 rounded-xl text-xs font-medium bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center gap-1.5"
+                  className="px-3 py-1.5 rounded-xl text-xs font-medium bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center gap-1.5 whitespace-nowrap"
                 >
-                  <Play className="w-3.5 h-3.5" />
+                  <Play className="w-3.5 h-3.5 shrink-0" />
                   回放我的录音
                 </button>
                 <button
                   type="button"
                   onClick={() => playWordAudio(word.audioUsUrl, word.text)}
-                  className="px-3 py-1.5 rounded-xl text-xs font-medium bg-blue-50 hover:bg-blue-100 text-blue-700 flex items-center gap-1.5"
+                  className="px-3 py-1.5 rounded-xl text-xs font-medium bg-blue-50 hover:bg-blue-100 text-blue-700 flex items-center gap-1.5 whitespace-nowrap"
                 >
-                  <Volume2 className="w-3.5 h-3.5" />
+                  <Volume2 className="w-3.5 h-3.5 shrink-0" />
                   重听标准音
                 </button>
               </div>

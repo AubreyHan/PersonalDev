@@ -150,11 +150,11 @@ export const AnalyticsPage: React.FC = () => {
       ) : (
         <>
           {/* 核心指标卡片 */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-            <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm">
-              <div className="flex items-center justify-between text-slate-500 text-xs font-semibold uppercase tracking-wider mb-2">
-                <span>词库总词数</span>
-                <BookOpen className="w-4 h-4 text-blue-500" />
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+            <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200/80 shadow-sm">
+              <div className="flex items-center justify-between gap-2 text-slate-500 text-xs font-semibold uppercase tracking-wider mb-2">
+                <span className="whitespace-nowrap">词库总词数</span>
+                <BookOpen className="w-4 h-4 text-blue-500 shrink-0" />
               </div>
               <div className="text-2xl font-bold text-slate-900">{stats?.totalWords || 0}</div>
               <div className="text-xs text-slate-400 mt-1">
@@ -162,28 +162,28 @@ export const AnalyticsPage: React.FC = () => {
               </div>
             </div>
 
-            <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm">
-              <div className="flex items-center justify-between text-slate-500 text-xs font-semibold uppercase tracking-wider mb-2">
-                <span>艾宾浩斯复习中</span>
-                <RotateCcw className="w-4 h-4 text-indigo-500" />
+            <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200/80 shadow-sm">
+              <div className="flex items-center justify-between gap-2 text-slate-500 text-xs font-semibold uppercase tracking-wider mb-2">
+                <span className="whitespace-nowrap">艾宾浩斯复习中</span>
+                <RotateCcw className="w-4 h-4 text-indigo-500 shrink-0" />
               </div>
               <div className="text-2xl font-bold text-indigo-600">{stats?.reviewingCount || 0}</div>
               <div className="text-xs text-slate-400 mt-1">今日到期: {stats?.todayDueReviewCount || 0}</div>
             </div>
 
-            <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm">
-              <div className="flex items-center justify-between text-slate-500 text-xs font-semibold uppercase tracking-wider mb-2">
-                <span>已彻底掌握</span>
-                <CheckCircle2 className="w-4 h-4 text-emerald-500" />
+            <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200/80 shadow-sm">
+              <div className="flex items-center justify-between gap-2 text-slate-500 text-xs font-semibold uppercase tracking-wider mb-2">
+                <span className="whitespace-nowrap">已彻底掌握</span>
+                <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
               </div>
               <div className="text-2xl font-bold text-emerald-600">{stats?.masteredCount || 0}</div>
               <div className="text-xs text-slate-400 mt-1">修满 6 阶段毕业</div>
             </div>
 
-            <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm">
-              <div className="flex items-center justify-between text-slate-500 text-xs font-semibold uppercase tracking-wider mb-2">
-                <span>今日已完成复习</span>
-                <Sparkles className="w-4 h-4 text-amber-500" />
+            <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200/80 shadow-sm">
+              <div className="flex items-center justify-between gap-2 text-slate-500 text-xs font-semibold uppercase tracking-wider mb-2">
+                <span className="whitespace-nowrap">今日已完成复习</span>
+                <Sparkles className="w-4 h-4 text-amber-500 shrink-0" />
               </div>
               <div className="text-2xl font-bold text-amber-600">{stats?.todayCompletedReviewCount || 0}</div>
               <div className="text-xs text-slate-400 mt-1">保持每日连续复习</div>
@@ -192,17 +192,19 @@ export const AnalyticsPage: React.FC = () => {
 
           {/* 高频顽固薄弱错词榜单 */}
           <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden">
-            <div className="p-5 border-b border-slate-100 flex items-center justify-between">
-              <div>
+            <div className="p-4 sm:p-5 border-b border-slate-100 flex items-center justify-between gap-3">
+              <div className="min-w-0">
                 <h3 className="font-bold text-slate-900 flex items-center gap-2">
-                  <AlertTriangle className="w-4 h-4 text-amber-500" />
-                  高频薄弱与顽固错词榜单
+                  <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0" />
+                  <span>高频薄弱与顽固错词榜单</span>
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
                   累计出错次数或被重置回 Stage 1 次数最多的词条，建议重点强化记忆。
                 </p>
               </div>
-              <span className="text-xs font-medium text-slate-400">TOP {weakWords.length} 词条</span>
+              <span className="text-xs font-medium text-slate-400 whitespace-nowrap shrink-0">
+                TOP {weakWords.length} 词条
+              </span>
             </div>
 
             {weakWords.length === 0 ? (
@@ -219,31 +221,33 @@ export const AnalyticsPage: React.FC = () => {
                   return (
                     <div
                       key={w.normalizedText}
-                      className="p-4 sm:px-6 hover:bg-slate-50/70 transition-colors flex items-center justify-between gap-4"
+                      className="p-4 sm:px-6 hover:bg-slate-50/70 transition-colors flex items-center justify-between gap-3 sm:gap-4"
                     >
-                      <div className="flex items-center gap-3">
-                        <span className="w-6 text-center text-xs font-bold text-slate-400">
+                      <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
+                        <span className="w-6 text-center text-xs font-bold text-slate-400 shrink-0 whitespace-nowrap">
                           #{idx + 1}
                         </span>
-                        <div>
+                        <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-2">
-                            <span className="font-bold text-slate-900 text-base">{w.text}</span>
+                            <span className="font-bold text-slate-900 text-base break-words min-w-0">
+                              {w.text}
+                            </span>
                             <button
                               onClick={() => playWordAudio(audioUrl, w.text)}
-                              className="p-1 text-slate-400 hover:text-blue-600 rounded-lg hover:bg-blue-50 transition-colors"
+                              className="p-1 text-slate-400 hover:text-blue-600 rounded-lg hover:bg-blue-50 transition-colors shrink-0"
                               title="播放发音"
                             >
                               <Volume2 className="w-3.5 h-3.5" />
                             </button>
                           </div>
-                          <div className="text-xs text-slate-500 mt-0.5">
+                          <div className="text-xs text-slate-500 mt-0.5 break-words">
                             {w.meanings.map((m) => `[${m.pos}] ${m.zh}`).join('； ')}
                           </div>
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-4 text-right">
-                        <div className="hidden sm:block text-xs text-slate-500">
+                      <div className="flex items-center gap-3 sm:gap-4 text-right shrink-0">
+                        <div className="hidden sm:block text-xs text-slate-500 whitespace-nowrap">
                           <div>
                             易错环节:{' '}
                             <span className="font-semibold text-slate-700">
@@ -252,12 +256,12 @@ export const AnalyticsPage: React.FC = () => {
                           </div>
                           <div className="text-slate-400 text-[11px]">当前阶段: Stage {w.currentStage}</div>
                         </div>
-                        <div className="space-y-1">
-                          <span className="inline-flex items-center gap-1 text-xs font-semibold px-2 py-0.5 rounded-full bg-red-50 text-red-600 border border-red-200">
+                        <div className="space-y-1 shrink-0">
+                          <span className="inline-flex items-center gap-1 text-xs font-semibold px-2 py-0.5 rounded-full bg-red-50 text-red-600 border border-red-200 whitespace-nowrap">
                             错题 {w.errorCount} 次
                           </span>
                           {w.stageResetCount > 0 && (
-                            <div className="text-[10px] text-amber-600 font-medium">
+                            <div className="text-[10px] text-amber-600 font-medium whitespace-nowrap">
                               降级重置 {w.stageResetCount} 次
                             </div>
                           )}

@@ -81,38 +81,38 @@ export const ReviewPage: React.FC = () => {
         </div>
 
         {/* 核心指标看板 */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-          <div className="p-6 rounded-3xl bg-white border border-slate-200/80 shadow-sm flex items-center gap-4">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div className="p-5 sm:p-6 rounded-3xl bg-white border border-slate-200/80 shadow-sm flex items-center gap-4">
             <div className="w-12 h-12 rounded-2xl bg-amber-50 text-amber-600 flex items-center justify-center border border-amber-100 flex-shrink-0">
               <Calendar className="w-6 h-6" />
             </div>
-            <div>
-              <div className="text-xs text-slate-400 font-semibold uppercase">今日待复习</div>
-              <div className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight">
+            <div className="min-w-0">
+              <div className="text-xs text-slate-400 font-semibold uppercase whitespace-nowrap">今日待复习</div>
+              <div className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight whitespace-nowrap">
                 {todayDueCount} <span className="text-sm font-normal text-slate-400">词</span>
               </div>
             </div>
           </div>
 
-          <div className="p-6 rounded-3xl bg-white border border-slate-200/80 shadow-sm flex items-center gap-4">
+          <div className="p-5 sm:p-6 rounded-3xl bg-white border border-slate-200/80 shadow-sm flex items-center gap-4">
             <div className="w-12 h-12 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center border border-blue-100 flex-shrink-0">
               <CheckCircle2 className="w-6 h-6" />
             </div>
-            <div>
-              <div className="text-xs text-slate-400 font-semibold uppercase">今日已完成</div>
-              <div className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight">
+            <div className="min-w-0">
+              <div className="text-xs text-slate-400 font-semibold uppercase whitespace-nowrap">今日已完成</div>
+              <div className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight whitespace-nowrap">
                 {todayCompletedCount} <span className="text-sm font-normal text-slate-400">词</span>
               </div>
             </div>
           </div>
 
-          <div className="p-6 rounded-3xl bg-white border border-slate-200/80 shadow-sm flex items-center gap-4">
+          <div className="p-5 sm:p-6 rounded-3xl bg-white border border-slate-200/80 shadow-sm flex items-center gap-4">
             <div className="w-12 h-12 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center border border-emerald-100 flex-shrink-0">
               <Award className="w-6 h-6" />
             </div>
-            <div>
-              <div className="text-xs text-slate-400 font-semibold uppercase">已彻底掌握 (毕业)</div>
-              <div className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight">
+            <div className="min-w-0">
+              <div className="text-xs text-slate-400 font-semibold uppercase whitespace-nowrap">已彻底掌握 (毕业)</div>
+              <div className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight whitespace-nowrap">
                 {masteredCount} <span className="text-sm font-normal text-slate-400">词</span>
               </div>
             </div>
@@ -120,9 +120,9 @@ export const ReviewPage: React.FC = () => {
         </div>
 
         {/* 艾宾浩斯 6 阶段词汇分布网格 */}
-        <div className="bg-white rounded-3xl p-6 border border-slate-200/80 shadow-sm">
+        <div className="bg-white rounded-3xl p-5 sm:p-6 border border-slate-200/80 shadow-sm">
           <div className="flex items-center gap-2 mb-4">
-            <Layers className="w-5 h-5 text-blue-600" />
+            <Layers className="w-5 h-5 text-blue-600 shrink-0" />
             <h2 className="font-bold text-slate-900 text-base">艾宾浩斯 6 阶段记忆池分布</h2>
           </div>
 
@@ -133,12 +133,12 @@ export const ReviewPage: React.FC = () => {
                 className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200/60 text-center flex flex-col justify-between"
               >
                 <div>
-                  <span className="text-xs font-bold text-blue-700 bg-blue-100/70 px-2 py-0.5 rounded-full font-mono">
+                  <span className="inline-block text-xs font-bold text-blue-700 bg-blue-100/70 px-2 py-0.5 rounded-full font-mono whitespace-nowrap">
                     Stage {stage}
                   </span>
-                  <div className="text-[11px] text-slate-400 mt-1">{STAGE_INTERVAL_LABELS[stage]}</div>
+                  <div className="text-[11px] text-slate-400 mt-1 whitespace-nowrap">{STAGE_INTERVAL_LABELS[stage]}</div>
                 </div>
-                <div className="text-xl font-extrabold text-slate-800 mt-2 font-mono">
+                <div className="text-xl font-extrabold text-slate-800 mt-2 font-mono whitespace-nowrap">
                   {stageDistribution[stage] || 0} 词
                 </div>
               </div>
@@ -147,7 +147,7 @@ export const ReviewPage: React.FC = () => {
         </div>
 
         {/* 开始复习操作区 */}
-        <div className="bg-white rounded-3xl p-8 border border-slate-200/80 shadow-sm text-center">
+        <div className="bg-white rounded-3xl p-6 sm:p-8 border border-slate-200/80 shadow-sm text-center">
           {todayDueCount > 0 ? (
             <div className="max-w-md mx-auto space-y-4">
               <h3 className="text-xl font-bold text-slate-900">
@@ -210,24 +210,24 @@ export const ReviewPage: React.FC = () => {
   return (
     <div className="space-y-6">
       {/* 顶部复习导航栏 */}
-      <div className="max-w-xl mx-auto flex items-center justify-between">
-        <div className="flex items-center gap-2">
-          <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
-            <RotateCcw className="w-4 h-4 text-blue-600" />
+      <div className="max-w-2xl mx-auto flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5 whitespace-nowrap">
+            <RotateCcw className="w-4 h-4 text-blue-600 shrink-0" />
             {isSpotCheck
               ? '已掌握词库随机抽查'
               : currentItem.isRequeued
               ? '今日队尾回炉重考'
               : '今日艾宾浩斯盲测'}
           </span>
-          <span className="text-xs font-mono font-bold text-blue-600 bg-blue-50 px-2 py-0.5 rounded-full border border-blue-100">
+          <span className="text-xs font-mono font-bold text-blue-600 bg-blue-50 px-2 py-0.5 rounded-full border border-blue-100 whitespace-nowrap shrink-0">
             {currentIndex + 1} / {reviewQueue.length} 词
           </span>
         </div>
 
         <button
           onClick={exitReview}
-          className="p-1 rounded-xl text-slate-400 hover:text-slate-600 hover:bg-slate-100"
+          className="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 hover:bg-slate-100 shrink-0"
           title="退出复习"
         >
           <X className="w-5 h-5" />
@@ -236,7 +236,7 @@ export const ReviewPage: React.FC = () => {
 
       {/* 强化惩罚与回炉提醒气泡 */}
       {penaltyActive && (
-        <div className="max-w-xl mx-auto p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-amber-800 text-xs font-medium flex items-center gap-2 animate-in fade-in">
+        <div className="max-w-2xl mx-auto p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-amber-800 text-xs font-medium flex items-center gap-2 animate-in fade-in">
           <AlertTriangle className="w-4 h-4 flex-shrink-0 text-amber-600" />
           <span>
             本题出错已触发 3 遍强化惩罚并重置回 Stage 1（次日必考）；且已追加至今日队列末尾，结束前需零错误重考一次！
@@ -255,7 +255,7 @@ export const ReviewPage: React.FC = () => {
       ) : (
         <>
           {/* 四步步骤条 */}
-          <div className="max-w-xl mx-auto grid grid-cols-4 gap-1.5">
+          <div className="max-w-2xl mx-auto grid grid-cols-4 gap-1.5 sm:gap-2">
             {STEPS.map((s, idx) => {
               const stepOrder = ['2.1', '2.2', '2.3', '2.4'];
               const currentStepIdx = stepOrder.indexOf(currentSubStep);
@@ -266,7 +266,7 @@ export const ReviewPage: React.FC = () => {
               return (
                 <div
                   key={s.key}
-                  className={`py-1.5 px-2 rounded-xl border flex flex-col items-center justify-center gap-1 transition-all ${
+                  className={`py-1.5 sm:py-2 px-1.5 sm:px-2 rounded-xl border flex flex-col items-center justify-center gap-1 transition-all ${
                     isCurrent
                       ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
                       : isFinished
@@ -274,8 +274,8 @@ export const ReviewPage: React.FC = () => {
                       : 'bg-white text-slate-400 border-slate-200'
                   }`}
                 >
-                  <Icon className="w-3.5 h-3.5" />
-                  <span className="text-[10px] font-semibold">{s.label}</span>
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
+                  <span className="text-[10px] sm:text-xs font-semibold whitespace-nowrap">{s.label}</span>
                 </div>
               );
             })}

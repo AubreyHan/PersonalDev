@@ -55,7 +55,7 @@ export const StudyPage: React.FC = () => {
   // 区分「词库为空」与「全部学完」
   if (totalLibraryCount === 0) {
     return (
-      <div className="max-w-md mx-auto my-12 bg-white rounded-3xl p-8 border border-slate-200/80 shadow-xl text-center animate-in zoom-in-95">
+      <div className="max-w-md mx-auto my-8 sm:my-12 bg-white rounded-3xl p-6 sm:p-8 border border-slate-200/80 shadow-xl text-center animate-in zoom-in-95">
         <div className="w-16 h-16 rounded-3xl bg-blue-50 text-blue-600 flex items-center justify-center mx-auto mb-4 border border-blue-100">
           <Library className="w-8 h-8" />
         </div>
@@ -69,7 +69,7 @@ export const StudyPage: React.FC = () => {
             to="/words"
             className="w-full py-3.5 px-4 rounded-xl font-bold text-sm text-white bg-blue-600 hover:bg-blue-700 flex items-center justify-center gap-2 shadow-md shadow-blue-500/20"
           >
-            <Plus className="w-4 h-4" />
+            <Plus className="w-4 h-4 shrink-0" />
             前往词库添加单词
           </Link>
         </div>
@@ -79,7 +79,7 @@ export const StudyPage: React.FC = () => {
 
   if (isCompletedAll || words.length === 0) {
     return (
-      <div className="max-w-md mx-auto my-12 bg-white rounded-3xl p-8 border border-slate-200/80 shadow-xl text-center animate-in zoom-in-95">
+      <div className="max-w-md mx-auto my-8 sm:my-12 bg-white rounded-3xl p-6 sm:p-8 border border-slate-200/80 shadow-xl text-center animate-in zoom-in-95">
         <div className="w-16 h-16 rounded-3xl bg-emerald-50 text-emerald-600 flex items-center justify-center mx-auto mb-4 border border-emerald-100">
           <CheckCircle2 className="w-9 h-9" />
         </div>
@@ -124,7 +124,7 @@ export const StudyPage: React.FC = () => {
       {/* FR-3.1 防积压温和提示：若今日有未完成待复习词，在开始初学前温和引导 */}
       {todayDueReviewCount > 0 && currentSubStep === '1' && (
         <div className="max-w-2xl mx-auto p-4 rounded-2xl bg-amber-50 border border-amber-200/80 text-amber-900 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 text-xs sm:text-sm">
+          <div className="flex items-center gap-2.5 text-xs sm:text-sm min-w-0">
             <Clock className="w-4 h-4 text-amber-600 flex-shrink-0" />
             <span>
               您今日还有 <strong>{todayDueReviewCount}</strong> 个单词待复习，建议先完成今日复习再学新词
@@ -132,28 +132,28 @@ export const StudyPage: React.FC = () => {
           </div>
           <Link
             to="/review"
-            className="flex-shrink-0 inline-flex items-center gap-1 text-xs font-bold px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white"
+            className="flex-shrink-0 inline-flex items-center gap-1 text-xs font-bold px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white whitespace-nowrap self-start sm:self-auto"
           >
             立即去复习
-            <ArrowRight className="w-3.5 h-3.5" />
+            <ArrowRight className="w-3.5 h-3.5 shrink-0" />
           </Link>
         </div>
       )}
 
       {/* 顶部总体进度与步骤指示条 */}
       <div className="max-w-2xl mx-auto">
-        <div className="flex items-center justify-between text-xs text-slate-500 mb-2 font-medium">
-          <span className="flex items-center gap-1.5 font-bold text-slate-800">
-            <Sparkles className="w-4 h-4 text-blue-600" />
+        <div className="flex items-center justify-between gap-2 text-xs text-slate-500 mb-2 font-medium">
+          <span className="flex items-center gap-1.5 font-bold text-slate-800 whitespace-nowrap">
+            <Sparkles className="w-4 h-4 text-blue-600 shrink-0" />
             生词精学闯关
           </span>
-          <span>
+          <span className="whitespace-nowrap">
             当前生词: <strong className="text-blue-600 font-mono text-sm">{currentIndex + 1}</strong> / {words.length} 词
           </span>
         </div>
 
         {/* 五个子步骤条 */}
-        <div className="grid grid-cols-5 gap-1.5 sm:gap-2">
+        <div className="grid grid-cols-5 gap-1 sm:gap-2">
           {STEPS.map((s, idx) => {
             const stepOrder = ['1', '2.1', '2.2', '2.3', '2.4'];
             const currentStepIdx = stepOrder.indexOf(currentSubStep);
@@ -172,8 +172,10 @@ export const StudyPage: React.FC = () => {
                     : 'bg-white text-slate-400 border-slate-200'
                 }`}
               >
-                <Icon className="w-3.5 h-3.5" />
-                <span className="text-[10px] sm:text-xs font-semibold tracking-tight">{s.label}</span>
+                <Icon className="w-3.5 h-3.5 shrink-0" />
+                <span className="text-[10px] sm:text-xs font-semibold tracking-tight whitespace-nowrap">
+                  {s.label}
+                </span>
               </div>
             );
           })}

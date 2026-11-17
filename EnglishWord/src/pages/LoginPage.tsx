@@ -27,7 +27,7 @@ export const LoginPage: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-100 via-blue-50/40 to-indigo-50/50 flex flex-col justify-center items-center p-4">
+    <div className="min-h-screen min-h-[100dvh] bg-gradient-to-br from-slate-100 via-blue-50/40 to-indigo-50/50 flex flex-col justify-center items-center p-4">
       <div className="w-full max-w-md">
         {/* Brand Header */}
         <div className="text-center mb-8">
@@ -43,7 +43,7 @@ export const LoginPage: React.FC = () => {
         </div>
 
         {/* Login Card */}
-        <div className="bg-white rounded-3xl p-8 shadow-xl shadow-slate-200/50 border border-slate-100">
+        <div className="bg-white rounded-3xl p-6 sm:p-8 shadow-xl shadow-slate-200/50 border border-slate-100">
           <form onSubmit={handleSubmit} className="space-y-5">
             {error && (
               <div className="flex items-center gap-2 p-3.5 text-sm text-red-700 bg-red-50 rounded-2xl border border-red-200 animate-shake">
@@ -66,7 +66,7 @@ export const LoginPage: React.FC = () => {
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
                   className="w-full pl-10 pr-4 py-2.5 text-sm rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all"
-                  placeholder="admin / 教师账号 / 学生账号"
+                  placeholder="请输入登录账号"
                 />
               </div>
             </div>
@@ -102,14 +102,15 @@ export const LoginPage: React.FC = () => {
           {/* 提示信息 */}
           <div className="mt-6 pt-5 border-t border-slate-100 flex items-start gap-2.5 text-xs text-slate-500 bg-slate-50 p-3.5 rounded-2xl">
             <Info className="w-4 h-4 text-blue-500 flex-shrink-0 mt-0.5" />
-            <div className="space-y-1">
+            <div className="space-y-1 min-w-0">
               <div>
                 <span className="font-semibold text-slate-700">系统管理员：</span>
-                账号 <code className="bg-slate-200/80 px-1 py-0.5 rounded text-slate-800">admin</code>，初始密码 <code className="bg-slate-200/80 px-1 py-0.5 rounded text-slate-800">P@ss=w0rd</code>
+                账号 <code className="bg-slate-200/80 px-1 py-0.5 rounded text-slate-800 whitespace-nowrap">admin</code>，初始密码{' '}
+                <code className="bg-slate-200/80 px-1 py-0.5 rounded text-slate-800 whitespace-nowrap">P@ss=w0rd</code>
               </div>
               <div>
                 <span className="font-semibold text-slate-700">新创建用户：</span>
-                默认密码均为 <code className="bg-slate-200/80 px-1 py-0.5 rounded text-slate-800">passw0rd</code>
+                默认密码均为 <code className="bg-slate-200/80 px-1 py-0.5 rounded text-slate-800 whitespace-nowrap">passw0rd</code>
               </div>
             </div>
           </div>
