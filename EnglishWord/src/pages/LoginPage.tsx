@@ -110,7 +110,7 @@ export const LoginPage: React.FC = () => {
                 账号 <code className="bg-slate-200/80 px-1 py-0.5 rounded text-slate-800">admin</code>，初始密码 <code className="bg-slate-200/80 px-1 py-0.5 rounded text-slate-800">P@ss=w0rd</code>
               </div>
               <div>
-                <span className="font-semibold text-slate-700">新教师与学生：</span>
+                <span className="font-semibold text-slate-700">新创建用户：</span>
                 默认密码均为 <code className="bg-slate-200/80 px-1 py-0.5 rounded text-slate-800">passw0rd</code>
               </div>
             </div>

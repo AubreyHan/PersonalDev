@@ -41,7 +41,7 @@ export interface WordExample {
 
 export interface WordItem {
   id: string;
-  userId: string;
+  userId?: string;
   teacherId?: string;          // 兼容历史字段
   teacherName?: string;
   text: string;
@@ -77,7 +77,7 @@ export interface StudyCheckpoint {
 }
 
 export interface UserWordProgress {
-  userId: string;
+  userId?: string;
   studentId?: string;             // 兼容历史字段
   normalizedText: string;
   status: StudyStatus;
