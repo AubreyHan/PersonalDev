@@ -122,28 +122,57 @@ export interface WordItem {
   updatedAt: number;
 }
 
-export type WordStudyStatus = 'unlearned' | 'learning' | 'reviewing' | 'mastered';
+export type StudyStatus = 'unlearned' | 'learning' | 'reviewing' | 'mastered';
+
+export interface StudyCheckpoint {
+  step: '1' | '2.1' | '2.2' | '2.3' | '2.4';
+  dictationTargetIndex: number;   // 0 表示原词，1..N 表示合并后的第几个词形变化
+  dictationRepCount: number;      // 当前项已盲打正确遍数 (0..3)
+  pronunciationPassCount: number; // 2.3 已累计达标的准确读音次数 (0..3)
+  clozeSentenceIndex: number;     // 2.4 当前正在填空的例句索引
+  updatedAt: number;
+}
 
 export interface UserWordProgress {
   userId: string;
   normalizedText: string;
-  status: WordStudyStatus;
-  ebbinghausStage: number;     // 0 ~ 6
-  nextReviewDate: string | null; // "YYYY-MM-DD"
+  status: StudyStatus;
+  ebbinghausStage: number;        // 0 ~ 6
+  nextReviewDate: string | null;  // "YYYY-MM-DD"
   lastStudiedAt: number | null;
   lastReviewedDate: string | null;
-  studyCheckpoint?: {
-    step: '2.1' | '2.2' | '2.3' | '2.4';
-    dictationRepsCompleted?: number;
-    currentInflectionIndex?: number;
-    inflectionRepsCompleted?: number;
-    readPassCount?: number;
-  } | null;
+  studyCheckpoint: StudyCheckpoint | null;
   totalReviewCount: number;
   errorCount: number;
   stageResetCount: number;
-  lastErrorStep?: string | null;
+  lastErrorStep: '2.1' | '2.2' | '2.3' | '2.4' | null;
   updatedAt: number;
+}
+
+export interface UserAnalyticsSummary {
+  userId: string;
+  username: string;
+  displayName: string;
+  totalWords: number;
+  unlearnedCount: number;
+  learningCount: number;
+  reviewingCount: number;
+  masteredCount: number;
+  todayDueReviewCount: number;
+  todayCompletedReviewCount: number;
+  lastActiveAt: number | null;
+}
+
+export interface UserWeakWord {
+  normalizedText: string;
+  text: string;
+  audioUsUrl?: string;
+  meanings: WordMeaning[];
+  errorCount: number;
+  stageResetCount: number;
+  lastErrorStep: string | null;
+  currentStage: number;
+  nextReviewDate: string | null;
 }
 ```
 
@@ -151,21 +180,21 @@ export interface UserWordProgress {
 
 ## 3. 本地 IndexedDB 规范 (`Dexie.js`)
 
-前端通过 Dexie 建立本地专属离线数据库：
+前端通过 Dexie 建立本地专属离线数据库，并在切换用户/登出时自动执行本地隔离清理 (`ensureLocalDbIsolation` / `clearAllLocalUserData`)：
 
 ```typescript
 // 客户端本地 Dexie 数据库定义
-class EnglishWordDatabase extends Dexie {
-  words!: Table<WordItem, string>;
-  progress!: Table<UserWordProgress, string>;
-  settings!: Table<{ key: string; value: any }, string>;
+export class EnglishWordLocalDB extends Dexie {
+  words!: Table<WordItem, string>;             // 主键: normalizedText
+  progress!: Table<UserWordProgress, string>;  // 主键: normalizedText
+  syncOutbox!: Table<OutboxSyncItem, number>;  // 自增主键 + userId 归属隔离
 
   constructor() {
-    super('EnglishWordDB');
-    this.version(2).stores({
-      words: 'id, normalizedText, createdAt, updatedAt',
-      progress: 'normalizedText, status, ebbinghausStage, nextReviewDate, updatedAt',
-      settings: 'key',
+    super('EnglishWordLocalDB');
+    this.version(3).stores({
+      words: '&normalizedText, id, userId, text, createdAt, updatedAt',
+      progress: '&normalizedText, status, ebbinghausStage, nextReviewDate, lastReviewedDate, updatedAt',
+      syncOutbox: '++id, userId, type, normalizedText, createdAt',
     });
   }
 }
@@ -184,9 +213,9 @@ class EnglishWordDatabase extends Dexie {
 
 ### 4.2 管理员接口 (`/api/admin`, 仅 `role === 'admin'`)
 - `GET /api/admin/users`
-  - 返回全站用户列表及其词条总数、掌握进度和最近活跃时间。
+  - 返回全站用户列表及其词条总数、学习/复习中数、已掌握数和最近活跃时间。
 - `POST /api/admin/users`
-  - Body: `{ "username": "new_user", "displayName": "小李" }` (密码默认 `passw0rd`)。
+  - Body: `{ "username": "new_user", "displayName": "小李" }` (密码默认 `passw0rd`，账号校验 `/^[a-zA-Z0-9_.-]{2,32}$/` 且禁用 `admin`)。
 - `DELETE /api/admin/users/:userId`
   - 级联删除该用户账号、词库与进度。
 - `POST /api/admin/users/:userId/reset-password`
@@ -195,13 +224,17 @@ class EnglishWordDatabase extends Dexie {
 ### 4.3 词库管理与智能补全接口 (`/api/words`, 登录用户可用)
 - `POST /api/words/enrich`
   - Body: `{ "text": "be related to" }`
-  - 自动调用权威词典 API + Workers AI，返回结构化中文释义、音标、词形变化及真实双语例句。
+  - 自动调用权威词典 API + 不规则动词规则 + Workers AI，返回结构化中文释义、音标、词形变化及真实双语例句。
 - `GET /api/words`
   - 获取当前用户的词库列表（支持 `q` 关键词搜索、`tag` 过滤）。
 - `POST /api/words`
   - 保存用户新单词/词组。若 `(user_id, normalized_text)` 已存在，返回 `409 DUPLICATE_WORD`。
-- `PUT /api/words/:id` & `DELETE /api/words/:id`
-  - 修改或删除当前用户的词条。
+- `PUT /api/words/:wordId`
+  - 修改当前用户的词条；若文本变更同步更新 `normalized_text` 并迁移对应的 `user_word_progress` 记录。
+- `DELETE /api/words/:wordId`
+  - 删除当前用户的词条并级联清理对应的 `user_word_progress` 记录。
+- `GET /api/words/stats`
+  - 返回当前用户的个人学情概览（`stats`: 词库总词数、未学、学习中、复习中、已掌握、今日待复习与今日已完成）及高频薄弱词榜单（`weakWords`）。
 
 ### 4.4 个人数据增量同步接口 (`/api/sync`)
 - `GET /api/sync/pull`

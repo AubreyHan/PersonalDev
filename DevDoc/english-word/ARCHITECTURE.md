@@ -123,29 +123,39 @@ sequenceDiagram
 ```text
 EnglishWord/
 ├── shared/                         # 前后端严格共享的核心协议与纯逻辑函数
-│   ├── types.ts                    # 数据模型定义 (User, Word, Progress, Ebbinghaus 等)
-│   ├── inflections.ts              # 词形合并、字母槽位切分 (tokenizeIntoSlots)
-│   └── ebbinghaus.ts               # 艾宾浩斯 6 阶段算法与顺延推算器
+│   ├── types.ts                    # 数据模型定义 (User, WordItem, UserWordProgress 等)
+│   ├── inflections.ts              # 词形合并、槽位切分与安全语境挖空/高亮
+│   ├── ebbinghaus.ts               # 艾宾浩斯 6 阶段算法、顺延与当日回炉状态推算器
+│   └── phonetics.ts                # 同音词前缀/全词检测与发音音素相似度评分
 ├── functions/                      # Cloudflare Workers 边缘 API (Hono)
 │   └── api/
 │       ├── [[route]].ts            # Hono 顶层路由分发
 │       ├── middleware/             # auth.ts (JWT 验证与 admin/user 角色控制)
 │       ├── routes/
 │       │   ├── auth.ts             # 登录、改密、初始化 admin
-│       │   ├── admin.ts            # 用户账号管理
-│       │   ├── words.ts            # 个人词库增删改查与 enrich 智能补全
-│       │   ├── sync.ts             # 个人词库与进度增量同步
+│       │   ├── admin.ts            # 用户账号管理 (含词数与学情概览)
+│       │   ├── words.ts            # 个人词库增删改查、enrich 与个人统计 /stats
+│       │   ├── sync.ts             # 个人词库与进度双向增量同步
 │       │   └── speech.ts           # TTS 发音代理与 Whisper 评测
 │       └── services/
-│           ├── enricher.ts         # 有道词典 + Workers AI 查词补全
+│           ├── enricher.ts         # 有道词典 + 不规则动词规则 + Workers AI 补全
 │           └── crypto.ts           # PBKDF2 密码哈希与 JWT 签名
+├── public/                         # PWA 静态图标资产 (icon.svg, pwa-192x192.png, pwa-512x512.png, apple-touch-icon.png)
 ├── src/                            # 前端 PWA 源码 (React 19 + TypeScript)
 │   ├── db/
-│   │   └── index.ts                # Dexie.js 数据库定义 (words, progress, checkpoints)
-│   ├── stores/                     # Zustand 状态 (authStore, studyStore, reviewStore)
-│   ├── services/                   # apiClient, syncService, speechService
-│   ├── components/                 # 学习/复习通用组件 (LetterSlotInput, WordEnrichModal 等)
-│   └── pages/                      # 页面路由 (LoginPage, WordLibraryPage, StudyPage, ReviewPage, AdminPage)
+│   │   ├── index.ts                # Dexie.js 本地数据库 v3 (words, progress, syncOutbox)
+│   │   ├── syncEngine.ts           # 单一在途同步、换号本地清库隔离与 CRUD 本地透写
+│   │   └── audioCache.ts           # Cache Storage 离线音频预缓存与单例 SFX 音效器
+│   ├── stores/                     # Zustand 状态 (useAuthStore, useStudyStore, useReviewStore)
+│   ├── services/                   # apiClient (鉴权头、DB 归属跟踪与 401 自动登出清理)
+│   ├── components/                 # 通用组件与学习闯关组件 (AppLayout, LetterSlotInput 等)
+│   └── pages/
+│       ├── LoginPage.tsx           # 统一登录入口
+│       ├── admin/AdminDashboard.tsx
+│       ├── words/WordLibraryPage.tsx
+│       ├── study/StudyPage.tsx
+│       ├── review/ReviewPage.tsx
+│       └── analytics/AnalyticsPage.tsx
 └── cloudflare/
     └── worker.js                   # 构建产物
 ```
