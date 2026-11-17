@@ -1,20 +1,24 @@
 import React, { useEffect } from 'react';
 import { Volume2, ArrowRight, Sparkles, BookOpen } from 'lucide-react';
 import { playWordAudio } from '../../db/audioCache';
-import type { TeacherWord } from '@shared/types';
+import { highlightTargetSegments, INFLECTION_LABEL_MAP } from '@shared/inflections';
+import type { WordItem } from '@shared/types';
 
 interface CognitiveCardProps {
-  word: TeacherWord;
+  word: WordItem;
   onStartStudy: () => void;
+  actionLabel?: string;
+  badgeLabel?: string;
   autoPlayAudio?: boolean;
 }
 
 export const CognitiveCard: React.FC<CognitiveCardProps> = ({
   word,
   onStartStudy,
+  actionLabel = '开始学习 (进入四步闯关)',
+  badgeLabel = '步骤 1：单词认知与发音感知',
   autoPlayAudio = true,
 }) => {
-  // 进入步骤 1 自动播放真人读音
   useEffect(() => {
     if (autoPlayAudio) {
       const timer = setTimeout(() => {
@@ -24,14 +28,18 @@ export const CognitiveCard: React.FC<CognitiveCardProps> = ({
     }
   }, [word, autoPlayAudio]);
 
+  const inflectionEntries = Object.entries(word.inflections || {}).filter(
+    ([, v]) => typeof v === 'string' && v.trim().length > 0
+  );
+
   return (
-    <div className="max-w-2xl mx-auto bg-white rounded-3xl p-6 sm:p-8 border border-slate-200/80 shadow-lg shadow-slate-200/40 animate-in fade-in zoom-in-95 duration-200 flex flex-col justify-between min-h-[500px]">
+    <div className="max-w-2xl mx-auto bg-white rounded-3xl p-6 sm:p-8 border border-slate-200/80 shadow-lg shadow-slate-200/40 animate-in fade-in zoom-in-95 duration-200 flex flex-col justify-between min-h-[480px]">
       <div>
         {/* 顶部阶段提示 */}
         <div className="flex items-center justify-between pb-4 border-b border-slate-100">
           <span className="flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1 rounded-full bg-blue-50 text-blue-700 border border-blue-200/60">
             <Sparkles className="w-3.5 h-3.5" />
-            步骤 1：单词认知与发音感知
+            {badgeLabel}
           </span>
           <span className="text-xs text-slate-400">请仔细观察拼写、音节、词义与变形</span>
         </div>
@@ -43,6 +51,7 @@ export const CognitiveCard: React.FC<CognitiveCardProps> = ({
               {word.text}
             </h1>
             <button
+              type="button"
               onClick={() => playWordAudio(word.audioUsUrl, word.text)}
               className="p-2 sm:p-3 rounded-2xl text-blue-600 bg-blue-50 hover:bg-blue-100 hover:scale-105 transition-all shadow-sm"
               title="点击反复播放读音"
@@ -71,30 +80,30 @@ export const CognitiveCard: React.FC<CognitiveCardProps> = ({
             </div>
             {word.meanings.map((m, idx) => (
               <div key={idx} className="flex items-baseline gap-2 text-sm text-slate-800">
-                <span className="font-bold text-blue-600 italic text-xs w-8">{m.pos}</span>
+                <span className="font-bold text-blue-600 italic min-w-[2.2rem] text-xs">{m.pos}</span>
                 <span className="font-medium">{m.zh}</span>
               </div>
             ))}
           </div>
 
           {/* 词形变化 */}
-          {Object.keys(word.inflections).length > 0 && (
+          {inflectionEntries.length > 0 && (
             <div className="p-4 bg-slate-50/80 rounded-2xl border border-slate-100">
               <div className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">
                 词形变化形态
               </div>
               <div className="flex flex-wrap gap-2">
-                {Object.entries(word.inflections).map(([k, v]) =>
-                  typeof v === 'string' && v.trim() ? (
-                    <div
-                      key={k}
-                      className="px-2.5 py-1 rounded-xl bg-white border border-slate-200 text-xs font-mono text-slate-700 shadow-2xs"
-                    >
-                      <span className="text-[10px] text-slate-400 mr-1.5">{k}:</span>
-                      <span className="font-semibold text-slate-900">{v}</span>
-                    </div>
-                  ) : null
-                )}
+                {inflectionEntries.map(([k, v]) => (
+                  <div
+                    key={k}
+                    className="px-2.5 py-1 rounded-xl bg-white border border-slate-200 text-xs font-mono text-slate-700 shadow-2xs"
+                  >
+                    <span className="text-[10px] text-slate-400 mr-1.5">
+                      {INFLECTION_LABEL_MAP[k] || k}:
+                    </span>
+                    <span className="font-semibold text-slate-900">{v}</span>
+                  </div>
+                ))}
               </div>
             </div>
           )}
@@ -106,26 +115,44 @@ export const CognitiveCard: React.FC<CognitiveCardProps> = ({
                 <BookOpen className="w-3.5 h-3.5 text-blue-500" />
                 语境双语例句
               </div>
-              <div className="space-y-2.5">
-                {word.examples.map((ex, idx) => (
-                  <div key={idx} className="text-xs sm:text-sm">
-                    <p className="font-medium text-slate-800">
-                      {ex.en.split(new RegExp(`(${ex.targetInSentence})`, 'gi')).map((part, pIdx) =>
-                        part.toLowerCase() === ex.targetInSentence.toLowerCase() ? (
-                          <span
-                            key={pIdx}
-                            className="text-blue-600 font-bold underline decoration-blue-300 underline-offset-2"
-                          >
-                            {part}
-                          </span>
-                        ) : (
-                          part
-                        )
-                      )}
-                    </p>
-                    <p className="text-slate-500 text-xs mt-0.5">{ex.zh}</p>
-                  </div>
-                ))}
+              <div className="space-y-3">
+                {word.examples.map((ex, idx) => {
+                  const segments = highlightTargetSegments(ex.en, ex.targetInSentence || word.text);
+                  return (
+                    <div key={idx} className="text-xs sm:text-sm flex items-start justify-between gap-2">
+                      <div>
+                        <p className="font-medium text-slate-800">
+                          {segments.map((seg, sIdx) =>
+                            seg.highlight ? (
+                              <span
+                                key={sIdx}
+                                className="text-blue-600 font-bold underline decoration-blue-300 underline-offset-2"
+                              >
+                                {seg.text}
+                              </span>
+                            ) : (
+                              <React.Fragment key={sIdx}>{seg.text}</React.Fragment>
+                            )
+                          )}
+                        </p>
+                        <p className="text-slate-500 text-xs mt-0.5">{ex.zh}</p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          playWordAudio(
+                            `/api/speech/tts?text=${encodeURIComponent(ex.en)}&accent=us`,
+                            ex.en
+                          )
+                        }
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-blue-600 hover:bg-blue-50 flex-shrink-0"
+                        title="朗读例句"
+                      >
+                        <Volume2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           )}
@@ -135,10 +162,11 @@ export const CognitiveCard: React.FC<CognitiveCardProps> = ({
       {/* 底部进入闯关主按钮 */}
       <div className="pt-6 mt-6 border-t border-slate-100">
         <button
+          type="button"
           onClick={onStartStudy}
           className="w-full py-4 px-6 rounded-2xl font-bold text-base text-white bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 shadow-xl shadow-blue-500/25 flex items-center justify-center gap-2 hover:scale-[1.01] transition-all"
         >
-          <span>开始学习 (进入四步闯关)</span>
+          <span>{actionLabel}</span>
           <ArrowRight className="w-5 h-5" />
         </button>
       </div>

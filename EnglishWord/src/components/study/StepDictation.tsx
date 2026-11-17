@@ -1,50 +1,54 @@
 import React, { useState, useEffect } from 'react';
 import { LetterSlotInput } from './LetterSlotInput';
-import { Volume2, Sparkles, AlertCircle, Headphones } from 'lucide-react';
+import { Volume2, Headphones, ArrowLeft } from 'lucide-react';
 import { playWordAudio } from '../../db/audioCache';
 import { mergeWordInflections } from '@shared/inflections';
-import { isHomophoneMatch } from '@shared/phonetics';
-import type { TeacherWord, MergedInflectionItem } from '@shared/types';
+import type { WordItem, MergedInflectionItem } from '@shared/types';
 
 interface StepDictationProps {
-  word: TeacherWord;
+  word: WordItem;
   mode: 'study' | 'review';
+  forceThreeReps?: boolean;
   initialRepCount?: number;
   initialTargetIndex?: number;
   onRepProgress?: (targetIndex: number, currentRep: number) => void;
   onStepComplete: () => void;
   onPenaltyTriggered?: () => void;
+  onBackToCognitive?: () => void;
 }
 
 export const StepDictation: React.FC<StepDictationProps> = ({
   word,
   mode,
+  forceThreeReps = false,
   initialRepCount = 0,
   initialTargetIndex = 0,
   onRepProgress,
   onStepComplete,
   onPenaltyTriggered,
+  onBackToCognitive,
 }) => {
-  // 合并后的词形变化列表
   const [mergedInflections, setMergedInflections] = useState<MergedInflectionItem[]>([]);
-  // 当前考核的目标索引: 0 为原词, 1..N 为词形变化
   const [currentTargetIndex, setCurrentTargetIndex] = useState(initialTargetIndex);
-  // 当前项已成功盲打遍数
   const [currentReps, setCurrentReps] = useState(initialRepCount);
-  // 目标完成遍数 (学习模式强制 3 遍；复习模式默认 1 遍，出错/看提示升级为 3 遍)
-  const [requiredReps, setRequiredReps] = useState(mode === 'study' ? 3 : 1);
+  const [requiredReps, setRequiredReps] = useState(mode === 'study' || forceThreeReps ? 3 : 1);
   const [homophoneWarning, setHomophoneWarning] = useState<string | null>(null);
 
-  // 初始化变形列表
   useEffect(() => {
     const list = mergeWordInflections(word.text, word.inflections);
     setMergedInflections(list);
     setCurrentTargetIndex(initialTargetIndex);
     setCurrentReps(initialRepCount);
-    setRequiredReps(mode === 'study' ? 3 : 1);
+    setRequiredReps(mode === 'study' || forceThreeReps ? 3 : 1);
+    setHomophoneWarning(null);
   }, [word, mode]);
 
-  // 获取当前正在听写的文本与说明
+  useEffect(() => {
+    if (forceThreeReps) {
+      setRequiredReps(3);
+    }
+  }, [forceThreeReps]);
+
   const currentTarget =
     currentTargetIndex === 0
       ? { label: '英文原词', form: word.text }
@@ -53,17 +57,22 @@ export const StepDictation: React.FC<StepDictationProps> = ({
           form: mergedInflections[currentTargetIndex - 1]?.form || word.text,
         };
 
-  // 播放当前发音
+  // 为原词及变形分别匹配正确的真人读音 URL
+  const currentAudioUrl =
+    currentTargetIndex === 0
+      ? word.audioUsUrl || `/api/speech/tts?text=${encodeURIComponent(word.text)}&accent=us`
+      : `/api/speech/tts?text=${encodeURIComponent(currentTarget.form)}&accent=us`;
+
   const handlePlayAudio = () => {
-    playWordAudio(word.audioUsUrl, currentTarget.form);
+    playWordAudio(currentAudioUrl, currentTarget.form);
   };
 
   useEffect(() => {
     handlePlayAudio();
-  }, [currentTargetIndex]);
+  }, [currentTargetIndex, word]);
 
-  // 单次盲打填满成功
   const handleSingleSuccess = () => {
+    setHomophoneWarning(null);
     const nextReps = currentReps + 1;
     setCurrentReps(nextReps);
     if (onRepProgress) {
@@ -71,25 +80,22 @@ export const StepDictation: React.FC<StepDictationProps> = ({
     }
 
     if (nextReps >= requiredReps) {
-      // 当前项已打满所需遍数，检查是否有后续词形变化
       if (currentTargetIndex < mergedInflections.length) {
-        // 渐进式弹出下一个变形
         setCurrentTargetIndex((prev) => prev + 1);
         setCurrentReps(0);
       } else {
-        // 原词及所有变形均听写通关
         setTimeout(onStepComplete, 300);
       }
     }
   };
 
-  // 用户点击看一眼提示
   const handleHintUsed = () => {
-    // 触发惩罚：重置当前项已打遍数
     setCurrentReps(0);
     if (mode === 'review') {
-      setRequiredReps(3); // 复习模式出错升级为 3 遍强化
+      setRequiredReps(3);
       if (onPenaltyTriggered) onPenaltyTriggered();
+    } else if (onRepProgress) {
+      onRepProgress(currentTargetIndex, 0);
     }
   };
 
@@ -101,6 +107,12 @@ export const StepDictation: React.FC<StepDictationProps> = ({
   };
 
   const posHint = word.meanings.map((m) => m.pos).join(' / ');
+
+  const handleHomophoneDetected = (matched: string) => {
+    setHomophoneWarning(
+      `"${matched}" 是合法同音词（不计错题），请结合词性提示（${posHint || '目标词'}）拼写本次考查的单词`
+    );
+  };
 
   return (
     <div className="max-w-xl mx-auto bg-white rounded-3xl p-6 sm:p-8 border border-slate-200/80 shadow-lg shadow-slate-200/40 animate-in fade-in zoom-in-95 duration-200 text-center">
@@ -122,7 +134,7 @@ export const StepDictation: React.FC<StepDictationProps> = ({
       <div className="py-6">
         {mode === 'review' && (
           <div className="mb-4 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-100 text-slate-600 text-xs font-semibold">
-            <span>词性提示：{posHint || '单词'}</span>
+            <span>词性提示：{posHint || '单词/词组'}</span>
           </div>
         )}
 
@@ -133,6 +145,7 @@ export const StepDictation: React.FC<StepDictationProps> = ({
         {/* 听音按钮 */}
         <div className="flex justify-center my-4">
           <button
+            type="button"
             onClick={handlePlayAudio}
             className="w-16 h-16 rounded-full bg-gradient-to-tr from-blue-600 to-indigo-600 text-white flex items-center justify-center shadow-lg shadow-blue-500/30 hover:scale-105 active:scale-95 transition-all"
             title="点击重听发音"
@@ -142,27 +155,44 @@ export const StepDictation: React.FC<StepDictationProps> = ({
         </div>
 
         <p className="text-xs text-slate-400">
-          全盲听写模式（隐藏英文与中文），直接敲击键盘输入正确字母
+          全盲听写模式（隐藏英文与中文），点击下方空格即可键盘盲打输入
         </p>
 
         {/* 核心下划线字母输入槽 */}
         <LetterSlotInput
-          key={`${currentTargetIndex}-${currentReps}`}
+          key={`${word.normalizedText}-${currentTargetIndex}-${currentReps}`}
           targetText={currentTarget.form}
           onComplete={handleSingleSuccess}
           onError={handleError}
           onHintUsed={handleHintUsed}
+          homophones={currentTargetIndex === 0 ? word.homophones : []}
+          onHomophoneDetected={handleHomophoneDetected}
           hintWarning={homophoneWarning}
           showHintButton={true}
         />
+
+        {mode === 'study' && onBackToCognitive && (
+          <div className="mt-2">
+            <button
+              type="button"
+              onClick={onBackToCognitive}
+              className="inline-flex items-center gap-1 text-xs text-slate-400 hover:text-slate-700 transition-colors"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              记不清了，退回步骤 1 重看（将重置当前遍数）
+            </button>
+          </div>
+        )}
       </div>
 
       {/* 底部词形变化进度提示 */}
       {mergedInflections.length > 0 && (
-        <div className="pt-4 border-t border-slate-100 flex items-center justify-center gap-2">
-          <span className={`text-[11px] px-2 py-0.5 rounded-full font-medium ${
-            currentTargetIndex === 0 ? 'bg-blue-600 text-white' : 'bg-slate-100 text-slate-600'
-          }`}>
+        <div className="pt-4 border-t border-slate-100 flex flex-wrap items-center justify-center gap-2">
+          <span
+            className={`text-[11px] px-2 py-0.5 rounded-full font-medium ${
+              currentTargetIndex === 0 ? 'bg-blue-600 text-white' : 'bg-emerald-100 text-emerald-700'
+            }`}
+          >
             原词
           </span>
           {mergedInflections.map((item, idx) => (

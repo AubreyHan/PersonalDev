@@ -1,11 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import { Volume2, HelpCircle, CheckCircle2, AlertCircle } from 'lucide-react';
 import { playWordAudio } from '../../db/audioCache';
-import type { TeacherWord } from '@shared/types';
+import type { WordItem } from '@shared/types';
 
 interface StepMeaningQuizProps {
-  word: TeacherWord;
-  allWordsPool?: TeacherWord[];
+  word: WordItem;
+  allWordsPool?: WordItem[];
   onStepComplete: () => void;
   onPenaltyTriggered?: () => void;
 }
@@ -26,7 +26,19 @@ const BUILTIN_DISTRACTORS = [
   '建议；提议；推荐',
   '表达；表示；表情',
   '相信；信任；信仰',
+  '期待；盼望',
+  '用完；耗尽',
+  '偶然地；意外地',
 ];
+
+function shuffleList<T>(items: T[]): T[] {
+  const arr = [...items];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
 
 export const StepMeaningQuiz: React.FC<StepMeaningQuizProps> = ({
   word,
@@ -37,17 +49,15 @@ export const StepMeaningQuiz: React.FC<StepMeaningQuizProps> = ({
   const [options, setOptions] = useState<string[]>([]);
   const [correctAnswer, setCorrectAnswer] = useState('');
   const [selectedAnswer, setSelectedAnswer] = useState<string | null>(null);
-  const [isWrong, setIsWrong] = useState(false);
 
-  // 生成 1 个正确选项 + 3 个干扰项
   const generateQuiz = () => {
     const correctZh = word.meanings.map((m) => `${m.pos} ${m.zh}`).join('； ') || '（暂无详细释义）';
     setCorrectAnswer(correctZh);
 
-    // 收集干扰项
     const distractors: string[] = [];
-    // 优先从词库中抽取其它单词的中文释义
-    const otherWords = allWordsPool.filter((w) => w.normalizedText !== word.normalizedText);
+    const otherWords = shuffleList(
+      allWordsPool.filter((w) => w.normalizedText !== word.normalizedText)
+    );
     for (const w of otherWords) {
       const zh = w.meanings.map((m) => `${m.pos} ${m.zh}`).join('； ');
       if (zh && !distractors.includes(zh) && zh !== correctZh) {
@@ -56,25 +66,16 @@ export const StepMeaningQuiz: React.FC<StepMeaningQuizProps> = ({
       if (distractors.length >= 3) break;
     }
 
-    // 若词库数量不足，从内置干扰池补齐
-    let bIdx = 0;
-    while (distractors.length < 3 && bIdx < BUILTIN_DISTRACTORS.length) {
-      const cand = BUILTIN_DISTRACTORS[bIdx++];
+    const shuffledBuiltin = shuffleList(BUILTIN_DISTRACTORS);
+    for (const cand of shuffledBuiltin) {
+      if (distractors.length >= 3) break;
       if (!distractors.includes(cand) && cand !== correctZh) {
         distractors.push(cand);
       }
     }
 
-    const mixed = [correctZh, ...distractors.slice(0, 3)];
-    // Fisher-Yates 随机打乱
-    for (let i = mixed.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [mixed[i], mixed[j]] = [mixed[j], mixed[i]];
-    }
-
-    setOptions(mixed);
+    setOptions(shuffleList([correctZh, ...distractors.slice(0, 3)]));
     setSelectedAnswer(null);
-    setIsWrong(false);
   };
 
   useEffect(() => {
@@ -86,15 +87,10 @@ export const StepMeaningQuiz: React.FC<StepMeaningQuizProps> = ({
     setSelectedAnswer(opt);
 
     if (opt === correctAnswer) {
-      // 选对
-      setIsWrong(false);
       setTimeout(onStepComplete, 350);
     } else {
-      // 选错
-      setIsWrong(true);
       if (onPenaltyTriggered) onPenaltyTriggered();
       setTimeout(() => {
-        // 重新洗牌重选
         generateQuiz();
       }, 700);
     }
@@ -116,6 +112,7 @@ export const StepMeaningQuiz: React.FC<StepMeaningQuizProps> = ({
         <div className="flex items-center justify-center gap-3">
           <h2 className="text-3xl font-extrabold text-slate-900 tracking-tight">{word.text}</h2>
           <button
+            type="button"
             onClick={() => playWordAudio(word.audioUsUrl, word.text)}
             className="p-1.5 rounded-xl text-blue-600 bg-blue-50 hover:bg-blue-100"
           >
@@ -143,6 +140,7 @@ export const StepMeaningQuiz: React.FC<StepMeaningQuizProps> = ({
           return (
             <button
               key={idx}
+              type="button"
               onClick={() => handleSelectOption(opt)}
               disabled={selectedAnswer !== null}
               className={`w-full p-4 rounded-2xl border text-left text-sm font-medium transition-all flex items-center justify-between shadow-2xs ${btnStyle}`}

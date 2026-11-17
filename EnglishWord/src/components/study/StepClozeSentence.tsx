@@ -1,10 +1,11 @@
 import React, { useState } from 'react';
 import { LetterSlotInput } from './LetterSlotInput';
-import { PenTool, CheckCircle2, ArrowRight } from 'lucide-react';
-import type { TeacherWord, WordExample } from '@shared/types';
+import { splitSentenceForCloze } from '@shared/inflections';
+import { PenTool } from 'lucide-react';
+import type { WordItem } from '@shared/types';
 
 interface StepClozeSentenceProps {
-  word: TeacherWord;
+  word: WordItem;
   initialExampleIndex?: number;
   onExampleProgress?: (index: number) => void;
   onStepComplete: () => void;
@@ -20,21 +21,26 @@ export const StepClozeSentence: React.FC<StepClozeSentenceProps> = ({
 }) => {
   const [currentIdx, setCurrentIdx] = useState(initialExampleIndex);
 
-  const examples = word.examples.length > 0 ? word.examples : [
-    {
-      en: `This is a sentence for ${word.text}.`,
-      zh: `这是关于 ${word.text} 的例句。`,
-      targetInSentence: word.text,
-    },
-  ];
+  const examples =
+    word.examples.length > 0
+      ? word.examples
+      : [
+          {
+            en: `Please spell the target expression "${word.text}".`,
+            zh: `请在语境中准确拼写目标词条。`,
+            targetInSentence: word.text,
+          },
+        ];
 
   const currentExample = examples[currentIdx] || examples[0];
-  const targetWord = currentExample.targetInSentence || word.text;
+  const clozeSplit = splitSentenceForCloze(
+    currentExample.en,
+    currentExample.targetInSentence,
+    word.text,
+    word.inflections
+  );
 
-  // 切分例句为前缀和后缀，中间插入挖空下划线输入格
-  const parts = currentExample.en.split(new RegExp(`(${targetWord})`, 'i'));
-  const prefix = parts[0] || '';
-  const suffix = parts.slice(2).join('') || '';
+  const targetWord = clozeSplit.matchedTarget || word.text;
 
   const handleSentenceSuccess = () => {
     if (currentIdx + 1 < examples.length) {
@@ -61,7 +67,7 @@ export const StepClozeSentence: React.FC<StepClozeSentenceProps> = ({
       {/* 例句中文释义与挖空展示 */}
       <div className="py-6">
         <div className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">
-          根据时态与语境拼写真确形态
+          根据时态与语境拼写正确形态
         </div>
 
         {/* 中文翻译 */}
@@ -71,16 +77,22 @@ export const StepClozeSentence: React.FC<StepClozeSentenceProps> = ({
 
         {/* 英文例句与挖空格 */}
         <div className="text-base sm:text-lg font-medium text-slate-800 leading-relaxed mb-4">
-          <span>{prefix} </span>
-          <span className="inline-block text-blue-600 font-bold underline decoration-blue-400 decoration-2 underline-offset-4">
-            [待填空]
-          </span>
-          <span> {suffix}</span>
+          {clozeSplit.found ? (
+            <>
+              <span>{clozeSplit.before}</span>
+              <span className="inline-block mx-1 text-blue-600 font-bold underline decoration-blue-400 decoration-2 underline-offset-4">
+                [待填空]
+              </span>
+              <span>{clozeSplit.after}</span>
+            </>
+          ) : (
+            <span>{currentExample.en}</span>
+          )}
         </div>
 
         {/* 挖空字母槽位输入 */}
         <LetterSlotInput
-          key={`cloze-${currentIdx}`}
+          key={`cloze-${word.normalizedText}-${currentIdx}`}
           targetText={targetWord}
           onComplete={handleSentenceSuccess}
           onError={onPenaltyTriggered}

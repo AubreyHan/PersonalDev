@@ -1,55 +1,20 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { tokenizeIntoSlots, SlotToken } from '@shared/inflections';
-import { HelpCircle, RefreshCw } from 'lucide-react';
+import { isHomophoneMatch, isHomophonePrefix } from '@shared/phonetics';
+import { playUiSfx } from '../../db/audioCache';
+import { HelpCircle } from 'lucide-react';
 
 interface LetterSlotInputProps {
   targetText: string;
   onComplete: () => void;
   onError?: () => void;
   onHintUsed?: () => void;
+  homophones?: string[];
+  onHomophoneDetected?: (matchedHomophone: string) => void;
   showHintButton?: boolean;
   disabled?: boolean;
   autoFocus?: boolean;
   hintWarning?: string | null;
-}
-
-// 简易 Web Audio 音效合成器
-function playSfx(type: 'type' | 'success' | 'error') {
-  if (typeof window === 'undefined') return;
-  try {
-    const ctx = new (window.AudioContext || (window as any).webkitAudioContext)();
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-
-    if (type === 'type') {
-      // 类似打字机清脆音
-      osc.frequency.setValueAtTime(600, ctx.currentTime);
-      gain.gain.setValueAtTime(0.08, ctx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.05);
-      osc.start(ctx.currentTime);
-      osc.stop(ctx.currentTime + 0.05);
-    } else if (type === 'success') {
-      // 欢快双音节
-      osc.frequency.setValueAtTime(523.25, ctx.currentTime); // C5
-      osc.frequency.setValueAtTime(659.25, ctx.currentTime + 0.08); // E5
-      gain.gain.setValueAtTime(0.12, ctx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.2);
-      osc.start(ctx.currentTime);
-      osc.stop(ctx.currentTime + 0.2);
-    } else if (type === 'error') {
-      // 低沉嗡鸣
-      osc.type = 'sawtooth';
-      osc.frequency.setValueAtTime(150, ctx.currentTime);
-      gain.gain.setValueAtTime(0.15, ctx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.15);
-      osc.start(ctx.currentTime);
-      osc.stop(ctx.currentTime + 0.15);
-    }
-  } catch {
-    // 忽略音频上下文静音限制
-  }
 }
 
 export const LetterSlotInput: React.FC<LetterSlotInputProps> = ({
@@ -57,6 +22,8 @@ export const LetterSlotInput: React.FC<LetterSlotInputProps> = ({
   onComplete,
   onError,
   onHintUsed,
+  homophones = [],
+  onHomophoneDetected,
   showHintButton = true,
   disabled = false,
   autoFocus = true,
@@ -64,30 +31,137 @@ export const LetterSlotInput: React.FC<LetterSlotInputProps> = ({
 }) => {
   const [tokens, setTokens] = useState<SlotToken[]>([]);
   const [enteredLetters, setEnteredLetters] = useState<string[]>([]);
+  const [homophoneBuffer, setHomophoneBuffer] = useState<string>('');
   const [isShaking, setIsShaking] = useState(false);
   const [showPeekHint, setShowPeekHint] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  // 初始化槽位结构
   useEffect(() => {
     const t = tokenizeIntoSlots(targetText);
     setTokens(t);
     setEnteredLetters(new Array(t.length).fill(''));
+    setHomophoneBuffer('');
     setShowPeekHint(false);
 
     if (autoFocus && !disabled) {
-      setTimeout(() => inputRef.current?.focus(), 50);
+      const timer = setTimeout(() => inputRef.current?.focus(), 50);
+      return () => clearTimeout(timer);
     }
   }, [targetText, autoFocus, disabled]);
 
-  // 计算当前需要填入的有效槽位索引
   const getCurrentSlotIndex = (currentLetters: string[]): number => {
     for (let i = 0; i < tokens.length; i++) {
       if (tokens[i].isSlot && !currentLetters[i]) {
         return i;
       }
     }
-    return tokens.length; // 已全部填满
+    return tokens.length;
+  };
+
+  const buildCurrentTypedPrefix = (upToIndex: number, letters: string[]): string => {
+    let out = '';
+    for (let i = 0; i < upToIndex; i++) {
+      out += tokens[i].isSlot ? letters[i] : tokens[i].char;
+    }
+    return out;
+  };
+
+  const triggerShakeError = () => {
+    playUiSfx('error');
+    setIsShaking(true);
+    if (onError) onError();
+    setTimeout(() => setIsShaking(false), 300);
+  };
+
+  const handleBackspace = () => {
+    if (disabled || isShaking) return;
+    if (homophoneBuffer.length > 0) {
+      setHomophoneBuffer((prev) => prev.slice(0, -1));
+      playUiSfx('type');
+      return;
+    }
+
+    const updated = [...enteredLetters];
+    for (let i = updated.length - 1; i >= 0; i--) {
+      if (tokens[i]?.isSlot && updated[i]) {
+        updated[i] = '';
+        setEnteredLetters(updated);
+        playUiSfx('type');
+        break;
+      }
+    }
+  };
+
+  const handleCharacterInput = (char: string) => {
+    if (disabled || isShaking) return;
+    const currentIdx = getCurrentSlotIndex(enteredLetters);
+    if (currentIdx >= tokens.length) return;
+
+    // 词组输入中，空格键直接放行（因为空格位已作为静态分隔符自动跳过）
+    if (char === ' ') {
+      if (currentIdx > 0 && !tokens[currentIdx - 1]?.isSlot) {
+        return;
+      }
+      return;
+    }
+
+    if (!/[a-zA-Z]/.test(char)) return;
+
+    // 若已处于合法同音词试探拼写缓冲中，优先继续匹配同音词
+    if (homophoneBuffer.length > 0) {
+      const nextBuffer = homophoneBuffer + char;
+      if (isHomophoneMatch(nextBuffer, targetText, homophones)) {
+        playUiSfx('homophone');
+        setHomophoneBuffer('');
+        setEnteredLetters(new Array(tokens.length).fill(''));
+        if (onHomophoneDetected) onHomophoneDetected(nextBuffer.toLowerCase());
+        return;
+      }
+      if (isHomophonePrefix(nextBuffer, targetText, homophones)) {
+        setHomophoneBuffer(nextBuffer);
+        playUiSfx('type');
+        return;
+      }
+      // 既不是目标词也不再符合同音词，清空缓冲并触发纠错
+      setHomophoneBuffer('');
+      triggerShakeError();
+      return;
+    }
+
+    const expectedChar = tokens[currentIdx].char;
+    if (char.toLowerCase() === expectedChar.toLowerCase()) {
+      const updated = [...enteredLetters];
+      updated[currentIdx] = expectedChar;
+      setEnteredLetters(updated);
+      playUiSfx('type');
+
+      const nextIdx = getCurrentSlotIndex(updated);
+      if (nextIdx >= tokens.length) {
+        playUiSfx('success');
+        setTimeout(onComplete, 250);
+      }
+      return;
+    }
+
+    // 未命中期望字母时，检查是否属于合法同音异义词（如考 right 时输入 write）
+    if (homophones.length > 0) {
+      const prefixSoFar = buildCurrentTypedPrefix(currentIdx, enteredLetters);
+      const candidate = prefixSoFar + char;
+
+      if (isHomophoneMatch(candidate, targetText, homophones)) {
+        playUiSfx('homophone');
+        setEnteredLetters(new Array(tokens.length).fill(''));
+        if (onHomophoneDetected) onHomophoneDetected(candidate.toLowerCase());
+        return;
+      }
+      if (isHomophonePrefix(candidate, targetText, homophones)) {
+        setHomophoneBuffer(candidate);
+        playUiSfx('type');
+        return;
+      }
+    }
+
+    triggerShakeError();
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -95,73 +169,61 @@ export const LetterSlotInput: React.FC<LetterSlotInputProps> = ({
 
     if (e.key === 'Backspace') {
       e.preventDefault();
-      // 回退上一个已填入的字母槽位
-      const updated = [...enteredLetters];
-      for (let i = updated.length - 1; i >= 0; i--) {
-        if (tokens[i]?.isSlot && updated[i]) {
-          updated[i] = '';
-          setEnteredLetters(updated);
-          playSfx('type');
-          break;
-        }
-      }
+      handleBackspace();
       return;
     }
 
-    if (e.key.length === 1) {
-      const char = e.key;
-      const currentIdx = getCurrentSlotIndex(enteredLetters);
-      if (currentIdx >= tokens.length) return; // 已满
-
+    if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
       e.preventDefault();
-      const expectedChar = tokens[currentIdx].char;
+      handleCharacterInput(e.key);
+    }
+  };
 
-      // 实时字母大小写无关校验
-      if (char.toLowerCase() === expectedChar.toLowerCase()) {
-        const updated = [...enteredLetters];
-        updated[currentIdx] = expectedChar; // 保持目标大小写
-        setEnteredLetters(updated);
-        playSfx('type');
-
-        // 检查是否全部槽位填满
-        const nextIdx = getCurrentSlotIndex(updated);
-        if (nextIdx >= tokens.length) {
-          playSfx('success');
-          setTimeout(onComplete, 250);
-        }
-      } else {
-        // 敲错字母：震动、变红、低音提醒
-        playSfx('error');
-        setIsShaking(true);
-        if (onError) onError();
-        setTimeout(() => setIsShaking(false), 300);
-      }
+  const handleMobileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const val = e.target.value;
+    if (!val) return;
+    for (const ch of Array.from(val)) {
+      handleCharacterInput(ch);
     }
   };
 
   const handlePeekHint = () => {
     setShowPeekHint(true);
     if (onHintUsed) onHintUsed();
-    // 3秒后隐藏提示
     setTimeout(() => setShowPeekHint(false), 3000);
   };
 
   return (
     <div className="flex flex-col items-center justify-center space-y-4 my-4 w-full">
-      {/* 隐藏但处于焦点的键盘捕获 input */}
+      {/* 兼容桌面键盘与移动端软键盘的隐藏捕获输入框 */}
       <input
         ref={inputRef}
         type="text"
-        className="opacity-0 absolute -z-10 h-0 w-0"
+        value=""
+        onChange={handleMobileInputChange}
         onKeyDown={handleKeyDown}
         autoFocus={autoFocus}
         disabled={disabled}
+        autoCapitalize="none"
+        autoCorrect="off"
+        autoComplete="off"
+        spellCheck={false}
+        inputMode="text"
+        aria-label="字母盲打输入框"
+        className="fixed top-0 left-0 w-px h-px opacity-0 pointer-events-none"
       />
 
       {/* 同音词/提示警告气泡 */}
       {hintWarning && (
-        <div className="px-4 py-2 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-xs font-medium animate-bounce">
+        <div className="px-4 py-2 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-xs font-medium animate-in fade-in">
           {hintWarning}
+        </div>
+      )}
+
+      {/* 同音词试探输入指示 */}
+      {homophoneBuffer && (
+        <div className="px-3 py-1 rounded-full bg-amber-100 text-amber-800 text-xs font-mono font-semibold">
+          正在识别拼写：{homophoneBuffer}...
         </div>
       )}
 
@@ -172,7 +234,7 @@ export const LetterSlotInput: React.FC<LetterSlotInputProps> = ({
         </div>
       )}
 
-      {/* 字母格子容器 (点击任意处自动聚焦隐藏 input) */}
+      {/* 字母格子容器 (点击任意处聚焦隐藏 input，弹出手机键盘) */}
       <div
         onClick={() => inputRef.current?.focus()}
         className={`flex flex-wrap items-center justify-center gap-1.5 sm:gap-2.5 p-3 rounded-2xl cursor-text select-none transition-transform duration-150 ${
@@ -181,13 +243,12 @@ export const LetterSlotInput: React.FC<LetterSlotInputProps> = ({
       >
         {tokens.map((token, idx) => {
           if (!token.isSlot) {
-            // 空格或连字符等分隔符
             return (
               <span
                 key={idx}
                 className="text-slate-400 font-bold text-lg sm:text-2xl px-1"
               >
-                {token.char}
+                {token.char === ' ' ? '\u00A0' : token.char}
               </span>
             );
           }
@@ -221,7 +282,7 @@ export const LetterSlotInput: React.FC<LetterSlotInputProps> = ({
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium text-slate-500 hover:text-blue-600 hover:bg-blue-50 transition-colors"
           >
             <HelpCircle className="w-3.5 h-3.5" />
-            看一眼提示 (重置本词)
+            看一眼提示 (重置当前进度)
           </button>
         </div>
       )}

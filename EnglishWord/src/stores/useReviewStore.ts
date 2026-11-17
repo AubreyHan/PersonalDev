@@ -4,18 +4,23 @@ import { triggerSync, saveLocalProgressUpdate } from '../db/syncEngine';
 import {
   isWordDueForReview,
   calculateNextReviewState,
+  applyReviewPenaltyState,
+  completeRequeuedReviewState,
+  completeSpotCheckPassState,
   getTodayDateStr,
 } from '@shared/ebbinghaus';
-import type { TeacherWord, StudentWordProgress } from '@shared/types';
+import type { WordItem, UserWordProgress } from '@shared/types';
 
-interface ReviewQueueItem {
-  word: TeacherWord;
-  progress: StudentWordProgress;
-  hasErroredInCurrentSession: boolean; // 是否在本次复习中出过错/看过提示
+export interface ReviewQueueItem {
+  word: WordItem;
+  progress: UserWordProgress;
+  hasErroredInCurrentSession: boolean; // 本轮卡片尝试中是否出过错/看提示
+  isRequeued: boolean;                 // 是否属于当日队尾回炉重考项
 }
 
 interface ReviewState {
   reviewQueue: ReviewQueueItem[];
+  allWordsPool: WordItem[];
   currentIndex: number;
   currentSubStep: '2.1' | '2.2' | '2.3' | '2.4';
   isReviewing: boolean;
@@ -26,32 +31,48 @@ interface ReviewState {
   stageDistribution: Record<number, number>; // stage 1..6 counts
   isLoading: boolean;
   penaltyActive: boolean;
+  showPenaltyReviewCard: boolean;
 
   loadReviewDashboard: () => Promise<void>;
-  startTodayReview: () => void;
-  startMasteredSpotCheck: () => void;
+  startTodayReview: () => Promise<void>;
+  startMasteredSpotCheck: () => Promise<void>;
   moveToSubStep: (step: '2.1' | '2.2' | '2.3' | '2.4') => void;
   triggerPenalty: (step: '2.1' | '2.2' | '2.3' | '2.4') => Promise<void>;
+  dismissPenaltyReviewCard: () => void;
   completeCurrentWord: () => Promise<void>;
   exitReview: () => void;
+  resetStore: () => void;
 }
 
-export const useReviewStore = create<ReviewState>((set, get) => ({
-  reviewQueue: [],
+const INITIAL_STATE = {
+  reviewQueue: [] as ReviewQueueItem[],
+  allWordsPool: [] as WordItem[],
   currentIndex: 0,
-  currentSubStep: '2.1',
+  currentSubStep: '2.1' as const,
   isReviewing: false,
   isSpotCheck: false,
   todayDueCount: 0,
   todayCompletedCount: 0,
   masteredCount: 0,
-  stageDistribution: { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0 },
+  stageDistribution: { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0 } as Record<number, number>,
   isLoading: true,
   penaltyActive: false,
+  showPenaltyReviewCard: false,
+};
+
+export const useReviewStore = create<ReviewState>((set, get) => ({
+  ...INITIAL_STATE,
 
   loadReviewDashboard: async () => {
     set({ isLoading: true });
-    triggerSync().catch(() => {});
+
+    const localWordCount = await localDb.words.count();
+    const isOnline = typeof navigator === 'undefined' || navigator.onLine;
+    if (localWordCount === 0 && isOnline) {
+      await triggerSync().catch(() => {});
+    } else {
+      triggerSync().catch(() => {});
+    }
 
     const todayStr = getTodayDateStr();
     const allWords = await localDb.words.toArray();
@@ -85,6 +106,7 @@ export const useReviewStore = create<ReviewState>((set, get) => ({
     }
 
     set({
+      allWordsPool: allWords,
       todayDueCount: dueCount,
       todayCompletedCount: completedToday,
       masteredCount: mastered,
@@ -100,7 +122,6 @@ export const useReviewStore = create<ReviewState>((set, get) => ({
     const allProgress = await localDb.progress.toArray();
     const wordMap = new Map(allWords.map((w) => [w.normalizedText, w]));
 
-    // 筛选今日到期未复习的词条
     const dueQueue: ReviewQueueItem[] = [];
     for (const p of allProgress) {
       if (isWordDueForReview(p, todayStr)) {
@@ -110,12 +131,13 @@ export const useReviewStore = create<ReviewState>((set, get) => ({
             word: w,
             progress: p,
             hasErroredInCurrentSession: false,
+            isRequeued: false,
           });
         }
       }
     }
 
-    // Fisher-Yates 随机洗牌（严禁剧透原顺序）
+    // Fisher-Yates 随机洗牌（严禁提前剧透）
     for (let i = dueQueue.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1));
       [dueQueue[i], dueQueue[j]] = [dueQueue[j], dueQueue[i]];
@@ -123,11 +145,13 @@ export const useReviewStore = create<ReviewState>((set, get) => ({
 
     set({
       reviewQueue: dueQueue,
+      allWordsPool: allWords,
       currentIndex: 0,
       currentSubStep: '2.1',
       isReviewing: true,
       isSpotCheck: false,
       penaltyActive: false,
+      showPenaltyReviewCard: false,
     });
   },
 
@@ -145,12 +169,12 @@ export const useReviewStore = create<ReviewState>((set, get) => ({
             word: w,
             progress: p,
             hasErroredInCurrentSession: false,
+            isRequeued: false,
           });
         }
       }
     }
 
-    // 随机抽查 10 个已掌握词
     for (let i = masteredQueue.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1));
       [masteredQueue[i], masteredQueue[j]] = [masteredQueue[j], masteredQueue[i]];
@@ -158,11 +182,13 @@ export const useReviewStore = create<ReviewState>((set, get) => ({
 
     set({
       reviewQueue: masteredQueue.slice(0, 10),
+      allWordsPool: allWords,
       currentIndex: 0,
       currentSubStep: '2.1',
       isReviewing: true,
       isSpotCheck: true,
       penaltyActive: false,
+      showPenaltyReviewCard: false,
     });
   },
 
@@ -171,37 +197,48 @@ export const useReviewStore = create<ReviewState>((set, get) => ({
   },
 
   triggerPenalty: async (step) => {
-    const { reviewQueue, currentIndex, isSpotCheck } = get();
+    const { reviewQueue, currentIndex } = get();
     const currentItem = reviewQueue[currentIndex];
     if (!currentItem) return;
 
-    currentItem.hasErroredInCurrentSession = true;
-    set({ penaltyActive: true });
+    // 同一卡片在当前考核轮次内已触发过惩罚，确保幂等不重复追加队尾或多次累加错题统计
+    if (currentItem.hasErroredInCurrentSession) {
+      set({ penaltyActive: true });
+      return;
+    }
 
-    // 计算艾宾浩斯降级：出错重置回 Stage 1 (次日必须再次复习)
     const todayStr = getTodayDateStr();
-    const failUpdate = calculateNextReviewState(
-      currentItem.progress,
-      false,
-      step,
-      todayStr
-    );
+    const failUpdate = applyReviewPenaltyState(currentItem.progress, step, todayStr);
+    const updatedProgress: UserWordProgress = {
+      ...currentItem.progress,
+      ...failUpdate,
+    };
 
-    // 持久化更新
-    await saveLocalProgressUpdate(currentItem.word.normalizedText, failUpdate);
-
-    // 今日队尾回炉重考机制 (Intra-day Re-queue)：追加到队列尾部重新盲测一次！
     const updatedQueue = [...reviewQueue];
+    updatedQueue[currentIndex] = {
+      ...currentItem,
+      progress: updatedProgress,
+      hasErroredInCurrentSession: true,
+    };
+    // 今日队尾回炉重考机制：追加至队列末尾，要求稍后零错误一遍通过
     updatedQueue.push({
       word: currentItem.word,
-      progress: {
-        ...currentItem.progress,
-        ...failUpdate,
-      },
-      hasErroredInCurrentSession: false, // 回炉时重新考验
+      progress: updatedProgress,
+      hasErroredInCurrentSession: false,
+      isRequeued: true,
     });
 
-    set({ reviewQueue: updatedQueue });
+    set({
+      reviewQueue: updatedQueue,
+      penaltyActive: true,
+      showPenaltyReviewCard: true,
+    });
+
+    await saveLocalProgressUpdate(currentItem.word.normalizedText, failUpdate);
+  },
+
+  dismissPenaltyReviewCard: () => {
+    set({ showPenaltyReviewCard: false });
   },
 
   completeCurrentWord: async () => {
@@ -211,14 +248,16 @@ export const useReviewStore = create<ReviewState>((set, get) => ({
 
     const todayStr = getTodayDateStr();
 
-    // 若本次无错一次通关，晋级下一阶段
+    // 若本轮无错通过：区分回炉项（维持 Stage 1 -> 明天）、抽查项（维持 mastered）与正常晋级
     if (!currentItem.hasErroredInCurrentSession) {
-      const passUpdate = calculateNextReviewState(
-        currentItem.progress,
-        true,
-        null,
-        todayStr
-      );
+      let passUpdate;
+      if (currentItem.isRequeued) {
+        passUpdate = completeRequeuedReviewState(currentItem.progress, todayStr);
+      } else if (isSpotCheck) {
+        passUpdate = completeSpotCheckPassState(currentItem.progress, todayStr);
+      } else {
+        passUpdate = calculateNextReviewState(currentItem.progress, true, null, todayStr);
+      }
       await saveLocalProgressUpdate(currentItem.word.normalizedText, passUpdate);
     }
 
@@ -228,16 +267,20 @@ export const useReviewStore = create<ReviewState>((set, get) => ({
         currentIndex: nextIndex,
         currentSubStep: '2.1',
         penaltyActive: false,
+        showPenaltyReviewCard: false,
       });
     } else {
-      // 今日复习全部完成
-      set({ isReviewing: false, penaltyActive: false });
-      get().loadReviewDashboard();
+      set({ isReviewing: false, penaltyActive: false, showPenaltyReviewCard: false });
+      await get().loadReviewDashboard();
     }
   },
 
   exitReview: () => {
-    set({ isReviewing: false, penaltyActive: false });
+    set({ isReviewing: false, penaltyActive: false, showPenaltyReviewCard: false });
     get().loadReviewDashboard();
+  },
+
+  resetStore: () => {
+    set({ ...INITIAL_STATE });
   },
 }));
