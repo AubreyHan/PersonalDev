@@ -383,7 +383,7 @@ struct DualImuStatus {
 ## 2. u-blox NEO-M9N 通信与 AGPS 协议规范
 
 ### 2.1 串口与协议配置
-- **通信接口**：ESP32-P4 UART 首选 M5-Bus Port C（GPIO 7 `PC_RX` $\leftarrow$ M9N TXD，GPIO 6 `PC_TX` $\rightarrow$ M9N RXD，Pin 15/16），备选自动探测 GPIO 48/47（Pin 22/23）与 GPIO 38/37（RX0/TX0，Pin 13/14）；PPS 默认 GPIO 51。
+- **通信接口**：ESP32-P4 UART 首选实机已验证的 **GPIO 51 (Pin 26)** $\leftarrow$ M9N TXD / **GPIO 7 (Pin 15)** $\rightarrow$ M9N RXD，备选自动探测 Port C（GPIO 7/6，Pin 15/16）、GPIO 48/47（Pin 22/23）与 GPIO 38/37（RX0/TX0，Pin 13/14）；注：命中 `{51, 7}` 时 `GPIO 51` 复用为 UART RX（不启用外部 PPS 中断），仅使用其他串口档位时 `GPIO 51` 可作 PPS。
 - **初始波特率**：38400 bps（上电初始化后通过 u-blox M9 `UBX-CFG-VALSET` 提升至 115200 bps 以支撑 5Hz/10Hz 高频推送）。
 - **启用报文**：
   - `UBX-NAV-PVT` (0x01, 0x07)：高频导航位置、速度、时间综合报文（输出频率 5Hz/10Hz）。

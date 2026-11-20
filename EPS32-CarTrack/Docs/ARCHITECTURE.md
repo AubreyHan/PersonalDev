@@ -10,7 +10,7 @@
 
 | 外部模块 / 内部外设 | 接口协议 | ESP32-P4 引脚映射 | 说明 |
 | :--- | :--- | :--- | :--- |
-| **u-blox NEO-M9N (M135)** | 高速 UART | 首选 **GPIO 7 (`PC_RX`)** $\leftarrow$ M9N TXD / **GPIO 6 (`PC_TX`)** $\rightarrow$ M9N RXD (M5-Bus Pin 15/16)<br>备选自动探测 **GPIO 48/47** (Pin 22/23) 与 **GPIO 38 (RX0)/GPIO 37 (TX0)** (Pin 13/14)；PPS 默认 **GPIO 51** | 经由 M5-Bus 串口互联，支持自动轮询探测 38400 / 115200bps；MCX/SMA 标准外置有源天线 |
+| **u-blox NEO-M9N (M135)** | 高速 UART | 首选 **GPIO 51 (Pin 26)** $\leftarrow$ M9N TXD / **GPIO 7 (Pin 15)** $\rightarrow$ M9N RXD（实机已验证拨码）<br>备选自动探测 **GPIO 7/6** (`PC_RX/PC_TX`, Pin 15/16)、**GPIO 48/47** (Pin 22/23) 与 **GPIO 38/37** (`RX0/TX0`, Pin 13/14)；注：命中 `51/7` 时 `GPIO 51` 复用为 UART RX，软件不占用外部 PPS，改用 `7/6` 等档位时 `GPIO 51` 可作 PPS | 经由 M5-Bus 串口互联，支持自动轮询探测 38400 / 115200bps；MCX/SMA 标准外置有源天线 |
 | **BMI270 (Tab5 板载主 IMU)** | 硬件 I2C (`M5.In_I2C`) | **GPIO 31 (SDA), GPIO 32 (SCL)** | Tab5 主板板载集成，I2C 地址 `0x68`；作为系统 Master IMU，中断直连 P4 RTC 引脚用于熄火微动唤醒，平时与副 IMU 并行采样加权均值融合，并在故障时提供基准源 |
 | **BMI270 (Module GNSS 板载副 IMU)** | 硬件 I2C (`M5.In_I2C`) | **GPIO 31 (SDA), GPIO 32 (SCL)** | Module GNSS 板载集成（经 M5-Bus Pin 17/18 直连），出厂默认 I2C 地址为 `0x68`，堆叠前必须彻底断电将板载 `SW4` 拨至 `0x69`（严禁带电拨码，并核对 `SW1~SW3` 串口/PPS 拨码）；未检出 `0x69` 时平滑降级为单 IMU (`0x68`) 运行，就绪后与主 IMU 组成双冗余互验降噪系统并在主片故障时 20ms 内热切换接管 |
 | **BMM150 (3轴地磁罗盘)** | 硬件 I2C (`M5.In_I2C`) | **GPIO 31 (SDA), GPIO 32 (SCL)** | Module GNSS 板载集成（挂载于 BMI270 0x69 的二级 AUX 总线），I2C 地址 `0x10`；因机身贴附 MagSafe 磁吸环在软件中彻底旁路，航向改由 GPS 航向与双 BMI270 融合陀螺仪解算（提示：Tab5 主总线 `0x10` 为 ES8388 音频解码芯片，严禁向主总线 `0x10` 写入地磁寄存器） |
@@ -92,7 +92,7 @@
 ```mermaid
 flowchart TB
     subgraph Hardware Layer ["硬件外设层 (Hardware Layer)"]
-        N9N["u-blox NEO-M9N<br>(M5-Bus UART 7/6; 备选 48/47, 38/37)"]
+        N9N["u-blox NEO-M9N<br>(M5-Bus UART 51/7; 备选 7/6, 48/47, 38/37)"]
         BARO["BMP280 Baro<br>(I2C 0x76)"]
         MAG["BMM150 Compass<br>(AUX I2C 0x10, 旁路)"]
         IMU1["BMI270 Master<br>(Tab5 0x68)"]

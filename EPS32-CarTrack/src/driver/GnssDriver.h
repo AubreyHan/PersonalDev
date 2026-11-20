@@ -14,7 +14,7 @@
 // GnssDriver - u-blox NEO-M9N (SPG 4.04) Automotive Multi-GNSS & Trip Engine
 //
 // Features:
-// - Auto-probes UART candidates: GPIO RX=7/TX=6 (primary M135 DIP), 48/47, 38/37
+// - Auto-probes UART candidates: GPIO RX=51/TX=7 (verified real hardware), 7/6, 48/47, 38/37
 // - Auto-handshakes 38400 / 115200 bps and switches operational UART to 115200 bps
 // - UBX-CFG-VALSET tuning: DYN_MODEL_AUTOMOTIVE, CFG-MOT-GNSSSPEED_THRS=50 (1.8km/h),
 //   concurrent GPS+BDS+GLO+GAL, CFG-ITFM-ENABLE=1, NAV-PVT + NAV-DOP + NAV-SAT

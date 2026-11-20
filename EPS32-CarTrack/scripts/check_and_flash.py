@@ -8,7 +8,7 @@ Workflow:
   3. Flash firmware & capture boot [HW_SELF_TEST] serial diagnostic report to verify all sensors:
      - Tab5 Onboard : ESP32-P4 32MB PSRAM, BMI270 Master (0x68), RX8130CE RTC (0x32),
                       INA226 (0x41, R_SHUNT=5mOhm; 0x40 ES7210 untouched), FSPI MicroSD, ESP32-C6 SDIO
-     - Module GNSS  : NEO-M9N (UART RX=7/TX=6 primary, 48/47 & 38/37 fallback @ 115200 bps),
+     - Module GNSS  : NEO-M9N (UART RX=51/TX=7 primary, 7/6, 48/47 & 38/37 fallback @ 115200 bps),
                       BMI270 Slave (0x69), BMP280 Baro (0x76),
                       BMM150 (AUX behind 0x69, BYPASSED for MagSafe; 0x10 ES8388 untouched)
 """

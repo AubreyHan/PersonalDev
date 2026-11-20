@@ -51,7 +51,7 @@ flowchart TD
 
 | 用例编号 | 测试项目 | 前置条件 | 测试步骤与操作 | 预期结果与合格判定标准 | 优先级 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **TC-GNSS-01** | 纯 UBX 可视星捕获 (`UBX-NAV-SAT`) | 室内窗边或开阔地，冷启上电 | 进入 `PageInit` 或 `ToolGnss` 查看星图 | 1. 串口初始化首选 `GPIO 7/6`（或备选 `48/47`、`38/37`）并关闭 NMEA。<br>2. 启动 10s 内通过 1Hz `UBX-NAV-SAT` 统计四星座可见星总数（`satsInView > 0`），区分已用/未用卫星。 | **P0** |
+| **TC-GNSS-01** | 纯 UBX 可视星捕获 (`UBX-NAV-SAT`) | 室内窗边或开阔地，冷启上电 | 进入 `PageInit` 或 `ToolGnss` 查看星图 | 1. 串口初始化首选 `GPIO 51/7`（或备选 `7/6`、`48/47`、`38/37`）并关闭 NMEA。<br>2. 启动 10s 内通过 1Hz `UBX-NAV-SAT` 统计四星座可见星总数（`satsInView > 0`），区分已用/未用卫星。 | **P0** |
 | **TC-GNSS-02** | 两阶段门限与 3D Fix 收敛 | 车辆从地库驶向开阔道路 | 观察出库过程日志与 `stage2TightFilter` 标志 | 1. 未定位阶段放宽至 `minElev=5°, minCNO=14 dBHz` 快速抓星。<br>2. 锁定 `3D Fix` 且星数 `>= 6` 满 10s 后收紧至 `10° / 20 dBHz`；失锁立即退回阶段 1。 | **P0** |
 | **TC-GNSS-03** | 45s 失锁无损热启动看门狗 | 设备处于地下车库或强遮挡环境 > 60s | 观察串口 `UBX-CFG-RST` 触发与出库重捕耗时 | 1. 连续无 3D Fix 每满 45s 自动发送 `UBX-CFG-RST (navBbrMask=0x0000)` 并重注 UTC 与历史坐标。<br>2. 驶出遮挡后 `<= 10s` 重新锁定 3D Fix，无需重启设备。 | **P1** |
 | **TC-GNSS-04** | 多卫星星座 C/N0 与三源时钟闭环 | Wi-Fi 联网无星 / 室外 3D Fix | 1. 室内连 Wi-Fi 观察 NTP 校时。<br>2. 室外 3D Fix 后核对 RTC (`0x32`) 与 `UBX-MGA-INI-TIME_UTC`。 | 1. 室内 Wi-Fi 自动 NTP 校时并写入 RX8130CE（`0x13` 独热码正确）。<br>2. 室外 3D Fix 后 GNSS 原子钟权威校准 RTC，注入 `tAccS/tAccNs` 偏移无溢出。 | **P0** |

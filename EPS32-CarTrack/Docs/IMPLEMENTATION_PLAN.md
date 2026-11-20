@@ -47,11 +47,11 @@
 ## Phase 2: NEO-M9N 串口驱动、车载工况调优与气压高程融合 (GNSS & Baro-Fusion)
 
 ### 目标
-在独立 Core 0 任务中驱动 M5-Bus 高速串口（首选 `GPIO 7 PC_RX / 6 PC_TX`，备选 `GPIO 48/47` 与 `GPIO 38/37`）与板载 BMP280 气压计，注入车载专用调优参数（车载模式、静止死区锁、四星并发），实现气压-GNSS 高程互补滤波融合算法。
+在独立 Core 0 任务中驱动 M5-Bus 高速串口（首选实机 `GPIO 51/7`，备选 `GPIO 7/6`、`GPIO 48/47` 与 `GPIO 38/37`）与板载 BMP280 气压计，注入车载专用调优参数（车载模式、静止死区锁、四星并发），实现气压-GNSS 高程互补滤波融合算法。
 
 ### 原子任务清单
 - [x] **Task 2.1**：创建 `src/model/SystemState.h`，定义 `GnssData`、`SatInfo` 及互斥锁 `SemaphoreHandle_t`。
-- [x] **Task 2.2**：实现 `src/driver/GnssDriver.h/.cpp`，初始化串口自动探测 `GPIO 7/6`、`GPIO 48/47` 与 `GPIO 38/37`（38400/115200 bps），通过 `UBX-CFG-VALSET` 切换模组波特率至 115200 bps 并重新握手。
+- [x] **Task 2.2**：实现 `src/driver/GnssDriver.h/.cpp`，初始化串口自动探测 `GPIO 51/7`（首选）、`GPIO 7/6`、`GPIO 48/47` 与 `GPIO 38/37`（38400/115200 bps），通过 `UBX-CFG-VALSET` 切换模组波特率至 115200 bps 并重新握手。
 - [x] **Task 2.3**：通过 `UBX-CFG-VALSET` 配置 NEO-M9N 关闭 NMEA 输出、仅输出纯二进制 UBX 协议（`UBX-NAV-PVT` 5Hz/10Hz、`UBX-NAV-SAT` 1Hz 可视星与 `UBX-NAV-DOP` 1Hz）。
 - [x] **Task 2.4**：实现车内工况专项固件调优、MagSafe 强磁免疫与室内转室外秒级重捕：
   - 动态平台切换为 `DYN_MODEL_AUTOMOTIVE`（车载模式，抗 4G 极限加减速）；

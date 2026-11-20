@@ -36,7 +36,7 @@ namespace SysI2cConfig {
     constexpr uint8_t  ADDR_PI4IOE_2      = 0x44; // Tab5 IO Expander U7 (P0=WLAN_PWR_EN, P3=USB5V_EN, P6=CHG_STAT, P7=CHG_EN)
     constexpr uint8_t  ADDR_M24C32_EEPROM = 0x50; // M135 optional onboard EEPROM
     constexpr uint8_t  ADDR_BMI270_MASTER = 0x68; // Tab5 onboard 6-axis Master IMU (CHIP_ID=0x24)
-    constexpr uint8_t  ADDR_BMI270_SLAVE  = 0x69; // M135 onboard 6-axis Slave IMU (SDO pulled high on PCB, CHIP_ID=0x24)
+    constexpr uint8_t  ADDR_BMI270_SLAVE  = 0x69; // M135 onboard 6-axis Slave IMU (SW4 set to 0x69, CHIP_ID=0x24)
     constexpr uint8_t  ADDR_BMP280        = 0x76; // M135 onboard Barometer (CHIP_ID=0x58)
 }
 
