@@ -1,13 +1,16 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { apiRequest } from '../../services/apiClient';
 import { localDb } from '../../db';
 import {
   triggerSync,
-  upsertLocalWord,
+  saveWordAndResetProgressLocally,
+  addOrResetWordPlan,
   updateLocalWordAndMigrateProgress,
   deleteLocalWord,
 } from '../../db/syncEngine';
+import { useStudyStore } from '../../stores/useStudyStore';
+import { useReviewStore } from '../../stores/useReviewStore';
 import { playWordAudio } from '../../db/audioCache';
 import { isWordDueForReview, getTodayDateStr } from '@shared/ebbinghaus';
 import {
@@ -24,6 +27,7 @@ import {
   Clock,
   ArrowRight,
   Tag,
+  GitBranch,
 } from 'lucide-react';
 import type {
   WordItem,
@@ -36,6 +40,7 @@ import type {
 type StatusFilter = 'all' | 'unlearned' | 'reviewing' | 'mastered';
 
 export const WordLibraryPage: React.FC = () => {
+  const navigate = useNavigate();
   const [words, setWords] = useState<WordItem[]>([]);
   const [progressMap, setProgressMap] = useState<Map<string, UserWordProgress>>(new Map());
   const [loading, setLoading] = useState(true);
@@ -44,6 +49,10 @@ export const WordLibraryPage: React.FC = () => {
   const [tagFilter, setTagFilter] = useState<string>('all');
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
+
+  // 快速直接添加/重置学习状态
+  const [quickText, setQuickText] = useState('');
+  const [quickSubmitting, setQuickSubmitting] = useState(false);
 
   // 录入/编辑弹窗
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -57,6 +66,7 @@ export const WordLibraryPage: React.FC = () => {
   const [formAudioUsUrl, setFormAudioUsUrl] = useState('');
   const [formAudioUkUrl, setFormAudioUkUrl] = useState('');
   const [formMeanings, setFormMeanings] = useState<WordMeaning[]>([]);
+  const [formEtymology, setFormEtymology] = useState('');
   const [formInflections, setFormInflections] = useState<WordInflections>({});
   const [formHomophonesInput, setFormHomophonesInput] = useState('');
   const [formTagsInput, setFormTagsInput] = useState('');
@@ -157,6 +167,7 @@ export const WordLibraryPage: React.FC = () => {
     setFormAudioUsUrl('');
     setFormAudioUkUrl('');
     setFormMeanings([{ pos: 'n.', zh: '' }]);
+    setFormEtymology('');
     setFormInflections({});
     setFormHomophonesInput('');
     setFormTagsInput('');
@@ -174,6 +185,7 @@ export const WordLibraryPage: React.FC = () => {
     setFormAudioUsUrl(word.audioUsUrl || '');
     setFormAudioUkUrl(word.audioUkUrl || '');
     setFormMeanings(word.meanings.length > 0 ? word.meanings.map((m) => ({ ...m })) : [{ pos: 'n.', zh: '' }]);
+    setFormEtymology(word.etymology || '');
     setFormInflections({ ...(word.inflections || {}) });
     setFormHomophonesInput((word.homophones || []).join(', '));
     setFormTagsInput((word.tags || []).join(', '));
@@ -204,15 +216,45 @@ export const WordLibraryPage: React.FC = () => {
       setFormAudioUsUrl(w.audioUsUrl || '');
       setFormAudioUkUrl(w.audioUkUrl || '');
       setFormMeanings(w.meanings || []);
+      setFormEtymology(w.etymology || '');
       setFormInflections(w.inflections || {});
       setFormHomophonesInput((w.homophones || []).join(', '));
       setFormTagsInput((w.tags || []).join(', '));
       setFormExamples(w.examples || []);
-      setSuccess('智能补全成功！音节、释义、变形与例句已填充，您可进一步微调');
+      setSuccess('智能补全成功！音节、释义、词根、变形与例句已填充，您可进一步微调');
     } catch (err: any) {
       setError(err.data?.message || err.message || '智能补全失败，请检查网络连接');
     } finally {
       setIsEnriching(false);
+    }
+  };
+
+  const handleQuickAdd = async (goToStudy: boolean) => {
+    const cleaned = quickText.trim().replace(/\s+/g, ' ');
+    if (!cleaned || quickSubmitting) return;
+
+    setError('');
+    setSuccess('');
+    setQuickSubmitting(true);
+    try {
+      const { word, isExistingReset } = await addOrResetWordPlan(cleaned);
+      useReviewStore.getState().resetStore();
+      setQuickText('');
+      if (goToStudy) {
+        await useStudyStore.getState().loadWordsAndProgress(word.normalizedText);
+        navigate('/study');
+        return;
+      }
+      await loadLocalLibrary();
+      setSuccess(
+        isExistingReset
+          ? `词条 "${word.text}" 已存在，已重置进度并按新单词重新开始学习计划！`
+          : `已智能添加 "${word.text}"（含释义、词根解释与例句）并加入待学计划！`
+      );
+    } catch (err: any) {
+      setError(err.data?.message || err.message || '快速添加失败，请检查网络或手动录入');
+    } finally {
+      setQuickSubmitting(false);
     }
   };
 
@@ -248,12 +290,13 @@ export const WordLibraryPage: React.FC = () => {
     }
 
     const payload = {
-      text: formText.trim(),
+      text: formText.trim().replace(/\s+/g, ' '),
       syllables: formSyllables.trim() || formText.trim(),
       phoneticUs: formPhoneticUs.trim(),
       audioUsUrl: formAudioUsUrl,
       audioUkUrl: formAudioUkUrl,
       meanings: formMeanings.filter((m) => m.zh.trim()),
+      etymology: formEtymology.trim(),
       inflections: cleanedInflections,
       homophones: parsedHomophones,
       examples: formExamples.filter((ex) => ex.en.trim()),
@@ -273,19 +316,18 @@ export const WordLibraryPage: React.FC = () => {
           method: 'POST',
           body: JSON.stringify(payload),
         });
-        await upsertLocalWord(res.word);
-        setSuccess(`词条 "${res.word.text}" 已成功添加至您的词库！`);
+        await saveWordAndResetProgressLocally(res.word, res.progress);
+        useReviewStore.getState().resetStore();
+        setSuccess(
+          res.isExistingReset
+            ? `词条 "${res.word.text}" 已存在，已为您重置进度并按新单词重新开始学习计划！`
+            : `词条 "${res.word.text}" 已成功添加至您的学习计划！`
+        );
       }
       setIsModalOpen(false);
       await loadLocalLibrary();
     } catch (err: any) {
-      if (err.status === 409) {
-        setError(err.data?.message || '该词条已存在');
-        setSearch(formText.trim());
-        setIsModalOpen(false);
-      } else {
-        setError(err.data?.message || err.message || '保存词条失败');
-      }
+      setError(err.data?.message || err.message || '保存词条失败');
     } finally {
       setSaving(false);
     }
@@ -355,8 +397,51 @@ export const WordLibraryPage: React.FC = () => {
           className="flex items-center gap-2 px-4 py-2.5 rounded-xl font-semibold text-sm text-white bg-blue-600 hover:bg-blue-700 shadow-md shadow-blue-500/20 transition-colors whitespace-nowrap shrink-0"
         >
           <Plus className="w-4 h-4 shrink-0" />
-          添加单词/词组
+          高级录入 / 编辑
         </button>
+      </div>
+
+      {/* 快速输入单词或词组立即开始学习 */}
+      <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200/80 shadow-sm space-y-2.5">
+        <div className="text-xs font-semibold text-slate-600 flex items-center gap-1.5">
+          <Sparkles className="w-4 h-4 text-blue-600 shrink-0" />
+          <span>输入英文单词或词组，一键智能补全释义与词根解释（若词库已有该词，将按新单词重新开始学习计划）</span>
+        </div>
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+          <input
+            type="text"
+            value={quickText}
+            onChange={(e) => setQuickText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                handleQuickAdd(true);
+              }
+            }}
+            disabled={quickSubmitting}
+            placeholder="输入单词或词组 (如 predict / be related to)..."
+            className="flex-1 min-w-0 px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 bg-slate-50/50"
+          />
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => handleQuickAdd(false)}
+              disabled={quickSubmitting || !quickText.trim()}
+              className="flex-1 sm:flex-none px-4 py-2.5 rounded-xl text-xs sm:text-sm font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 disabled:opacity-50 transition-colors whitespace-nowrap"
+            >
+              {quickSubmitting ? '处理中...' : '一键入库'}
+            </button>
+            <button
+              type="button"
+              onClick={() => handleQuickAdd(true)}
+              disabled={quickSubmitting || !quickText.trim()}
+              className="flex-1 sm:flex-none px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold text-white bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 disabled:opacity-50 shadow-md shadow-blue-500/20 flex items-center justify-center gap-1.5 transition-all whitespace-nowrap"
+            >
+              <Sparkles className="w-4 h-4 shrink-0" />
+              <span>{quickSubmitting ? '智能补全中...' : '入库并立即学习'}</span>
+            </button>
+          </div>
+        </div>
       </div>
 
       {/* 今日待复习 / 待学新词快捷引导 */}
@@ -491,7 +576,7 @@ export const WordLibraryPage: React.FC = () => {
           </p>
           <p className="text-slate-400 text-xs mt-1">
             {words.length === 0
-              ? '点击右上角「添加单词/词组」，体验智能一键补全并开始精学'
+              ? '在上方输入框直接输入单词或词组，或点击右上角「高级录入 / 编辑」开启智能补全学习'
               : '尝试清空搜索关键词或切换筛选状态'}
           </p>
         </div>
@@ -557,6 +642,14 @@ export const WordLibraryPage: React.FC = () => {
                     </div>
                   ))}
                 </div>
+
+                {/* 词根词缀/构词预览 */}
+                {w.etymology && (
+                  <div className="mt-2.5 px-2.5 py-1.5 rounded-xl bg-indigo-50/70 border border-indigo-100/80 text-[11px] text-indigo-800 flex items-start gap-1.5">
+                    <GitBranch className="w-3.5 h-3.5 text-indigo-500 shrink-0 mt-0.5" />
+                    <span className="line-clamp-2 min-w-0">{w.etymology}</span>
+                  </div>
+                )}
 
                 {/* 词形变化预览 */}
                 {Object.values(w.inflections || {}).some((v) => typeof v === 'string' && v.trim()) && (
@@ -723,6 +816,20 @@ export const WordLibraryPage: React.FC = () => {
                     + 添加一条释义
                   </button>
                 </div>
+              </div>
+
+              {/* 词根词缀与构词记忆 */}
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  词根词缀与构词解释 (学习页步骤 1 展示)
+                </label>
+                <textarea
+                  rows={2}
+                  value={formEtymology}
+                  onChange={(e) => setFormEtymology(e.target.value)}
+                  className="w-full px-3 py-2 text-xs sm:text-sm rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+                  placeholder="如：pre-（在前）+ dict（说）→ 预言，预测；同根拓展：prediction（预言）"
+                />
               </div>
 
               {/* 完整词形变化 */}

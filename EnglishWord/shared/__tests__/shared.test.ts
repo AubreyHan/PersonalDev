@@ -21,10 +21,16 @@ import {
   levenshteinDistance,
   evaluatePronunciationSimilarity,
 } from '../phonetics';
+import {
+  extractCoreWordFromPhrase,
+  formatYoudaoEtymology,
+  analyzeWordMorphology,
+} from '../etymology';
 
 describe('shared/inflections', () => {
-  it('should normalize texts properly', () => {
+  it('should normalize texts properly including multi-space phrases', () => {
     expect(normalizeText('  Hello World! ')).toBe('hello world!');
+    expect(normalizeText('  be   related   to  ')).toBe('be related to');
   });
 
   it('should merge identical inflections and filter base-identical ones', () => {
@@ -218,5 +224,44 @@ describe('shared/phonetics', () => {
     const bad = evaluatePronunciationSimilarity('information', 'apple');
     expect(bad.score).toBeLessThan(40);
     expect(bad.isAccurate).toBe(false);
+
+    const hyphenAndPhrase = evaluatePronunciationSimilarity('well-known', 'well known');
+    expect(hyphenAndPhrase.score).toBe(100);
+    expect(hyphenAndPhrase.isAccurate).toBe(true);
+  });
+});
+
+describe('shared/etymology', () => {
+  it('should extract primary lexical core word from phrases', () => {
+    expect(extractCoreWordFromPhrase('be related to')).toBe('related');
+    expect(extractCoreWordFromPhrase('a sense of humour')).toBe('humour');
+    expect(extractCoreWordFromPhrase('look forward to')).toBe('forward');
+  });
+
+  it('should format Youdao etymology and cognate words cleanly', () => {
+    const formatted = formatYoudaoEtymology(
+      '这个单词由前缀pre-和词根dicere构成。第二句补充。第三句应忽略。',
+      [{ rel: { pos: 'n.', words: [{ word: 'prediction', tran: ' 预言；预测' }] } }],
+      undefined
+    );
+    expect(formatted).toContain('前缀pre-');
+    expect(formatted).toContain('同根拓展：prediction（预言）');
+
+    const phraseFormatted = formatYoudaoEtymology('词源说明。', [], 'related');
+    expect(phraseFormatted).toContain('【短语核心词 related】词源说明。');
+  });
+
+  it('should analyze prefixes, roots, suffixes and phrase breakdown deterministically', () => {
+    const predict = analyzeWordMorphology('predict');
+    expect(predict).toContain('pre-');
+    expect(predict).toContain('dict');
+
+    const intl = analyzeWordMorphology('international');
+    expect(intl).toContain('inter-');
+    expect(intl).toContain('-al');
+
+    const phrase = analyzeWordMorphology('be related to');
+    expect(phrase).toContain('be + related + to');
+    expect(phrase).toContain('related');
   });
 });
