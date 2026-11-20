@@ -101,13 +101,29 @@ void GnssDriver::loadNvsState() {
     _savedPosUtc     = prefs.getUInt(NvsConfig::KEY_LAST_POS_UTC, 0);
     _hasSavedWarmPos = (_savedLatE7 != 0 || _savedLonE7 != 0);
 
+    auto readFloatOrLegacyDouble = [&](const char* key) -> float {
+        if (!prefs.isKey(key)) {
+            return 0.0f;
+        }
+        const size_t len = prefs.getBytesLength(key);
+        if (len == sizeof(double)) {
+            const double val = prefs.getDouble(key, 0.0);
+            return (isfinite(val) && val >= 0.0) ? static_cast<float>(val) : 0.0f;
+        }
+        if (len == sizeof(float)) {
+            const float val = prefs.getFloat(key, 0.0f);
+            return (isfinite(val) && val >= 0.0f) ? val : 0.0f;
+        }
+        return 0.0f;
+    };
+
     const uint8_t  actView    = prefs.getUChar(NvsConfig::KEY_ACT_TRIP_VIEW, static_cast<uint8_t>(TRIP_SINGLE));
     const bool     manActive  = prefs.getBool(NvsConfig::KEY_MAN_TRIP_ACT, false);
     const uint16_t subIdx     = prefs.getUShort(NvsConfig::KEY_SUB_IDX, 0);
     const uint16_t subSplit   = prefs.getUShort(NvsConfig::KEY_SUB_SPLIT_IDX, 1);
     const uint32_t lastDayYmd = prefs.getUInt(NvsConfig::KEY_LAST_DAY_INT, 0);
-    const float    dayDistKm  = prefs.getFloat(NvsConfig::KEY_DAY_DIST_KM, 0.0f);
-    const float    manDistKm  = prefs.getFloat(NvsConfig::KEY_MAN_DIST_KM, 0.0f);
+    const float    dayDistKm  = readFloatOrLegacyDouble(NvsConfig::KEY_DAY_DIST_KM);
+    const float    manDistKm  = readFloatOrLegacyDouble(NvsConfig::KEY_MAN_DIST_KM);
     prefs.end();
 
     StateGuard guard(SystemState::instance());
@@ -206,34 +222,55 @@ bool GnssDriver::probeUartAndHandshake() {
         while (_serial.available() > 0) {
             (void)_serial.read();
         }
-        if (_gnss.begin(_serial, 420, true)) {
+        if (_gnss.begin(_serial, 160, true)) {
             _activeRxPin = rxPin;
             _activeTxPin = txPin;
+            _activeBaud  = GnssConfig::BAUD_OPERATIONAL;
+            Serial.printf("[GNSS] Handshake OK: RX=%d, TX=%d @ %lu bps\n",
+                          static_cast<int>(rxPin), static_cast<int>(txPin),
+                          static_cast<unsigned long>(_activeBaud));
             return true;
         }
 
-        // 2. Probe NEO-M9N factory baudrate 38400 bps and upgrade UART1 to 115200 bps
+        // 2. Probe NEO-M9N factory baudrate 38400 bps and upgrade UART1 to 115200 bps cleanly
         _serial.end();
         _serial.begin(GnssConfig::BAUD_INIT, SERIAL_8N1, rxPin, txPin);
         delay(25);
         while (_serial.available() > 0) {
             (void)_serial.read();
         }
-        if (_gnss.begin(_serial, 480, true)) {
-            // Switch NEO-M9N UART1 baudrate via UBX-CFG-VALSET (RAM + BBR) + legacy fallback
+        if (_gnss.begin(_serial, 200, true)) {
+            // Switch NEO-M9N UART1 baudrate cleanly via single UBX-CFG-VALSET (RAM + BBR)
             _gnss.newCfgValset(VAL_LAYER_RAM | VAL_LAYER_BBR);
             _gnss.addCfgValset32(GnssConfig::KEY_UART1_BAUDRATE, GnssConfig::BAUD_OPERATIONAL);
-            (void)_gnss.sendCfgValset(120);
-            _gnss.setSerialRate(GnssConfig::BAUD_OPERATIONAL, COM_PORT_UART1, 120);
+            (void)_gnss.sendCfgValset(150);
             _serial.flush();
-            delay(60);
+            delay(80);
 
             _serial.end();
             _serial.begin(GnssConfig::BAUD_OPERATIONAL, SERIAL_8N1, rxPin, txPin);
             delay(30);
-            if (_gnss.begin(_serial, 500, true)) {
+            if (_gnss.begin(_serial, 250, true)) {
                 _activeRxPin = rxPin;
                 _activeTxPin = txPin;
+                _activeBaud  = GnssConfig::BAUD_OPERATIONAL;
+                Serial.printf("[GNSS] Handshake OK: RX=%d, TX=%d @ %lu bps (upgraded from 38400)\n",
+                              static_cast<int>(rxPin), static_cast<int>(txPin),
+                              static_cast<unsigned long>(_activeBaud));
+                return true;
+            }
+
+            // Fallback cleanly to confirmed working 38400 bps without abandoning this verified pin pair
+            _serial.end();
+            _serial.begin(GnssConfig::BAUD_INIT, SERIAL_8N1, rxPin, txPin);
+            delay(25);
+            if (_gnss.begin(_serial, 250, true)) {
+                _activeRxPin = rxPin;
+                _activeTxPin = txPin;
+                _activeBaud  = GnssConfig::BAUD_INIT;
+                Serial.printf("[GNSS] Handshake OK: RX=%d, TX=%d @ %lu bps (fallback)\n",
+                              static_cast<int>(rxPin), static_cast<int>(txPin),
+                              static_cast<unsigned long>(_activeBaud));
                 return true;
             }
         }

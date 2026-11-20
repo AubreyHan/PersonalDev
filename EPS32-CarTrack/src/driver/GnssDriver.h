@@ -75,9 +75,10 @@ public:
     // Thread-safe raw UBX frame sender.
     bool pushRawUbx(const uint8_t* data, size_t len);
 
-    bool   isOnline() const { return _uartOnline; }
-    int8_t activeRxPin() const { return _activeRxPin; }
-    int8_t activeTxPin() const { return _activeTxPin; }
+    bool     isOnline() const { return _uartOnline; }
+    int8_t   activeRxPin() const { return _activeRxPin; }
+    int8_t   activeTxPin() const { return _activeTxPin; }
+    uint32_t activeBaud() const { return _activeBaud; }
 
 private:
     GnssDriver();
@@ -113,6 +114,7 @@ private:
     bool              _uartOnline        = false;
     int8_t            _activeRxPin       = GnssConfig::PIN_RX_PRIMARY;
     int8_t            _activeTxPin       = GnssConfig::PIN_TX_PRIMARY;
+    uint32_t          _activeBaud        = GnssConfig::BAUD_INIT;
     uint16_t          _measRateMs        = GnssConfig::MEAS_RATE_MS;
 
     // Cached DOP & Sky Satellite Counts (merged into GnssData)

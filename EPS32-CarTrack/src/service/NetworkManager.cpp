@@ -428,11 +428,20 @@ bool NetworkManagerService::ensureEsp32C6PowerAndSdioReady() {
         vTaskDelay(pdMS_TO_TICKS(Esp32C6SdioConfig::POST_POWERON_DELAY_MS - millis()));
     }
 
+    // Pulse hardware reset to ESP32-C6 co-processor (GPIO 15) immediately before SDIO init
+    pinMode(Esp32C6SdioConfig::PIN_RESET, OUTPUT);
+    digitalWrite(Esp32C6SdioConfig::PIN_RESET, LOW);
+    delay(30);
+    digitalWrite(Esp32C6SdioConfig::PIN_RESET, HIGH);
+    pinMode(Esp32C6SdioConfig::PIN_RESET, INPUT_PULLUP);
+    delay(80);
+
     // Apply SDIO pins (12, 13, 11, 10, 9, 8, 15) if upstream WiFi.setPins exists
     applyTab5SdioPinsIfAvailable(WiFi);
 
     WiFi.persistent(false);
     const bool modeOk = WiFi.mode(WIFI_STA);
+    WiFi.setSleep(false);
     WiFi.setAutoReconnect(true);
 
     _hwInitialized = modeOk;
@@ -516,9 +525,15 @@ void NetworkManagerService::loadSavedNetworksAndTokensFromNvs() {
             }
         }
 
-        prefs.getString(NvsConfig::KEY_AGPS_TOKEN, agpsToken, sizeof(agpsToken));
-        prefs.getString(NvsConfig::KEY_OD_CLIENT_ID, odClient, sizeof(odClient));
-        prefs.getString(NvsConfig::KEY_OD_TENANT, odTenant, sizeof(odTenant));
+        if (prefs.isKey(NvsConfig::KEY_AGPS_TOKEN)) {
+            prefs.getString(NvsConfig::KEY_AGPS_TOKEN, agpsToken, sizeof(agpsToken));
+        }
+        if (prefs.isKey(NvsConfig::KEY_OD_CLIENT_ID)) {
+            prefs.getString(NvsConfig::KEY_OD_CLIENT_ID, odClient, sizeof(odClient));
+        }
+        if (prefs.isKey(NvsConfig::KEY_OD_TENANT)) {
+            prefs.getString(NvsConfig::KEY_OD_TENANT, odTenant, sizeof(odTenant));
+        }
         prefs.end();
     }
 

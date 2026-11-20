@@ -437,6 +437,10 @@ bool TrackLogger::begin() {
         snprintf(bootNote, sizeof(bootNote), "FAT32 mounted, healed=%u", healedCount);
         appendPowerLog("BOOT", bootNote);
     }
+    Serial.printf("[SD] MicroSD init done: mounted=%d, incompat=%d, fs=%u\n",
+                  _mounted ? 1 : 0,
+                  _formatIncompat ? 1 : 0,
+                  static_cast<unsigned>(_fsType));
     return _mounted;
 }
 

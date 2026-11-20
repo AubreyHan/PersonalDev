@@ -52,31 +52,46 @@ TaskHandle_t g_trackLoggerTaskHandle = nullptr;
 TaskHandle_t g_powerTaskHandle       = nullptr;
 
 // -----------------------------------------------------------------------------
-// Explicitly assert Tab5 PI4IOE5V6408 power rails:
-//   - U6 (0x43) P2 EXT5V_EN    -> Powers M5-Bus 5V rail for Module GNSS (M135)
-//   - U7 (0x44) P0 WLAN_PWR_EN -> Powers ESP32-C6 Wi-Fi 6 SDIO co-processor
-// Note: PI4IOE5V6408 REG_OUT_HIGH_Z (0x07) defaults to 0xFF; bit MUST be 0!
-// Strictly avoids touching 0x10 (ES8388 Audio) or 0x40 (ES7210 Mic ADC).
-// -----------------------------------------------------------------------------
+// Explicitly assert Tab5 PI4IOE5V6408 power rails using M5.getIOExpander(0/1):
+//   - ioe0 (0x43) P0 WIFI_ANT_SEL=0 (internal antenna), P2 EXT5V_EN=1, P3=1
+//   - ioe1 (0x44) P0 WLAN_PWR_EN cold power-cycle (OFF 60ms -> ON), P3 USB5V_EN=1
+//   - Pulse GPIO 15 (ESP32-C6 RST) + 220ms settle window before C6 SDIO & M9N handshake
 void ensureTab5PowerRailsAndSettle() {
     M5.Power.setExtOutput(true);
 
-    if (M5.In_I2C.isEnabled()) {
-        const uint32_t freq = SysI2cConfig::FREQ_HZ;
+    auto& ioe0 = M5.getIOExpander(0);
+    ioe0.setHighImpedance(0, false);
+    ioe0.setDirection(0, true);
+    ioe0.digitalWrite(0, false); // Internal Wi-Fi RF antenna path
 
-        // U6 (0x43): P2 = EXT5V_EN (M5-Bus 5V rail)
-        M5.In_I2C.bitOn(SysI2cConfig::ADDR_PI4IOE_1,  Pi4IoeConfig::REG_IO_DIR,     Pi4IoeConfig::U6_EXT5V_EN,    freq);
-        M5.In_I2C.bitOn(SysI2cConfig::ADDR_PI4IOE_1,  Pi4IoeConfig::REG_OUT_SET,    Pi4IoeConfig::U6_EXT5V_EN,    freq);
-        M5.In_I2C.bitOff(SysI2cConfig::ADDR_PI4IOE_1, Pi4IoeConfig::REG_OUT_HIGH_Z, Pi4IoeConfig::U6_EXT5V_EN,    freq);
+    ioe0.setHighImpedance(2, false);
+    ioe0.setDirection(2, true);
+    ioe0.digitalWrite(2, true);  // EXT5V_EN (Pin 2: 5V rail to M5-Bus M135)
 
-        // U7 (0x44): P0 = WLAN_PWR_EN (ESP32-C6 3.3V power gate)
-        M5.In_I2C.bitOn(SysI2cConfig::ADDR_PI4IOE_2,  Pi4IoeConfig::REG_IO_DIR,     Pi4IoeConfig::U7_WLAN_PWR_EN, freq);
-        M5.In_I2C.bitOn(SysI2cConfig::ADDR_PI4IOE_2,  Pi4IoeConfig::REG_OUT_SET,    Pi4IoeConfig::U7_WLAN_PWR_EN, freq);
-        M5.In_I2C.bitOff(SysI2cConfig::ADDR_PI4IOE_2, Pi4IoeConfig::REG_OUT_HIGH_Z, Pi4IoeConfig::U7_WLAN_PWR_EN, freq);
-    }
+    ioe0.setHighImpedance(3, false);
+    ioe0.setDirection(3, true);
+    ioe0.digitalWrite(3, true);  // Tab5 / Tab5X Hat EXT 5V power
 
-    // Mandatory >= 60ms power-on reset settle window for ESP32-C6 SDIO & M135 NEO-M9N
-    delay(Esp32C6SdioConfig::POST_POWERON_DELAY_MS + 10UL);
+    auto& ioe1 = M5.getIOExpander(1);
+    ioe1.setHighImpedance(3, false);
+    ioe1.setDirection(3, true);
+    ioe1.digitalWrite(3, true);  // USB5V_EN
+
+    // Cold power-cycle ESP32-C6 (WLAN_PWR_EN: U7 P0) so prior SW_RESET/crashes cannot leave C6 wedged
+    ioe1.setHighImpedance(0, false);
+    ioe1.setDirection(0, true);
+    ioe1.digitalWrite(0, false);
+    delay(60);
+    ioe1.digitalWrite(0, true);
+
+    pinMode(Esp32C6SdioConfig::PIN_RESET, OUTPUT);
+    digitalWrite(Esp32C6SdioConfig::PIN_RESET, LOW);
+    delay(30);
+    digitalWrite(Esp32C6SdioConfig::PIN_RESET, HIGH);
+    pinMode(Esp32C6SdioConfig::PIN_RESET, INPUT_PULLUP);
+
+    // Allow ESP32-C6 and M135 NEO-M9N power rails to stabilize cleanly (matches c2fdf9b8)
+    delay(220);
 }
 
 // -----------------------------------------------------------------------------
@@ -95,7 +110,10 @@ void reportBootStage(uint8_t percent, const char* statusMsg) {
             }
         }
     }
-    Serial.printf("[BOOT %3u%%] %s\n", static_cast<unsigned>(percent), (statusMsg != nullptr) ? statusMsg : "");
+    Serial.printf("[%5lu ms][BOOT %3u%%] %s\n",
+                  static_cast<unsigned long>(millis()),
+                  static_cast<unsigned>(percent),
+                  (statusMsg != nullptr) ? statusMsg : "");
 
     // Minimal direct progress bar on pure black screen during ~1s hardware probe
     const int16_t barW = 480;
@@ -145,7 +163,7 @@ void printBootSelfTestReport(const BootCheckState& boot) {
                   boot.gnssUartOnline ? "ONLINE (OK)" : "OFFLINE",
                   static_cast<int>(boot.gnssActiveRxPin),
                   static_cast<int>(boot.gnssActiveTxPin),
-                  static_cast<unsigned long>(GnssConfig::BAUD_OPERATIONAL));
+                  static_cast<unsigned long>(GnssDriver::instance().activeBaud()));
     Serial.printf("  Tab5 MicroSD       (FSPI) : %s\n",
                   boot.tfCardMounted ? "MOUNTED (OK)"
                                      : (boot.tfCardFormatIncompatible ? "INCOMPATIBLE_FS (FORMAT_FAT32)" : "NO_CARD"));
@@ -346,17 +364,21 @@ void setup() {
         st.boot.littlefsOk = lfsMounted;
     }
 
-    // 2. Audio Haptic Sequencer + Hardware RTC (0x32) & Time Arbitration Service
-    reportBootStage(16, "初始化音频反馈与 RX8130CE 实时钟...");
+    // 2. Initialize ESP32-C6 Wi-Fi 6 SDIO link BEFORE UART/SPI peripherals (matches proven c2fdf9b8 timing)
+    reportBootStage(16, "启动 ESP32-C6 Wi-Fi 6 协处理器...");
+    const bool wifiOk = NetworkManagerService::instance().begin(nullptr, nullptr, /*isRecursiveMutex=*/true);
+
+    // 3. Audio Haptic Sequencer + Hardware RTC (0x32) & Time Arbitration Service
+    reportBootStage(28, "初始化音频反馈与 RX8130CE 实时钟...");
     (void)HapticDriver::instance().begin();
     const bool rtcOk = TimeService::instance().begin(); // Calls RtcDriver::begin() + stages cold-boot MGA-INI
 
-    // 3. INA226 (0x41, 5mOhm) Coulomb Counter & 20-Min Standby Power Service
-    reportBootStage(26, "校准 INA226 (0x41, 5m\xCE\xA9) 电源库仑计...");
+    // 4. INA226 (0x41, 5mOhm) Coulomb Counter & 20-Min Standby Power Service
+    reportBootStage(40, "校准 INA226 (0x41, 5m\xCE\xA9) 电源库仑计...");
     const bool inaOk = PowerMonitorService::instance().begin(); // Calls Ina226Driver::begin()
 
-    // 4. M135 Sensors: MagSafe-Bypassed Compass, BMP280 Baro (0x76), Dual BMI270 IMU (0x68+0x69)
-    reportBootStage(38, "自检双六轴 BMI270 (0x68/0x69) 与 BMP280 气压计...");
+    // 5. M135 Sensors: MagSafe-Bypassed Compass, BMP280 Baro (0x76), Dual BMI270 IMU (0x68+0x69)
+    reportBootStage(52, "自检双六轴 BMI270 (0x68/0x69) 与 BMP280 气压计...");
     (void)CompassDriver::instance().begin(); // Permanent software bypass; never touches 0x10 ES8388
     const bool baroOk = BaroDriver::instance().begin();
     const bool imuOk  = ImuDriver::instance().begin();
@@ -372,14 +394,14 @@ void setup() {
         }
     });
 
-    // 5. Offline Tunnel Spatial DB, Complementary Altitude Fusion & Dead Reckoning Engine
-    reportBootStage(48, "加载离线隧道空间库与航位推算引擎...");
+    // 6. Offline Tunnel Spatial DB, Complementary Altitude Fusion & Dead Reckoning Engine
+    reportBootStage(64, "加载离线隧道空间库与航位推算引擎...");
     (void)TunnelService::instance().begin();
     (void)AltitudeFusion::instance().begin();
     DeadReckoningService::instance().begin();
 
-    // 6. NEO-M9N (SPG 4.04) Multi-Constellation GNSS Driver (10Hz PVT @ 115200 bps)
-    reportBootStage(60, "握手 u-blox NEO-M9N 四星并发定位引擎...");
+    // 7. NEO-M9N (SPG 4.04) Multi-Constellation GNSS Driver (UBX 51/7 primary + fallbacks)
+    reportBootStage(76, "握手 u-blox NEO-M9N 四星并发定位引擎...");
     const bool gnssOk = GnssDriver::instance().begin(kGnssOperationalMeasRateMs);
 
     // Wire TimeService cold-boot RTC / warm-start NVS / SNTP UBX-MGA-INI injection -> GnssDriver
@@ -387,16 +409,12 @@ void setup() {
         return GnssDriver::instance().pushRawUbx(ubxFrame, len);
     });
 
-    // 7. Dedicated FSPI MicroSD Tri-Folder Dual-Coordinate GPX Logger & Self-Heal
-    reportBootStage(74, "挂载独立 SPI MicroSD 存储与 GPX 断电自愈...");
+    // 8. Dedicated FSPI MicroSD Tri-Folder Dual-Coordinate GPX Logger & Cloud/Weather Services
+    reportBootStage(88, "挂载独立 SPI MicroSD 存储与云端服务...");
     const bool sdMounted = TrackLogger::instance().begin();
     SdFs* const sharedSdFs              = TrackLogger::instance().sdFs();
     SemaphoreHandle_t const sharedSdMtx = TrackLogger::instance().sdMutex();
-
-    // 8. ESP32-C6 SDIO Wi-Fi 6 Network Manager + Cloud Services (sharing recursive SD mutex!)
-    reportBootStage(88, "启动 ESP32-C6 Wi-Fi 6 协处理器与云端服务...");
     NetworkManagerService::instance().attachSdStorage(sharedSdFs, sharedSdMtx, /*isRecursiveMutex=*/true);
-    const bool wifiOk = NetworkManagerService::instance().begin(sharedSdFs, sharedSdMtx, /*isRecursiveMutex=*/true);
 
     // Wire AgpsService AssistNow chunk stream -> GnssDriver::pushAssistNowChunk / flushAssistNowStream
     (void)AgpsService::instance().begin([](const uint8_t* data, size_t len) -> bool {
