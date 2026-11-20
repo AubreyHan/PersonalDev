@@ -306,6 +306,12 @@ export const LetterSlotInput: React.FC<LetterSlotInputProps> = ({
         ))}
       </div>
 
+      {wordGroups.length > 1 && (
+        <p className="text-[11px] text-slate-400 text-center">
+          词组盲打：空格已自动分隔，直接连输字母或按空格键均可
+        </p>
+      )}
+
       {/* 辅助按钮栏 */}
       {showHintButton && (
         <div className="flex items-center justify-center gap-3">

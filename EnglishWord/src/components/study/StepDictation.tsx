@@ -49,9 +49,10 @@ export const StepDictation: React.FC<StepDictationProps> = ({
     }
   }, [forceThreeReps]);
 
+  const isPhrase = word.text.trim().includes(' ');
   const currentTarget =
     currentTargetIndex === 0
-      ? { label: '英文原词', form: word.text }
+      ? { label: isPhrase ? '英文词组' : '英文原词', form: word.text }
       : {
           label: mergedInflections[currentTargetIndex - 1]?.labels.join(' / ') || '词形变化',
           form: mergedInflections[currentTargetIndex - 1]?.form || word.text,
@@ -194,7 +195,7 @@ export const StepDictation: React.FC<StepDictationProps> = ({
               currentTargetIndex === 0 ? 'bg-blue-600 text-white' : 'bg-emerald-100 text-emerald-700'
             }`}
           >
-            原词
+            {isPhrase ? '原词组' : '原词'}
           </span>
           {mergedInflections.map((item, idx) => (
             <span

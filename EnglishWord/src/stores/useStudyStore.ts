@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { localDb } from '../db';
-import { triggerSync, saveLocalProgressUpdate } from '../db/syncEngine';
+import { triggerSync, saveLocalProgressUpdate, addOrResetWordPlan } from '../db/syncEngine';
+import { useReviewStore } from './useReviewStore';
 import {
   initializeFirstStudyState,
   isWordDueForReview,
@@ -19,7 +20,8 @@ interface StudyState {
   isLoading: boolean;
   isCompletedAll: boolean;
 
-  loadWordsAndProgress: () => Promise<void>;
+  loadWordsAndProgress: (preferredNormalizedText?: string) => Promise<void>;
+  submitWordToStudy: (rawText: string) => Promise<{ word: WordItem; isExistingReset: boolean }>;
   startStudyWord: (index: number) => void;
   moveToSubStep: (step: '1' | '2.1' | '2.2' | '2.3' | '2.4') => void;
   backToCognitiveStep: () => void;
@@ -43,7 +45,7 @@ const INITIAL_STATE = {
 export const useStudyStore = create<StudyState>((set, get) => ({
   ...INITIAL_STATE,
 
-  loadWordsAndProgress: async () => {
+  loadWordsAndProgress: async (preferredNormalizedText?: string) => {
     set({ isLoading: true });
 
     const localWordCount = await localDb.words.count();
@@ -70,6 +72,20 @@ export const useStudyStore = create<StudyState>((set, get) => ({
     const unlearnedWords = allWords.filter((w) => {
       const p = progressMap.get(w.normalizedText);
       return !p || p.status === 'unlearned' || p.status === 'learning';
+    });
+
+    // 若指定刚添加/重置的词条，将其置顶；否则将正在学习的断点词置前，其余按最新录入/更新时间降序
+    unlearnedWords.sort((a, b) => {
+      if (preferredNormalizedText) {
+        if (a.normalizedText === preferredNormalizedText) return -1;
+        if (b.normalizedText === preferredNormalizedText) return 1;
+      }
+      const pa = progressMap.get(a.normalizedText);
+      const pb = progressMap.get(b.normalizedText);
+      const aLearning = pa?.status === 'learning' ? 1 : 0;
+      const bLearning = pb?.status === 'learning' ? 1 : 0;
+      if (aLearning !== bLearning) return bLearning - aLearning;
+      return (b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt);
     });
 
     if (unlearnedWords.length === 0) {
@@ -100,6 +116,13 @@ export const useStudyStore = create<StudyState>((set, get) => ({
       isCompletedAll: false,
       isLoading: false,
     });
+  },
+
+  submitWordToStudy: async (rawText: string) => {
+    const result = await addOrResetWordPlan(rawText);
+    useReviewStore.getState().resetStore();
+    await get().loadWordsAndProgress(result.word.normalizedText);
+    return result;
   },
 
   startStudyWord: (index) => {

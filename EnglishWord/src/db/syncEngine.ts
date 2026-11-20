@@ -7,6 +7,7 @@ import {
   setStoredDbOwner,
 } from '../services/apiClient';
 import { prefetchWordAudio } from './audioCache';
+import { normalizeText } from '../../shared/inflections';
 import type { UserWordProgress, WordItem } from '../../shared/types';
 
 let activeSyncPromise: Promise<boolean> | null = null;
@@ -144,6 +145,97 @@ export async function upsertLocalWord(word: WordItem): Promise<void> {
 }
 
 /**
+ * 写入词条并在本地 IndexedDB 中清空旧 Outbox、将学习进度重置为全新 'unlearned' 状态
+ */
+export async function saveWordAndResetProgressLocally(
+  word: WordItem,
+  serverProgress?: UserWordProgress
+): Promise<void> {
+  const now = Date.now();
+  const userId = word.userId || getStoredUser()?.id || '';
+  const freshProgress: UserWordProgress = serverProgress || {
+    userId,
+    normalizedText: word.normalizedText,
+    status: 'unlearned',
+    ebbinghausStage: 0,
+    nextReviewDate: null,
+    lastStudiedAt: null,
+    lastReviewedDate: null,
+    studyCheckpoint: null,
+    totalReviewCount: 0,
+    errorCount: 0,
+    stageResetCount: 0,
+    lastErrorStep: null,
+    updatedAt: now,
+  };
+
+  await localDb.transaction('rw', localDb.words, localDb.progress, localDb.syncOutbox, async () => {
+    await localDb.words.put(word);
+    await localDb.syncOutbox.where('normalizedText').equals(word.normalizedText).delete();
+    await localDb.progress.put(freshProgress);
+  });
+
+  if (word.audioUsUrl) {
+    prefetchWordAudio([word.audioUsUrl]);
+  }
+}
+
+/**
+ * 快速录入单词或词组（联网自动智能补全；若词库中已存在该词，则重置进度并按新单词开始学习计划）
+ */
+export async function addOrResetWordPlan(
+  rawText: string
+): Promise<{ word: WordItem; isExistingReset: boolean }> {
+  const cleaned = rawText.trim().replace(/\s+/g, ' ');
+  if (!cleaned) {
+    throw new Error('请输入要学习的单词或词组');
+  }
+
+  const isOnline = typeof navigator === 'undefined' || navigator.onLine;
+  if (isOnline) {
+    const res = await apiRequest('/api/words', {
+      method: 'POST',
+      body: JSON.stringify({ text: cleaned }),
+    });
+    await saveWordAndResetProgressLocally(res.word, res.progress);
+    return {
+      word: res.word as WordItem,
+      isExistingReset: Boolean(res.isExistingReset),
+    };
+  }
+
+  const norm = normalizeText(cleaned);
+  const existingLocal = await localDb.words.get(norm);
+  if (!existingLocal) {
+    throw new Error('当前处于离线模式，首次录入新词需联网智能补全；已有词可直接离线重学');
+  }
+
+  const now = Date.now();
+  const updatedWord: WordItem = {
+    ...existingLocal,
+    text: cleaned,
+    createdAt: now,
+    updatedAt: now,
+  };
+  await saveWordAndResetProgressLocally(updatedWord);
+  const freshProg = await localDb.progress.get(norm);
+  if (freshProg) {
+    await localDb.syncOutbox.add({
+      userId: freshProg.userId,
+      type: 'progress_update',
+      normalizedText: norm,
+      payload: freshProg,
+      createdAt: now,
+    });
+  }
+
+  return {
+    word: updatedWord,
+    isExistingReset: true,
+  };
+}
+
+/**
  * 词条改名或删词后同步更新/清理本地 IndexedDB（含进度清理）
  */
 export async function updateLocalWordAndMigrateProgress(
@@ -194,7 +286,8 @@ export async function saveLocalProgressUpdate(
     ebbinghausStage: update.ebbinghausStage ?? existing?.ebbinghausStage ?? 0,
     nextReviewDate:
       update.nextReviewDate !== undefined ? update.nextReviewDate : (existing?.nextReviewDate ?? null),
-    lastStudiedAt: update.lastStudiedAt ?? existing?.lastStudiedAt ?? now,
+    lastStudiedAt:
+      update.lastStudiedAt !== undefined ? update.lastStudiedAt : (existing?.lastStudiedAt ?? now),
     lastReviewedDate:
       update.lastReviewedDate !== undefined ? update.lastReviewedDate : (existing?.lastReviewedDate ?? null),
     studyCheckpoint:

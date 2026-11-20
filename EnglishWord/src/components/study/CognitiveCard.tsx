@@ -1,7 +1,8 @@
 import React, { useEffect } from 'react';
-import { Volume2, ArrowRight, Sparkles, BookOpen } from 'lucide-react';
+import { Volume2, ArrowRight, Sparkles, BookOpen, GitBranch } from 'lucide-react';
 import { playWordAudio } from '../../db/audioCache';
 import { highlightTargetSegments, INFLECTION_LABEL_MAP } from '@shared/inflections';
+import { analyzeWordMorphology } from '@shared/etymology';
 import type { WordItem } from '@shared/types';
 
 interface CognitiveCardProps {
@@ -16,7 +17,7 @@ export const CognitiveCard: React.FC<CognitiveCardProps> = ({
   word,
   onStartStudy,
   actionLabel = '开始学习 (进入四步闯关)',
-  badgeLabel = '步骤 1：单词认知与发音感知',
+  badgeLabel,
   autoPlayAudio = true,
 }) => {
   useEffect(() => {
@@ -27,6 +28,11 @@ export const CognitiveCard: React.FC<CognitiveCardProps> = ({
       return () => clearTimeout(timer);
     }
   }, [word, autoPlayAudio]);
+
+  const isPhrase = word.text.trim().includes(' ');
+  const displayBadge =
+    badgeLabel || (isPhrase ? '步骤 1：词组认知与构词感知' : '步骤 1：单词认知与发音感知');
+  const etymologyText = (word.etymology && word.etymology.trim()) || analyzeWordMorphology(word.text);
 
   const inflectionEntries = Object.entries(word.inflections || {}).filter(
     ([, v]) => typeof v === 'string' && v.trim().length > 0
@@ -46,10 +52,10 @@ export const CognitiveCard: React.FC<CognitiveCardProps> = ({
         <div className="flex items-center justify-between gap-2 pb-4 border-b border-slate-100">
           <span className="flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1 rounded-full bg-blue-50 text-blue-700 border border-blue-200/60 whitespace-nowrap shrink-0">
             <Sparkles className="w-3.5 h-3.5 shrink-0" />
-            {badgeLabel}
+            {displayBadge}
           </span>
           <span className="hidden sm:inline text-xs text-slate-400 whitespace-nowrap">
-            请仔细观察拼写、音节、词义与变形
+            请仔细观察拼写、音节、词义、词根与变形
           </span>
         </div>
 
@@ -95,6 +101,17 @@ export const CognitiveCard: React.FC<CognitiveCardProps> = ({
                 <span className="font-medium break-words min-w-0">{m.zh}</span>
               </div>
             ))}
+          </div>
+
+          {/* 词根词缀与构词记忆 */}
+          <div className="p-4 bg-indigo-50/50 rounded-2xl border border-indigo-100/80 space-y-1.5">
+            <div className="text-xs font-semibold text-indigo-600 uppercase tracking-wider flex items-center gap-1.5">
+              <GitBranch className="w-3.5 h-3.5 shrink-0" />
+              <span>{isPhrase ? '核心词根与短语解析' : '词根词缀与构词记忆'}</span>
+            </div>
+            <p className="text-xs sm:text-sm text-slate-700 leading-relaxed whitespace-pre-line break-words">
+              {etymologyText}
+            </p>
           </div>
 
           {/* 词形变化 */}

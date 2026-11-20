@@ -104,7 +104,7 @@ export const StepMeaningQuiz: React.FC<StepMeaningQuizProps> = ({
       <div className="flex items-center justify-between gap-2 pb-4 border-b border-slate-100">
         <span className="flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1 rounded-full bg-blue-50 text-blue-700 border border-blue-200/60 whitespace-nowrap shrink-0">
           <HelpCircle className="w-3.5 h-3.5 shrink-0" />
-          步骤 2.2：单词翻译四选一
+          步骤 2.2：词义四选一
         </span>
         <span className="hidden sm:inline text-xs text-slate-400 whitespace-nowrap">选择正确的中文含义</span>
       </div>

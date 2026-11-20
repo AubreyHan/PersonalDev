@@ -423,16 +423,41 @@ export async function enrichWord(rawText: string, aiBinding?: any): Promise<Enri
     }
   }
 
+  // 1.3 针对英语词组：提取核心实词拉取词源与同根词（例如 "be related to" -> "related"）
+  if (isPhrase && !etymology) {
+    const coreWord = extractCoreWordFromPhrase(normalizedText);
+    if (coreWord) {
+      try {
+        const coreUrl = `https://dict.youdao.com/jsonapi?q=${encodeURIComponent(coreWord)}`;
+        const coreResp = await fetch(coreUrl, {
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36',
+          },
+          signal: AbortSignal.timeout(2500),
+        });
+        if (coreResp.ok) {
+          const coreData: any = await coreResp.json();
+          const coreEtym = coreData?.etym?.etyms?.zh?.[0]?.value;
+          const coreRels = coreData?.rel_word?.rels;
+          etymology = formatYoudaoEtymology(coreEtym, coreRels, coreWord);
+        }
+      } catch {
+        // 忽略词组核心词词源查询异常
+      }
+    }
+  }
+
   // 2. 若配置了 Cloudflare Workers AI，调用 LLM 进行结构化精炼与地道中文翻译
   if (aiBinding && typeof aiBinding.run === 'function') {
     try {
       const prompt = `You are an expert English-Chinese bilingual lexicographer.
 Provide structured vocabulary JSON for the English word or phrase: "${text}".
-IMPORTANT: All 'zh' fields in meanings and in examples MUST be written in fluent Simplified Chinese (简体中文). DO NOT return English definitions in 'zh'.
+IMPORTANT: All 'zh' fields in meanings, examples, and 'etymology' MUST be written in fluent Simplified Chinese (简体中文). DO NOT return English definitions in 'zh' or 'etymology'.
 Output valid JSON only with keys:
 - syllables: string with syllable dots like "in·for·ma·tion"
 - phoneticUs: string like "/.../"
 - meanings: array of { pos: string, zh: string } where zh MUST be Simplified Chinese
+- etymology: string in Simplified Chinese explaining word roots/affixes (or phrase core word root & structure)
 - inflections: { plural, thirdPerson, presentParticiple, pastTense, pastParticiple, comparative, superlative }
 - homophones: array of strings of valid homophones (e.g. right -> ["write"])
 - examples: array of { en: string, zh: string, targetInSentence: string } where zh MUST be fluent Chinese translation of the sentence, targetInSentence is the exact form in 'en'.
@@ -440,7 +465,7 @@ DO NOT return any markdown formatting.`;
 
       const aiResp: any = await aiBinding.run('@cf/meta/llama-3.1-8b-instruct', {
         messages: [{ role: 'user', content: prompt }],
-        max_tokens: 800,
+        max_tokens: 900,
       });
 
       if (aiResp && aiResp.response) {
@@ -455,6 +480,9 @@ DO NOT return any markdown formatting.`;
           if (validAiMeanings.length > 0) {
             meanings = validAiMeanings;
           }
+        }
+        if (!etymology && typeof parsed.etymology === 'string' && hasChinese(parsed.etymology)) {
+          etymology = parsed.etymology.trim();
         }
         if (parsed.inflections) inflections = { ...inflections, ...parsed.inflections };
         if (Array.isArray(parsed.homophones)) homophones = parsed.homophones;
@@ -472,10 +500,14 @@ DO NOT return any markdown formatting.`;
     }
   }
 
-  // 3. 兜底保护：严格过滤掉任何纯英文与占位符解释，确保 zh 字段必须是真实中文
+  // 3. 兜底保护：严格过滤掉任何纯英文与占位符解释，确保 zh 与 etymology 字段必须是真实中文
   meanings = meanings.filter((m) => hasChinese(m.zh) && !isPlaceholderMeaning(m.zh));
   if (meanings.length === 0) {
     meanings = [{ pos: isPhrase ? 'phr.' : 'n./v.', zh: '（暂无中文释义，请手动输入）' }];
+  }
+
+  if (!etymology || !hasChinese(etymology)) {
+    etymology = analyzeWordMorphology(text);
   }
 
   examples = examples.filter((ex) => hasChinese(ex.zh) && !isPlaceholderExample(ex.zh));
@@ -498,6 +530,7 @@ DO NOT return any markdown formatting.`;
     audioUsUrl,
     audioUkUrl,
     meanings,
+    etymology,
     inflections,
     homophones,
     examples,
