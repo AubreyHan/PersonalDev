@@ -98,13 +98,13 @@ sequenceDiagram
     participant Dict as 权威词典 API (有道)
     participant AI as Workers AI (Llama-3.1-8B)
 
-    U->>W: 输入英文单词或词组 (如 "be related to" 或 "write")
+    U->>W: 输入英文单词或词组 (如 "be related to" 或 "predict")
     par 并行拉取权威词典与 AI 结构化增强
-        W->>Dict: 请求标准音标、词性释义、web_trans 及双语例句
-        W->>AI: Prompt 严格输出 JSON：<br/>1. syllables (音节切分如 in·for·ma·tion)<br/>2. meanings (真实中文释义)<br/>3. inflections (复数/三单/过去式/过去分词/现在分词/比较级)<br/>4. homophones (同音异义词数组)<br/>5. examples (双语例句 + 句中目标词精准匹配值 targetInSentence)
+        W->>Dict: 请求标准音标、词性释义、词源词根/同根词 (单词或短语核心实词)、web_trans 及双语例句
+        W->>AI: Prompt 严格输出 JSON：<br/>1. syllables (音节切分如 in·for·ma·tion)<br/>2. meanings (真实中文释义)<br/>3. etymology (简体中文词根词缀/短语结构解析)<br/>4. inflections (复数/三单/过去式/过去分词/现在分词/比较级)<br/>5. homophones (同音异义词数组)<br/>6. examples (双语例句 + 句中目标词精准匹配值 targetInSentence)
     end
-    W->>W: 结构化解析：提取冒号前精准释义，处理 be 动词时态变形，清洗占位符
-    W-->>U: 返回完整预览数据，供用户确认或手动微调后保存至个人词库
+    W->>W: 结构化解析：提取冒号前精准释义，三层词根兜底 (有道词源 -> AI -> 构词拆解)，清洗占位符
+    W-->>U: 返回完整预览或直接入库并重置/开启学习计划
 ```
 
 ### 3.2 跟读评测与录音对比管线

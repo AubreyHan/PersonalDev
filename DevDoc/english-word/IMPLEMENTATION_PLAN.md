@@ -90,3 +90,14 @@
   ```bash
   npm run typecheck && npm run test && npm run build:all
   ```
+
+---
+
+## 阶段六：直接输入学词组/单词、词根解释与重复录入重学升级 (Phase 6: Direct Study Input, Etymology & Re-Entry Reset)
+
+- **目标**：满足三项交互与内容升级：支持直接在学习/词库端输入学习单词和词组、学习界面增加词根词缀解释、录入已有词条按新单词重新开始学习计划。
+- **关键改动**：
+  - **D1 数据库迁移 (`migrations/0003_add_etymology.sql`)**：为远程及本地 `user_words` 表新增 `etymology TEXT NOT NULL DEFAULT ''`。
+  - **三层词根补全管线 (`shared/etymology.ts`, `functions/api/services/enricher.ts`)**：有道词源 + 同根拓展（词组提取核心实词 `extractCoreWordFromPhrase` 查词源）→ Workers AI 简体中文词根助记 → 确定性构词词根词缀拆解器 `analyzeWordMorphology`。
+  - **重复录入重置为新学计划 (`functions/api/routes/words.ts`, `functions/api/routes/sync.ts`, `src/db/syncEngine.ts`, `src/stores/useStudyStore.ts`)**：`POST /api/words` 支持仅传 `{ text }` 自动补全；已存在词条直接原子重置 `user_word_progress` 回 `unlearned` (Stage 0) 并清除本地旧 Outbox 与复习队列，立即从步骤 1 开始学习。
+  - **学习与词库 UI 升级 (`CognitiveCard.tsx`, `StudyPage.tsx`, `WordLibraryPage.tsx`, `LetterSlotInput.tsx`, `StepDictation.tsx`)**：学习页内置直接输入单词/词组栏（含空词库/全部学完场景），步骤 1 认知卡片展示「词根词缀与构词记忆 / 核心词根与短语解析」，词库页新增快捷直达栏与词根编辑框。

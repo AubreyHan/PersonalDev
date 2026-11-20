@@ -34,7 +34,8 @@ CREATE TABLE IF NOT EXISTS user_words (
     tags_json TEXT NOT NULL DEFAULT '[]',         -- JSON: string[] 标签数组
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
-    UNIQUE(user_id, normalized_text),             -- 同一用户禁止重复录入同一单词/词组
+    etymology TEXT NOT NULL DEFAULT '',           -- 词根词缀与构词记忆解释 (迁移 0003)
+    UNIQUE(user_id, normalized_text),             -- 同一用户再次录入相同词条时执行原记录更新并重置学习进度
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_uw_user ON user_words(user_id);
@@ -114,6 +115,7 @@ export interface WordItem {
   audioUsUrl: string;
   audioUkUrl: string;
   meanings: WordMeaning[];
+  etymology: string;           // 词根词缀与构词记忆解释
   inflections: WordInflections;
   homophones: string[];
   examples: WordExample[];
@@ -228,7 +230,7 @@ export class EnglishWordLocalDB extends Dexie {
 - `GET /api/words`
   - 获取当前用户的词库列表（支持 `q` 关键词搜索、`tag` 过滤）。
 - `POST /api/words`
-  - 保存用户新单词/词组。若 `(user_id, normalized_text)` 已存在，返回 `409 DUPLICATE_WORD`。
+  - 保存用户新单词/词组（支持仅传 `{ "text": "..." }` 自动智能补全词义与词根）。若 `(user_id, normalized_text)` 已存在，不再返回 409，而是更新 `user_words` 并原子重置 `user_word_progress` 为全新 `unlearned`（Stage 0），返回 `200 { word, progress, isExistingReset: true }`，按新单词开始学习计划。
 - `PUT /api/words/:wordId`
   - 修改当前用户的词条；若文本变更同步更新 `normalized_text` 并迁移对应的 `user_word_progress` 记录。
 - `DELETE /api/words/:wordId`
