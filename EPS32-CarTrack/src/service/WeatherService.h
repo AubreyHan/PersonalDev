@@ -47,6 +47,7 @@ public:
     static float haversineDistanceKm(double lat1, double lon1, double lat2, double lon2);
 
 private:
+    void loadNvsFallbackCoords();
     bool resolveQueryCoordinates(double& outLat, double& outLon, bool& outIsLiveGnss) const;
     bool parseForecastJson(const String& jsonPayload, double lat, double lon, WeatherData& outWeather) const;
     void evaluateDrivingHazard(WeatherData& wx) const;
@@ -55,6 +56,9 @@ private:
 
     bool     _initialized;
     bool     _fetchedWithLiveGnss;
+    bool     _hasNvsFallbackCoords;
+    double   _nvsFallbackLat;
+    double   _nvsFallbackLon;
     uint32_t _lastFetchMillis;
     uint32_t _lastAttemptMillis;
 };

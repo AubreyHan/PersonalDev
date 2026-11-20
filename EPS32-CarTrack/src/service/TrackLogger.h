@@ -158,7 +158,6 @@ private:
     static void fatDateTimeCallback(uint16_t* date, uint16_t* time);
 
     SemaphoreHandle_t _sdMutex          = nullptr;
-    SPIClass          _sdSpi;
     SdFs              _sd;
     bool              _cardPresent      = false;
     bool              _mounted          = false;

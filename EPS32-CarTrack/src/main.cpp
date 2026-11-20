@@ -329,7 +329,8 @@ void setup() {
     cfg.output_power    = true;  // Enable U6 P2 EXT5V_EN for M5-Bus Module GNSS (M135)
     cfg.internal_imu    = true;  // Tab5 onboard BMI270 Master (0x68)
     cfg.internal_rtc    = true;  // Tab5 onboard RX8130CE RTC (0x32)
-    cfg.internal_spk    = true;  // Tab5 onboard ES8388 (0x10) + NS4150B speaker
+    cfg.internal_spk    = false; // Avoid permanent I2S0 GDMA IRAM ISR colliding with ESP32-P4 SPI Flash cache suspend (matches c2fdf9b8)
+    cfg.external_spk    = false;
     cfg.internal_mic    = false; // Leave ES7210 (0x40) idle
 
     M5.begin(cfg);
