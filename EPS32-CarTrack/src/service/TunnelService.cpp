@@ -251,15 +251,24 @@ bool TunnelService::reloadFromFlash() {
 }
 
 bool TunnelService::begin() {
-    // MANDATORY 4-argument LittleFS mount per config.h & #3 correction #9
-    _littlefsMounted = LittleFS.begin(
-        true,
-        LittleFsConfig::BASE_PATH,
-        10,
-        LittleFsConfig::PARTITION_LABEL
-    );
-
+    bool alreadyMounted = false;
     {
+        StateGuard guard(SystemState::instance());
+        if (guard) {
+            alreadyMounted = SystemState::instance().data().boot.littlefsOk;
+        }
+    }
+
+    if (alreadyMounted) {
+        _littlefsMounted = true;
+    } else {
+        // MANDATORY 4-argument LittleFS mount per config.h & #3 correction #9
+        _littlefsMounted = LittleFS.begin(
+            true,
+            LittleFsConfig::BASE_PATH,
+            10,
+            LittleFsConfig::PARTITION_LABEL
+        );
         StateGuard guard(SystemState::instance());
         if (guard) {
             SystemState::instance().data().boot.littlefsOk = _littlefsMounted;

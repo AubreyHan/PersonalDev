@@ -968,7 +968,7 @@ private:
 
     void ensureMutex() {
         if (_mutex == nullptr) {
-            _mutex = xSemaphoreCreateMutex();
+            _mutex = xSemaphoreCreateRecursiveMutex();
         }
     }
 

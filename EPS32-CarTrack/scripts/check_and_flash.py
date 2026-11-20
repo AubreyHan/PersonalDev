@@ -66,7 +66,7 @@ def flash_firmware(port):
     return True
 
 
-def verify_sensors_over_serial(port, timeout_sec=12):
+def verify_sensors_over_serial(port, timeout_sec=25):
     print(f"\n[Step 3/3] Reading real-time [HW_SELF_TEST] Sensor Report from {port} ...")
     lines = []
     try:
@@ -92,6 +92,7 @@ def verify_sensors_over_serial(port, timeout_sec=12):
 
     required_checks = [
         ("Tab5 PSRAM 32MB    (HEX)",  "ONLINE (OK)"),
+        ("Tab5 LittleFS      (3.3M)", "ONLINE (OK)"),
         ("Tab5 BMI270 Master (0x68)", "ONLINE (OK)"),
         ("M135 BMI270 Slave  (0x69)", "ONLINE (OK)"),
         ("Tab5 RX8130CE      (0x32)", "ONLINE (OK)"),
