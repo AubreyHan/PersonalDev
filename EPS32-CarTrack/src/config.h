@@ -77,19 +77,24 @@ struct UartPinPair {
 };
 
 namespace GnssConfig {
-    // M135 default Port C DIP switch maps to M5-Bus Pin 15 (PC_RX = GPIO 7) & Pin 16 (PC_TX = GPIO 6)
-    constexpr int8_t  PIN_RX_PRIMARY   = 7;  // ESP32-P4 RX <- M9N TXD (M5-Bus Pin 15)
-    constexpr int8_t  PIN_TX_PRIMARY   = 6;  // ESP32-P4 TX -> M9N RXD (M5-Bus Pin 16)
-    constexpr int8_t  PIN_RX_ALT_1     = 48; // Alternate DIP: M5-Bus Pin 22
-    constexpr int8_t  PIN_TX_ALT_1     = 47; // Alternate DIP: M5-Bus Pin 23
-    constexpr int8_t  PIN_RX_ALT_2     = 38; // Fallback probe: M5-Bus Pin 13 (RX0)
-    constexpr int8_t  PIN_TX_ALT_2     = 37; // Fallback probe: M5-Bus Pin 14 (TX0)
-    constexpr int8_t  PIN_PPS          = 51; // M135 default PPS DIP -> M5-Bus Pin 26 (GPIO 51)
+    // Verified real-hardware M135 DIP switch routing: M5-Bus Pin 26 (GPIO 51) & Pin 15 (GPIO 7),
+    // with automatic fallback probing for Port C (7/6), Pin 22/23 (48/47), and UART0 (38/37).
+    constexpr int8_t  PIN_RX_PRIMARY   = 51; // ESP32-P4 RX <- M9N TXD (M5-Bus Pin 26, verified real hardware)
+    constexpr int8_t  PIN_TX_PRIMARY   = 7;  // ESP32-P4 TX -> M9N RXD (M5-Bus Pin 15, verified real hardware)
+    constexpr int8_t  PIN_RX_ALT_1     = 7;  // Alternate Port C DIP: M5-Bus Pin 15 (PC_RX)
+    constexpr int8_t  PIN_TX_ALT_1     = 6;  // Alternate Port C DIP: M5-Bus Pin 16 (PC_TX)
+    constexpr int8_t  PIN_RX_ALT_2     = 48; // Alternate DIP: M5-Bus Pin 22
+    constexpr int8_t  PIN_TX_ALT_2     = 47; // Alternate DIP: M5-Bus Pin 23
+    constexpr int8_t  PIN_RX_ALT_3     = 38; // Fallback probe: M5-Bus Pin 13 (RX0)
+    constexpr int8_t  PIN_TX_ALT_3     = 37; // Fallback probe: M5-Bus Pin 14 (TX0)
+    // Shared with PIN_RX_PRIMARY when using {51, 7}; firmware does not attach GPIO 51 as PPS IRQ in that mode.
+    constexpr int8_t  PIN_PPS          = 51; // M5-Bus Pin 26 (available for PPS only when UART uses 7/6 or alt pins)
 
     constexpr UartPinPair UART_CANDIDATES[] = {
         { PIN_RX_PRIMARY, PIN_TX_PRIMARY },
         { PIN_RX_ALT_1,   PIN_TX_ALT_1   },
-        { PIN_RX_ALT_2,   PIN_TX_ALT_2   }
+        { PIN_RX_ALT_2,   PIN_TX_ALT_2   },
+        { PIN_RX_ALT_3,   PIN_TX_ALT_3   }
     };
     constexpr size_t   UART_CANDIDATE_COUNT = sizeof(UART_CANDIDATES) / sizeof(UART_CANDIDATES[0]);
 
