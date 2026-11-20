@@ -531,14 +531,15 @@ struct DualImuStatus {
 ## 5. 片上 Flash 分区表规范 (`partitions.csv` - 16MB NOR Flash)
 
 ```csv
-# Name,   Type, SubType, Offset,  Size, Flags
-nvs,      data, nvs,     0x9000,  0x5000,
-otadata,  data, ota,     0xe000,  0x2000,
-app0,     app,  ota_0,   0x10000, 0x640000,
-app1,     app,  ota_1,   0x650000,0x640000,
-littlefs, data, spiffs,  0xc90000,0x300000,
+# Name,   Type, SubType,  Offset,   Size,     Flags
+nvs,      data, nvs,      0x9000,   0x5000,
+otadata,  data, ota,      0xe000,   0x2000,
+app0,     app,  ota_0,    0x10000,  0x640000,
+app1,     app,  ota_1,    0x650000, 0x640000,
+littlefs, data, littlefs, 0xc90000, 0x360000,
+coredump, data, coredump, 0xff0000, 0x10000,
 ```
-- `littlefs` 分区分配 **3MB**，挂载路径 `/littlefs`；
+- `littlefs` 分区分配 **3.375MB**（`SubType=littlefs`，`0x360000`），挂载路径 `/littlefs`，并额外配置 64KB `coredump` 分区；
 - 隧道数据库文件：`/littlefs/tunnels.bin`；
 - 启动时全量读入 32MB PSRAM 内存缓存，运行时零 Flash/TF I/O 耗时。
 
@@ -704,8 +705,8 @@ enum TripCategory : uint8_t {
   - 每次上传成功后，将相对路径（如 `single/W-20261101-080000.gpx`）追加到 `.synced_ledger`；
   - 设备连网重试时比对记账本，已上传分卷永久跳过，彻底免疫重复上传；
 - **分卷上传策略**：
-  - 小型文件（`< 4MB`，如 `trips.csv`、常规单次轨迹）：直接通过 `PUT https://graph.microsoft.com/v1.0/me/drive/root:/VehicleTracks/{path}:/content` 直传；
-  - 大型分卷（`>= 4MB`，如 10MB 小记轨迹）：调用 `POST .../createUploadSession` 创建会话，按微软官方规范以 320KB 整数倍分块（`Content-Range`）断点续传。
+  - 小型文件（`< 4 MiB`，如 `trips.csv`、常规单次轨迹）：携 `Authorization: Bearer` 请求头直接通过 `PUT https://graph.microsoft.com/v1.0/me/drive/root:/VehicleTracks/{path}:/content` 直传；
+  - 大型分卷（`>= 4 MiB`，如 10MB 小记轨迹）：先携 `Authorization: Bearer` 调用 `POST .../createUploadSession` 创建会话；随后向预签名 `uploadUrl` 执行 `PUT` 分块上传时**严禁携带 `Authorization` 请求头**（否则返回 `HTTP 401 Unauthorized`），且除末片外每个分片大小必须严格为 **320 KiB（327,680 字节）整数倍**（含 `Content-Range`）。
 
 ### 10.4 休眠前预同步执行时序 (Pre-Standby Cloud Sync Lifecycle)
 ```text
@@ -768,8 +769,8 @@ enum TripCategory : uint8_t {
     $$P_0 = P \times \left(1 - \frac{h_{\text{GPS}}}{44330}\right)^{-5.25486}$$
   - 并持久化至 NVS (`m5track:sea_p0`)。开机或室内搜星期间，自动从 NVS 恢复校准海平面气压（或由最近一次 GPS 历史大地高结合当前气压反算初始 $P_0$），彻底消除开机显示 9m 假高度的缺陷；
   - 运行期间采用互补滤波融合高频气压微气压差分与低频 GPS 绝对高度针脚（75% 气压差分积分 + 25% GPS 绝对高度锚定），既平滑抑制了 GPS 的多径垂直跳变，又消除了气压计的天气气压漂移。
-- **u-blox NMEA GSV 与 UBX 双引擎可视星提取**：
+- **纯 UBX 模式下基于 `UBX-NAV-SAT` 的全星座可视星提取**：
   - `UBX-NAV-PVT` 中 `numSV` 仅代表**参与导航解算定位的卫星数**（在搜星未锁定期间恒等于 0）；
-  - 必须保持 NMEA `$GPGSV` / `$GBGSV` 输出并通过 `TinyGPSPlus` 实时解析 Satellites in View，以保证搜星阶段界面能实时展示天空中可视卫星数（如 26~27 颗），避免用户误判为硬件脱机或死锁。
+  - 在关闭 NMEA 输出的纯 UBX 模式下，开启 1Hz **`UBX-NAV-SAT` (`0x01, 0x35`)** 解析全部可视卫星（`satsInView`、四星座分布、仰角/方位角与载噪比 C/N0），确保搜星阶段界面也能实时展示天空中可视卫星数，避免用户误判为硬件脱机或死锁。
 
 
