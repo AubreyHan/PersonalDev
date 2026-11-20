@@ -32,6 +32,8 @@ graph TD
 
 ```text
 my-project/
+├── Docs/               # 项目开发文档 (PRD, ARCHITECTURE, SPEC, IMPLEMENTATION_PLAN)
+├── Release/            # 构建生成的可执行文件与安装包交付产物
 ├── src/
 │   ├── components/     # UI 视图组件
 │   ├── services/       # 业务服务与 API 封装
