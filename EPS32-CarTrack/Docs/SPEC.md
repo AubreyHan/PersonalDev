@@ -222,8 +222,8 @@ namespace Viewport {
 
 // Tab5 板载 INA226 高精度功耗/电压/电流监测配置
 namespace Ina226Config {
-    constexpr uint8_t  I2C_ADDR           = 0x40;   // Tab5 板载 INA226 物理地址
-    constexpr float    SHUNT_RESISTOR_OHM = 0.02f;  // 20 毫欧精密分流采样电阻 (R_shunt)
+    constexpr uint8_t  I2C_ADDR           = 0x41;   // Tab5 板载 INA226 物理地址 (严禁写 0x40 [ES7210])
+    constexpr float    SHUNT_RESISTOR_OHM = 0.005f; // 5 毫欧精密分流采样电阻 (R_shunt)
     constexpr uint32_t SAMPLE_INTERVAL_MS = 500;   // 500ms (2Hz) 刷新一次功率与电流
     
     // INA226 内部寄存器地址映射
@@ -236,8 +236,8 @@ namespace Ina226Config {
     constexpr uint8_t  REG_MANUF_ID       = 0xFE;   // 制造商 ID (固定 0x5449)
     constexpr uint8_t  REG_DIE_ID         = 0xFF;   // 芯片 ID (固定 0x2260)
     
-    // CAL = trunc(0.00512 / (Current_LSB * R_shunt)) = trunc(0.00512 / (0.0001 * 0.02)) = 2560 (0x0A00)
-    constexpr uint16_t CALIBRATION_VAL    = 2560;   // 0x0A00
+    // CAL = trunc(0.00512 / (Current_LSB * R_shunt)) = trunc(0.00512 / (0.0001 * 0.005)) = 10240 (0x2800)
+    constexpr uint16_t CALIBRATION_VAL    = 10240;  // 0x2800
     constexpr float    CURRENT_LSB_MA     = 0.1f;   // 0.1 mA / bit
     constexpr float    POWER_LSB_MW       = 2.5f;   // 2.5 mW / bit
     constexpr float    BUS_VOLT_LSB_MV    = 1.25f;  // 1.25 mV / bit
@@ -288,7 +288,7 @@ namespace PowerColorConfig {
 }
 
 struct PowerMonitorData {
-    bool               isAvailable;        // INA226 是否在线 (0x40 ACK)
+    bool               isAvailable;        // INA226 是否在线 (0x41 ACK)
     bool               hasExternalPower;   // 是否接通外接电源 (VBUS > 4.5V 或 Current > 0)
     bool               isCharging;         // 是否处于外部电源充电状态 (Current > +15mA)
     BatteryPowerSource powerSource;        // 供电源类型
@@ -364,11 +364,12 @@ struct DualImuStatus {
 ## 2. u-blox NEO-M9N 通信与 AGPS 协议规范
 
 ### 2.1 串口与协议配置
-- **通信接口**：ESP32-P4 UART (M5-Bus RX0: GPIO 38, TX0: GPIO 37)。
-- **初始波特率**：38400 bps（上电初始化后通过 UBX-CFG-PRT 提升至 115200 bps 以支撑 5Hz/10Hz 高频推送）。
+- **通信接口**：ESP32-P4 UART 首选 M5-Bus Port C（GPIO 7 `PC_RX` $\leftarrow$ M9N TXD，GPIO 6 `PC_TX` $\rightarrow$ M9N RXD，Pin 15/16），备选自动探测 GPIO 48/47（Pin 22/23）与 GPIO 38/37（RX0/TX0，Pin 13/14）；PPS 默认 GPIO 51。
+- **初始波特率**：38400 bps（上电初始化后通过 u-blox M9 `UBX-CFG-VALSET` 提升至 115200 bps 以支撑 5Hz/10Hz 高频推送）。
 - **启用报文**：
-  - `UBX-NAV-PVT` (0x01, 0x07)：高频导航位置、速度、时间综合报文（输出频率 5Hz）。
-  - `UBX-NAV-SIG` (0x01, 0x43)：多星载噪比与信号质量报文（输出频率 1Hz）。
+  - `UBX-NAV-PVT` (0x01, 0x07)：高频导航位置、速度、时间综合报文（输出频率 5Hz/10Hz）。
+  - `UBX-NAV-SAT` (0x01, 0x35)：1Hz 全星座可视星（仰角/方位角/C/N0/解算状态）报文。
+  - `UBX-NAV-DOP` (0x01, 0x04)：1Hz 精度衰减因子（HDOP/VDOP/PDOP）报文。
   - 关闭繁重的 NMEA 文本输出，仅保留纯二进制 UBX 协议以节省 CPU 解析负担。
 
 ### 2.2 Wi-Fi 触发的 NTP 时间辅助注入 (`UBX-MGA-INI-TIME_UTC`)
@@ -380,7 +381,7 @@ struct DualImuStatus {
   - `ref` = 0 (无外置 PPS，直接生效)
   - `leapSecs` = 18 (当前 GPS 闰秒)
   - `year`, `month`, `day`, `hour`, `minute`, `second`
-  - `accuracyS` = 0, `accuracyNs` = 50000000 (假定 NTP 精度 $\pm 50\text{ms}$)
+  - `tAccS` (偏移 `16..17`, `U2`) = 0，`reserved` (偏移 `18..19`, `U1[2]`) = 0，`tAccNs` (偏移 `20..23`, `U4`) = 50000000 (假定 NTP 精度 $\pm 50\text{ms}$)
 - **效果**：模组立即锁定参考时间，大幅缩窄多普勒频移搜索窗口。
 
 ### 2.3 u-blox AssistNow Online 星历下载规范
@@ -424,8 +425,8 @@ struct DualImuStatus {
 - **天线回路与射频干扰监测 (`UBX-MON-RF`)**：
   - 轮询周期：每 2 秒下发一次请求查询射频状态。
   - 提取字段：
-    - `jamFlags`：低 2 位表示干扰程度（0=OK，1=Warning，2=Critical）；
-    - `antStatus`：天线供电回路（1=正常，2=断线/未插好，3=短路）；
+    - `flags[1:0]` (`jammingState`)：低 2 位表示干扰程度（0=Unknown/未启用，1=OK，2=Warning [有干扰但维持定位]，3=Critical [严重干扰无可靠定位]；需启用 `CFG-ITFM-ENABLE=1`）；
+    - `antStatus`：天线供电回路（0=INIT/OFF，1=DONTKNOW，2=OK [正常]，3=SHORT [短路]，4=OPEN [开路/未插紧]）；
     - `noisePerMS`：高频环境噪声本底强度。
 - **地库出库极速温启动位置注入 (`UBX-MGA-INI-POS_LLH`)**：
   - 触发条件：开机自检时若从 NVS 中读出有效的上次熄火坐标。

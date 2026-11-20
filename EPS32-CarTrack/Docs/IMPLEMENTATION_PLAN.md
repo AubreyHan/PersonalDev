@@ -117,10 +117,10 @@
 ## Phase 5: Tab5 板载 INA226 复合库仑计与 IP2326 充放电管理 (Power Service)
 
 ### 目标
-驱动 Tab5 主板板载 INA226 芯片（I2C `0x40`），结合 $20\text{m}\Omega$ 分流电阻，开发软硬件复合库仑计（安时积分 + 11 节点 OCV 曲线校准），实现 NP-F550 电池状态与车载 USB-C / HVIN 供电监控。
+驱动 Tab5 主板板载 INA226 芯片（I2C `0x41`；注：`0x40` 为 ES7210 麦克风 ADC 严禁误写），结合 $5\text{m}\Omega$ 分流电阻，开发软硬件复合库仑计（安时积分 + 11 节点 OCV 曲线校准），实现 NP-F550 电池状态与车载 USB-C / HVIN 供电监控。
 
 ### 原子任务清单
-- [x] **Task 5.1**：创建 `src/driver/Ina226Driver.h/.cpp`，初始化 INA226 寄存器（配置字 `0x4127`，校准字 `CAL = 2560`，电流分辨率 $0.1\text{mA/bit}$）。
+- [x] **Task 5.1**：创建 `src/driver/Ina226Driver.h/.cpp`，初始化 INA226 寄存器（配置字 `0x4127`，校准字 `CAL = 10240`，电流分辨率 $0.1\text{mA/bit}$）。
 - [x] **Task 5.2**：开发 `src/service/PowerMonitorService.h/.cpp`，FreeRTOS 500ms 定时采样总线电压 (mV)、瞬态电流 (mA) 与即时功耗 (mW)。
 - [x] **Task 5.3**：实现动态安时积分器：按 $\Delta Q = I \times \Delta t \times \eta$ 维护 NP-F550 电池组（标称 2000mAh，2串 7.4V）剩余容量。
 - [x] **Task 5.4**：实现静态 OCV 零漂自动校准：当 $|I| < 20\text{mA}$ 维持超 5 秒时，根据 7.4V (2S) 11 节点 OCV 标定表强制对冲累积漂移。
@@ -153,7 +153,7 @@
   - 实现各功能块专职跳转路由，彻底消除手势与功能打架。
 - [x] **Task 7.3**：实现 `src/ui/pages/BasePage.h`：统一封装右侧全高安全剪裁视口（`canvas.setClipRect(160, 0, 1120, 720)`）。
 - [x] **Task 7.4**：开发 **PageInit**（开机自检搜星页）：硬件自检状态、全景动态搜星雷达、TF 卡不兼容自动提示格式化、Wi-Fi 已连状态（SSID/信号/IP）与配网按钮。
-- [x] **Task 7.5**：开发 **Page1Dashboard**（核心主仪表盘）：左侧 360px 大圆形罗盘 + 右侧 120pt 发光数码主车速、实时海拔与 TRIP 里程卡片；**实现长按 TRIP 卡片 2 秒触发机身马达短震与全系统联动归零重置**。
+- [x] **Task 7.5**：开发 **Page1Dashboard**（核心主仪表盘）：左侧 360px 大圆形罗盘 + 右侧 120pt 发光数码主车速、实时海拔与 TRIP 里程卡片；**实现长按 TRIP 卡片 2 秒触发板载扬声器确认提示音（ES8388 + NS4150B，Tab5 无内置振动马达）与全系统联动归零重置**。
 - [x] **Task 7.6**：开发 **Page2Altitude**（海拔起伏折线页）：顶部实时海拔与累计爬升；中部 1050px 超宽幅 1 小时连续起伏折线图；底部最高/最低海拔极值。
 - [x] **Task 7.7**：开发 **Page3Speed**（车速折线与极速详情页）：顶部实时车速与最高时速 (MAX)、平均时速 (AVG)，坚决不显示最低时速；中部 1050px 宽幅车速折线图；底部高速/城市/缓行工况分布与行驶/怠速用时。
 - [x] **Task 7.8**：开发 **Page4Trail**（矢量自驾轨迹与返航地图）：
@@ -174,6 +174,6 @@
 ### 原子任务清单
 - [x] **Task 8.1**：多核调度联调：Core 0（`gnssTask` + `netTask`），Core 1（`uiTask` + `trackLoggerTask` + `pwrTask`）。
 - [ ] **Task 8.2**：极限工况模拟与验证：
-  - **TRIP 长按 2 秒归零全链路测试**：验证马达震动、Page 1 里程归零、Page 2 极值归位、Page 3 均速重计、Page 4 轨迹重锚、Page 5 峰值 G 清零及 GPX 写入新分段；
+  - **TRIP 长按 2 秒归零全链路测试**：验证板载扬声器确认提示音、Page 1 里程归零、Page 2 极值归位、Page 3 均速重计、Page 4 轨迹重锚、Page 5 峰值 G 清零及 GPX 写入新分段；
   - **高频并发稳定性测试**：连续 48 小时 10Hz 定位、1Hz GPX 双流写盘、60fps UI 渲染，监测 Free Heap 与 PSRAM 泄漏（泄漏为 0）；
   - **瞬态掉电自愈测试**：在行驶录制中强行拔掉车充，开机自检自动扫描并 100% 修复 GPX XML 标签，零文件损坏。
