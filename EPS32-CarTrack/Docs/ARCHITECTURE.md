@@ -268,7 +268,7 @@ ESP32-P4NRW32 拥有双核高性能 RISC-V 处理器（360/400MHz 随批次规�
 ```text
   +--------------------------+          +--------------------------+
   | Tab5 主板 BMI270 (0x68)  |          | Module GNSS BMI270(0x69) |
-  | (Master IMU, 直连RTC中断)|          | (Slave IMU, SDO上拉出厂)  |
+  | (Master IMU, 直连RTC中断)|          | (Slave IMU, 断电SW4→0x69)|
   +------------+-------------+          +------------+-------------+
                | 50Hz I2C 采样                       | 50Hz I2C 采样
                +------------------+  +---------------+
@@ -291,6 +291,9 @@ ESP32-P4NRW32 拥有双核高性能 RISC-V 处理器（360/400MHz 随批次规�
         |                                                       |
         | 4. 熄火深度休眠监听 (Deep Sleep Wakeup)               |
         |    - 停车满 20 分钟休眠时，仅由 0x68 硬件中断监听微动 |
+        |                                                       |
+        | 5. 副片未拨码单芯片降级 (Single-IMU Fallback)         |
+        |    - 0x69 离线时平滑降级单 Master(0x68)并提示检查 SW4 |
         +-------------------------------------------------------+
 ```
 
@@ -340,7 +343,7 @@ m5-vehicle-tracker/
 │   │   ├── TunnelDb.h            # 全国特长隧道微型数据库 (LittleFS / PSRAM)
 │   │   ├── PowerMonitorService.h/.cpp # INA226 复合库仑计、统一休眠/纯电池关机与高温热保护
 │   │   ├── TimeService.h/.cpp  # 双源时钟调度（NTP / GPS / RTC 闭环）与日出日落背光推算
-│   │   ├── AgpsService.h/.cpp  # u-blox AssistNow 网络拉取与注入
+│   │   ├── AgpsService.h/.cpp  # u-blox AGPS 注入服务 (AgpsProvider: 过渡 GetOnlineData HTTPS / 演进 Live Orbits + 静默降级)
 │   │   ├── WeatherService.h/.cpp # GPS 坐标反查实时天气 (12h 双时段)
 │   │   ├── TrackLogger.h/.cpp  # 三目录 GPX 双流落盘、隐私暂停、双条件配额与 DAY/SUB 快照恢复
 │   │   ├── OneDriveSyncService.h/.cpp # Microsoft OAuth 2.0 Device Code 与全量增量云同步

@@ -611,7 +611,8 @@ coredump, data, coredump, 0xff0000, 0x10000,
 | `last_day_int` | `uint32_t`| 0   | 上次记录的本地日期整数 (YYYYMMDD，用于检测跨天午夜清零) |
 | `day_dist`     | `double`  | 0.0 | 当日累计行驶里程 (km) |
 | `man_dist`     | `double`  | 0.0 | 小记累计行驶里程 (km) |
-| `agps_token`   | `String`  | `""` | u-blox AssistNow Online Token |
+| `agps_token`   | `String`  | `""` | u-blox AssistNow Token（过渡兼容旧版 Online，预留迁移 AssistNow Live Orbits） |
+| `agps_provider`| `String`  | `"legacy_online"` | AGPS 服务提供方标识：`legacy_online`（过渡兼容）/ `live_orbits`（新一代 AssistNow Live Orbits） |
 | `od_client_id` | `String`  | `""` | Microsoft OneDrive Azure App Client ID |
 | `od_tenant`    | `String`  | `"common"` | Microsoft Entra Tenant (`common` / `consumers` 等) |
 | `od_auto_sync` | `bool`    | `true` | OneDrive 自动云同步开关 |
