@@ -1,6 +1,9 @@
 #include "TrackLogger.h"
 #include "../driver/RtcDriver.h"
 #include <Preferences.h>
+#if defined(CONFIG_IDF_TARGET_ESP32P4)
+#include <esp_ldo_regulator.h>
+#endif
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -73,8 +76,7 @@ TrackLogger& TrackLogger::instance() {
 }
 
 TrackLogger::TrackLogger()
-    : _sdMutex(xSemaphoreCreateRecursiveMutex()),
-      _sdSpi(FSPI) {}
+    : _sdMutex(xSemaphoreCreateRecursiveMutex()) {}
 
 void TrackLogger::fatDateTimeCallback(uint16_t* date, uint16_t* time) {
     uint16_t y  = 2026;
@@ -182,29 +184,59 @@ void TrackLogger::saveDailyNvsState(uint32_t ymd, float dayDistKm) {
 }
 
 bool TrackLogger::mountCardLocked() {
-    // Dedicated SPI setup per Board #3 §1.4:
-    // Pull up unused SDMMC DAT1/DAT2 lines to prevent floating current/noise
+#if defined(CONFIG_IDF_TARGET_ESP32P4)
+    // Enable ESP32-P4 internal LDO_VO4 (3.3V) supplying VDD_IO_5 (GPIO 39..48: Tab5 MicroSD)
+    static esp_ldo_channel_handle_t s_sdLdo4Handle = nullptr;
+    if (s_sdLdo4Handle == nullptr) {
+        esp_ldo_channel_config_t ldoCfg = {};
+        ldoCfg.chan_id    = 4;
+        ldoCfg.voltage_mv = 3300;
+        const esp_err_t ldoErr = esp_ldo_acquire_channel(&ldoCfg, &s_sdLdo4Handle);
+        Serial.printf("[SD] ESP32-P4 LDO_VO4 (3300mV) acquire: err=%d\n", static_cast<int>(ldoErr));
+        if (ldoErr == ESP_OK) {
+            delay(30);
+        }
+    }
+#endif
+
+    // Dedicated SPI setup on Tab5 MicroSD (GPIO 39..44):
+    // Pull up unused SDMMC DAT1/DAT2 & MISO lines and deassert CS HIGH before SPI.begin()
     pinMode(SdCardConfig::PIN_DAT1_PULLUP, INPUT_PULLUP);
     pinMode(SdCardConfig::PIN_DAT2_PULLUP, INPUT_PULLUP);
-    _sdSpi.begin(SdCardConfig::PIN_SCK,
-                 SdCardConfig::PIN_MISO,
-                 SdCardConfig::PIN_MOSI,
-                 SdCardConfig::PIN_CS);
+    pinMode(SdCardConfig::PIN_MISO, INPUT_PULLUP);
+    pinMode(SdCardConfig::PIN_CS, OUTPUT);
+    digitalWrite(SdCardConfig::PIN_CS, HIGH);
+    delay(5);
+
+    SPI.end();
+    SPI.begin(SdCardConfig::PIN_SCK,
+              SdCardConfig::PIN_MISO,
+              SdCardConfig::PIN_MOSI,
+              SdCardConfig::PIN_CS);
 
     FsDateTime::setCallback(&TrackLogger::fatDateTimeCallback);
 
-    SdSpiConfig primaryCfg(SdCardConfig::PIN_CS,
-                           DEDICATED_SPI,
-                           SD_SCK_MHZ(SdCardConfig::SPI_FREQ_MHZ),
-                           &_sdSpi);
-    bool cardOk = _sd.cardBegin(primaryCfg);
-    if (!cardOk) {
-        SdSpiConfig fallbackCfg(SdCardConfig::PIN_CS,
-                                DEDICATED_SPI,
-                                SD_SCK_MHZ(SdCardConfig::SPI_FALLBACK_MHZ),
-                                &_sdSpi);
-        cardOk = _sd.cardBegin(fallbackCfg);
+    static constexpr uint32_t kTryMhz[3] = { 20UL, 10UL, 4UL };
+    bool cardOk = false;
+    uint32_t usedMhz = 0UL;
+    for (size_t i = 0; i < 3; ++i) {
+        SdSpiConfig cfg(SdCardConfig::PIN_CS,
+                        SHARED_SPI | USER_SPI_BEGIN,
+                        SD_SCK_MHZ(kTryMhz[i]),
+                        &SPI);
+        if (_sd.cardBegin(cfg)) {
+            cardOk  = true;
+            usedMhz = kTryMhz[i];
+            break;
+        }
     }
+
+    Serial.printf("[SD] cardBegin ok=%d freq=%luMHz errCode=0x%02X errData=0x%02X sectors=%llu\n",
+                  cardOk ? 1 : 0,
+                  static_cast<unsigned long>(usedMhz),
+                  static_cast<unsigned>(_sd.sdErrorCode()),
+                  static_cast<unsigned>(_sd.sdErrorData()),
+                  static_cast<unsigned long long>((_sd.card() != nullptr) ? _sd.card()->sectorCount() : 0ULL));
 
     _cardPresent    = cardOk && (_sd.card() != nullptr) && (_sd.sdErrorCode() == 0);
     _mounted        = false;
@@ -216,13 +248,14 @@ bool TrackLogger::mountCardLocked() {
     }
 
     const bool volOk = _sd.volumeBegin();
+    const uint8_t ft = volOk ? _sd.fatType() : 0U;
+    Serial.printf("[SD] volumeBegin ok=%d fatType=%u\n", volOk ? 1 : 0, static_cast<unsigned>(ft));
     if (!volOk) {
         _fsType         = STORAGE_FS_UNSUPPORTED;
         _formatIncompat = true;
         return false;
     }
 
-    const uint8_t ft = _sd.fatType();
     if (ft == FAT_TYPE_FAT32) {
         _fsType         = STORAGE_FS_FAT32;
         _mounted        = true;
@@ -462,7 +495,11 @@ bool TrackLogger::formatToFat32() {
 
         if (_sd.card() != nullptr) {
             FatFormatter fatFmt;
+            uint8_t  fallbackSecBuf[512];
             uint8_t* secBuffer = _sd.FsVolume::end();
+            if (secBuffer == nullptr) {
+                secBuffer = fallbackSecBuf;
+            }
             const bool switchSpi = _sd.hasDedicatedSpi() && !_sd.isDedicatedSpi();
             bool spiOk = true;
             if (switchSpi) {
@@ -1253,6 +1290,26 @@ void TrackLogger::handlePendingCommands(const SystemStateSnapshot& snap) {
         {
             StateGuard guard(SystemState::instance());
             SystemState::instance().data().storage.cmdRefreshStorage = false;
+        }
+        if (!_mounted) {
+            uint16_t healedCount = 0;
+            {
+                SdGuard sdLock(_sdMutex);
+                if (mountCardLocked()) {
+                    ensureDirectoriesAndLedgerLocked();
+                    healedCount = healUnclosedGpxFilesLocked();
+                    enforceStorageQuota50PercentLocked();
+                }
+            }
+            {
+                StateGuard guard(SystemState::instance());
+                SystemStateSnapshot& st = SystemState::instance().data();
+                st.boot.tfCardMounted            = _mounted;
+                st.boot.tfCardFormatIncompatible = _formatIncompat;
+                if (healedCount > 0U) {
+                    st.storage.healedFilesOnBoot = static_cast<uint16_t>(st.storage.healedFilesOnBoot + healedCount);
+                }
+            }
         }
         refreshStorageStats();
     }

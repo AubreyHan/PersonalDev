@@ -40,6 +40,9 @@ WeatherService& WeatherService::instance() {
 WeatherService::WeatherService()
     : _initialized(false),
       _fetchedWithLiveGnss(false),
+      _hasNvsFallbackCoords(false),
+      _nvsFallbackLat(0.0),
+      _nvsFallbackLon(0.0),
       _lastFetchMillis(0),
       _lastAttemptMillis(0) {}
 
@@ -47,6 +50,7 @@ bool WeatherService::begin() {
     if (_initialized) {
         return true;
     }
+    loadNvsFallbackCoords();
     loadOfflineCache();
     _initialized = true;
     return true;
@@ -80,15 +84,15 @@ void WeatherService::update() {
         return;
     }
 
+    const uint32_t nowMs = millis();
+    if (!manualRefresh && _lastAttemptMillis != 0 && (nowMs - _lastAttemptMillis) < RETRY_BACKOFF_MS) {
+        return;
+    }
+
     double queryLat = 0.0;
     double queryLon = 0.0;
     bool   isLive   = false;
     if (!resolveQueryCoordinates(queryLat, queryLon, isLive)) {
-        return;
-    }
-
-    const uint32_t nowMs = millis();
-    if (!manualRefresh && _lastAttemptMillis != 0 && (nowMs - _lastAttemptMillis) < RETRY_BACKOFF_MS) {
         return;
     }
 
@@ -491,6 +495,36 @@ void WeatherService::evaluateDrivingHazard(WeatherData& wx) const {
              "未来12小时沿途气象平稳，祝您行车安全");
 }
 
+void WeatherService::loadNvsFallbackCoords() {
+    _hasNvsFallbackCoords = false;
+    _nvsFallbackLat       = 0.0;
+    _nvsFallbackLon       = 0.0;
+
+    Preferences prefs;
+    if (!prefs.begin(NvsConfig::NAMESPACE, true)) {
+        return;
+    }
+    int32_t latE7 = 0;
+    int32_t lonE7 = 0;
+    if (prefs.isKey(NvsConfig::KEY_LAST_LAT_E7) && prefs.isKey(NvsConfig::KEY_LAST_LON_E7)) {
+        latE7 = prefs.getInt(NvsConfig::KEY_LAST_LAT_E7, 0);
+        lonE7 = prefs.getInt(NvsConfig::KEY_LAST_LON_E7, 0);
+    }
+    prefs.end();
+
+    if (latE7 == 0 && lonE7 == 0) {
+        return;
+    }
+    const double lat = static_cast<double>(latE7) * 1e-7;
+    const double lon = static_cast<double>(lonE7) * 1e-7;
+    if (fabs(lat) > 90.0 || fabs(lon) > 180.0) {
+        return;
+    }
+    _nvsFallbackLat       = lat;
+    _nvsFallbackLon       = lon;
+    _hasNvsFallbackCoords = true;
+}
+
 bool WeatherService::resolveQueryCoordinates(double& outLat, double& outLon, bool& outIsLiveGnss) const {
     {
         StateGuard lock(SystemState::instance());
@@ -504,30 +538,12 @@ bool WeatherService::resolveQueryCoordinates(double& outLat, double& outLon, boo
         }
     }
 
-    Preferences prefs;
-    if (!prefs.begin(NvsConfig::NAMESPACE, true)) {
-        return false;
-    }
-    int32_t latE7 = 0;
-    int32_t lonE7 = 0;
-    if (prefs.isKey(NvsConfig::KEY_LAST_LAT_E7) && prefs.isKey(NvsConfig::KEY_LAST_LON_E7)) {
-        latE7 = prefs.getInt(NvsConfig::KEY_LAST_LAT_E7, 0);
-        lonE7 = prefs.getInt(NvsConfig::KEY_LAST_LON_E7, 0);
-    }
-    prefs.end();
-
-    if (latE7 == 0 && lonE7 == 0) {
+    if (!_hasNvsFallbackCoords) {
         return false;
     }
 
-    const double lat = static_cast<double>(latE7) * 1e-7;
-    const double lon = static_cast<double>(lonE7) * 1e-7;
-    if (fabs(lat) > 90.0 || fabs(lon) > 180.0) {
-        return false;
-    }
-
-    outLat        = lat;
-    outLon        = lon;
+    outLat        = _nvsFallbackLat;
+    outLon        = _nvsFallbackLon;
     outIsLiveGnss = false;
     return true;
 }
