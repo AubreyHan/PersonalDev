@@ -121,22 +121,23 @@ flowchart TB
         engine_agps["u-blox AGPS (AssistNow) 极速注入服务"]
         engine_pwr["INA226 复合库仑计服务<br>(安时积分 + OCV 静态曲线校准)"]
         engine_weather["GPS 坐标反查实时气象引擎<br>(Open-Meteo REST / 12h双时段)"]
-        engine_track["GPX 轨迹双流记录器<br>(WGS84+GCJ02/连续切片/自愈)"]
+        engine_track["GPX 轨迹双流记录器<br>(WGS84+GCJ02/三目录/隐私暂停/快照)"]
         engine_dr["双 IMU 均值融合降噪与隧道 DR 推算引擎"]
-        engine_net["Wi-Fi 6 管理器 & SoftAP 导出<br>(Multi-SSID / 独立热点分享)"]
+        engine_net["Wi-Fi 6 & 安全门户<br>(WPA2随机码/STA管理/OTA/HTTPS CA)"]
+        engine_cloud["Microsoft OneDrive 云同步引擎<br>(Device Code / 全量W-C同步 / 预同步)"]
     end
 
     subgraph Presentation ["UI 展示与触控路由 (Presentation Layer)"]
-        dock["左侧 160px 常驻 Dock<br>(主页/时钟/GPS/WiFi/电池/天气/工具)"]
-        subgraph MainPages ["右侧 1120x720 全高视口 (左右滑动路由)"]
-            p1["Page 1: 驾驶主仪表盘 (360px大罗盘/车速热区/长按2s清零)"]
+        dock["左侧 160px 常驻 Dock<br>(主页/时钟/GPS·REC·PAUSE/WiFi/电池/天气/工具)"]
+        subgraph MainPages ["右侧 1120x720 全高视口 (公英制切换 / 防分心锁)"]
+            p1["Page 1: 驾驶主仪表盘 (360px大罗盘/车速热区/仅单次长按2s清零)"]
             p2["Page 2: 海拔高度与1050px宽连续起伏折线图"]
-            p3["Page 3: 车速变化与1050px宽连续折线图 (MAX/AVG)"]
-            p4["Page 4: 矢量自驾轨迹 (全画幅自适应铺满+悬浮HUD)"]
-            p5["Page 5: 车辆动态 G 值靶图 (400px) 与越野姿态水平仪"]
+            p3["Page 3: 车速变化与1050px宽连续折线图 (95/120纯视觉变色)"]
+            p4["Page 4: 矢量自驾轨迹 (全画幅铺满+重启GPX恢复+悬浮HUD)"]
+            p5["Page 5: 车辆动态 G 值靶图 (400px) 与姿态水平仪 (一键校准)"]
             p6["Page 6: 12小时大字双时段天气预报 (前后12h一键切)"]
             p7["Page 7: 多时区世界时钟 (2x2宽幅530x320大卡片)"]
-            p8["Page 8: 2x2动态扩展工具箱 (TF管理/WiFi/GPS/设置)"]
+            p8["Page 8: 2x2动态扩展工具箱 (5核心工具自动分2页)"]
         end
         dock -.->|点击🏠| p1
         dock -.->|点击时钟| p7

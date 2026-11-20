@@ -309,28 +309,47 @@ namespace GestureConfig {
     constexpr float   DIRECTION_RATIO          = 1.5f;// 主向位移/副向位移判定比率
 }
 
-// 车辆运动唤醒、静止休眠与存储配额参数规范
+// 车辆运动唤醒、静止休眠、热管理、安全防分心与存储配额参数规范
 namespace MotionPowerConfig {
-    constexpr uint32_t HOURLY_SPLIT_POINTS        = 3600;    // 每小时截断生成新文件 (3600点)
-    constexpr uint32_t STANDSTILL_TIMEOUT_MS      = 1200000; // 车辆停止移动满 20 分钟 (1200s) 自动停止轨迹、停止行程并休眠
-    constexpr uint32_t STANDSTILL_STOP_RECORD_MS  = 1200000; // 20 分钟静止自动闭合 GPX 文件 (1200s)
-    constexpr uint32_t SILENT_ASSESS_WINDOW_MS    = 3000;    // 3 秒静默评估窗口 (防误开机)
-    constexpr float    STATIC_VARIANCE_THRESH     = 0.005f;  // 地库无GPS时IMU静止方差门限 (m/s^2)
-    constexpr float    SUSTAINED_ACCEL_THRESH     = 0.12f;   // 真实起步持续推背加速度 (G)
-    constexpr uint32_t SUSTAINED_ACCEL_MS         = 1500;    // 持续推背时间门限 (ms)
-    constexpr uint16_t BATTERY_CAPACITY_MAH       = 2000;    // NP-F550 标准容量 (mAh)
-    constexpr float    BATTERY_CHARGE_MAX_TEMP_C  = 55.0f;   // 高温停止充电保护温度 (°C)
-    constexpr float    BATTERY_CHARGE_RESUME_TEMP = 45.0f;   // 降温恢复充电温度 (°C)
+    constexpr uint32_t HOURLY_SPLIT_POINTS         = 3600;    // 每小时截断生成新文件 (3600点)
+    constexpr uint32_t STANDSTILL_TIMEOUT_MS       = 1200000; // 车辆停止移动满 20 分钟 (1200s) 自动结算行程并休眠
+    constexpr uint32_t STANDSTILL_STOP_RECORD_MS   = 1200000; // 20 分钟静止自动闭合 GPX 文件 (1200s)
+    constexpr uint32_t BATTERY_STANDBY_POWEROFF_MS = 600000;  // 纯电池休眠连续满 10 分钟 (600s) 自动彻底关机
+    constexpr float    BATTERY_STANDBY_MIN_SOC     = 15.0f;   // 纯电池休眠时电量 <= 15% 自动彻底关机
+    constexpr uint32_t SILENT_ASSESS_WINDOW_MS     = 3000;    // 3 秒静默评估窗口 (防误开机)
+    constexpr float    STATIC_VARIANCE_THRESH      = 0.005f;  // 地库无GPS时IMU静止方差门限 (m/s^2)
+    constexpr float    SUSTAINED_ACCEL_THRESH      = 0.12f;   // 真实起步持续推背加速度 (G)
+    constexpr uint32_t SUSTAINED_ACCEL_MS          = 1500;    // 持续推背时间门限 (ms)
+    constexpr uint16_t BATTERY_CAPACITY_MAH        = 2000;    // NP-F550 标准容量 (mAh)
+    constexpr float    BATTERY_CHARGE_MAX_TEMP_C   = 55.0f;   // 高温停止充电保护温度 (°C, BMP280读数, 与背部电池有温差)
+    constexpr float    BATTERY_CHARGE_RESUME_TEMP  = 45.0f;   // 降温恢复充电温度 (°C)
+    constexpr float    THERMAL_DIM_TEMP_C          = 60.0f;   // 极端高温屏幕降亮预警门限 (°C)
+    constexpr uint8_t  THERMAL_DIM_BRIGHTNESS      = 100;     // 高温保护最大背光亮度 (<= 100/255)
     
-    // TF 卡存储配额与循环覆盖规范 (严格限制不超过卡容量一半)
-    constexpr float    TRACK_STORAGE_QUOTA_RATIO  = 0.50f;   // 轨迹数据总容量严格限制不超过 TF 卡总容量的 50%
-    constexpr float    TRACK_RECOVERY_QUOTA_RATIO = 0.40f;   // 触发循环清理时成对删除最旧 W/C 轨迹，回退释放至 40%
-    constexpr float    KINEMATIC_MAX_SPEED_KMH    = 180.0f;  // 动力学最大合理车速突变门限 (km/h)
-    constexpr float    KINEMATIC_MAX_ACCEL_G      = 1.2f;    // 动力学最大合理加速度门限 (G)
+    // TF 卡双条件存储配额与循环覆盖规范 (50% 容量上限 + 200MB 最低剩余保底)
+    constexpr float    TRACK_STORAGE_QUOTA_RATIO   = 0.50f;   // 轨迹数据总容量严格限制不超过 TF 卡总容量的 50%
+    constexpr float    TRACK_RECOVERY_QUOTA_RATIO  = 0.40f;   // 触发循环清理时成对删除最旧 W/C 轨迹，回退释放至 <= 40%
+    constexpr uint32_t MIN_FREE_SPACE_TRIGGER_MB   = 200;     // 整卡可用剩余空间 < 200MB 时同步触发清理
+    constexpr uint32_t MIN_FREE_SPACE_RECOVER_MB   = 500;     // 循环清理后整卡可用剩余空间恢复至 >= 500MB
+    constexpr float    KINEMATIC_MAX_SPEED_KMH     = 180.0f;  // 动力学最大合理车速突变门限 (km/h)
+    constexpr float    KINEMATIC_MAX_ACCEL_G       = 1.2f;    // 动力学最大合理加速度门限 (G)
     
     // MagSafe 强磁免疫航向融合参数规范 (完全旁路地磁计)
-    constexpr bool     BYPASS_GEOMAGNETIC_BMM150  = true;    // 屏蔽地磁计，彻底免疫 MagSafe 磁吸环强磁干扰
-    constexpr float    STANDSTILL_HEADING_LOCK_KMH= 1.8f;    // 车速 <= 1.8km/h 触发静态航向物理锁死
+    constexpr bool     BYPASS_GEOMAGNETIC_BMM150   = true;    // 屏蔽地磁计，彻底免疫 MagSafe 磁吸环强磁干扰
+    constexpr float    STANDSTILL_HEADING_LOCK_KMH = 1.8f;    // 车速 <= 1.8km/h 触发静态航向物理锁死
+}
+
+// 固定超速视觉变色与行车安全防分心阈值规范 (不设超速声音蜂鸣)
+namespace SafetySpeedConfig {
+    constexpr float    SPEED_WARN_YELLOW_KMH       = 95.0f;   // >= 95 km/h 车速数字变竞速黄 (#FFD700)
+    constexpr float    SPEED_ALERT_RED_KMH         = 120.0f;  // >= 120 km/h 车速数字变警示红 (#FF3B30)
+    constexpr float    DRIVING_SAFETY_LOCK_KMH     = 10.0f;   // > 10 km/h 锁定高风险配置/擦除/OTA操作防驾驶分心
+}
+
+// 隧道盲区 DR 纵向防漂移约束参数规范
+namespace TunnelDrConfig {
+    constexpr float    TUNNEL_DR_MAX_SPEED_KMH     = 120.0f;  // 隧道内无轮速参考时推算速度钳位上限 (km/h)
+    constexpr uint32_t TUNNEL_DR_MAX_DURATION_SEC  = 1500;    // 连续无卫星超 25 分钟 (1500s) 挂起 DR 递推防里程暴涨
 }
 
 // 双 BMI270 冗余互验与加权均值降噪参数规范 (Option A)
