@@ -508,8 +508,12 @@ bool WeatherService::resolveQueryCoordinates(double& outLat, double& outLon, boo
     if (!prefs.begin(NvsConfig::NAMESPACE, true)) {
         return false;
     }
-    const int32_t latE7 = prefs.getInt(NvsConfig::KEY_LAST_LAT_E7, 0);
-    const int32_t lonE7 = prefs.getInt(NvsConfig::KEY_LAST_LON_E7, 0);
+    int32_t latE7 = 0;
+    int32_t lonE7 = 0;
+    if (prefs.isKey(NvsConfig::KEY_LAST_LAT_E7) && prefs.isKey(NvsConfig::KEY_LAST_LON_E7)) {
+        latE7 = prefs.getInt(NvsConfig::KEY_LAST_LAT_E7, 0);
+        lonE7 = prefs.getInt(NvsConfig::KEY_LAST_LON_E7, 0);
+    }
     prefs.end();
 
     if (latE7 == 0 && lonE7 == 0) {
@@ -556,6 +560,9 @@ bool WeatherService::loadOfflineCache() {
         return false;
     }
 
+    if (!LittleFS.exists(WEATHER_CACHE_REL_PATH)) {
+        return false;
+    }
     fs::File f = LittleFS.open(WEATHER_CACHE_REL_PATH, "r");
     if (!f) {
         return false;

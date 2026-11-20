@@ -54,7 +54,9 @@ bool AgpsService::begin(RawUbxInjectCallback injectCallback) {
     char nvsToken[64] = {};
     Preferences prefs;
     if (prefs.begin(NvsConfig::NAMESPACE, true)) {
-        prefs.getString(NvsConfig::KEY_AGPS_TOKEN, nvsToken, sizeof(nvsToken));
+        if (prefs.isKey(NvsConfig::KEY_AGPS_TOKEN)) {
+            prefs.getString(NvsConfig::KEY_AGPS_TOKEN, nvsToken, sizeof(nvsToken));
+        }
         prefs.end();
     }
     if (nvsToken[0] != '\0') {
@@ -385,13 +387,7 @@ bool AgpsService::resolveToken(char* outToken, size_t outSize) const {
         }
     }
 
-    if (outToken[0] == '\0') {
-        Preferences prefs;
-        if (prefs.begin(NvsConfig::NAMESPACE, true)) {
-            prefs.getString(NvsConfig::KEY_AGPS_TOKEN, outToken, outSize);
-            prefs.end();
-        }
-    }
+    // Read strictly from RAM (synced at boot & on Web Portal save) to avoid 50Hz NVS flash access.
 
     // Trim whitespace
     size_t len = strlen(outToken);

@@ -137,11 +137,21 @@ void OneDriveSyncService::loadConfigAndTokensFromNvs() {
     char email[64]    = {};
 
     if (prefs.begin(NvsConfig::NAMESPACE, true)) {
-        _refreshToken    = prefs.getString(NvsConfig::KEY_OD_REFRESH_TOK, "");
-        _autoSyncEnabled = prefs.getBool(NvsConfig::KEY_OD_AUTO_SYNC, true);
-        prefs.getString(NvsConfig::KEY_OD_CLIENT_ID, clientId, sizeof(clientId));
-        prefs.getString(NvsConfig::KEY_OD_TENANT, tenant, sizeof(tenant));
-        prefs.getString(NvsConfig::KEY_OD_USER_EMAIL, email, sizeof(email));
+        _refreshToken    = prefs.isKey(NvsConfig::KEY_OD_REFRESH_TOK)
+                               ? prefs.getString(NvsConfig::KEY_OD_REFRESH_TOK, "")
+                               : String();
+        _autoSyncEnabled = prefs.isKey(NvsConfig::KEY_OD_AUTO_SYNC)
+                               ? prefs.getBool(NvsConfig::KEY_OD_AUTO_SYNC, true)
+                               : true;
+        if (prefs.isKey(NvsConfig::KEY_OD_CLIENT_ID)) {
+            prefs.getString(NvsConfig::KEY_OD_CLIENT_ID, clientId, sizeof(clientId));
+        }
+        if (prefs.isKey(NvsConfig::KEY_OD_TENANT)) {
+            prefs.getString(NvsConfig::KEY_OD_TENANT, tenant, sizeof(tenant));
+        }
+        if (prefs.isKey(NvsConfig::KEY_OD_USER_EMAIL)) {
+            prefs.getString(NvsConfig::KEY_OD_USER_EMAIL, email, sizeof(email));
+        }
         prefs.end();
     }
 
@@ -181,8 +191,10 @@ void OneDriveSyncService::resolveClientConfig(String& outClientId, String& outTe
     if (cid[0] == '\0') {
         Preferences prefs;
         if (prefs.begin(NvsConfig::NAMESPACE, true)) {
-            prefs.getString(NvsConfig::KEY_OD_CLIENT_ID, cid, sizeof(cid));
-            if (ten[0] == '\0') {
+            if (prefs.isKey(NvsConfig::KEY_OD_CLIENT_ID)) {
+                prefs.getString(NvsConfig::KEY_OD_CLIENT_ID, cid, sizeof(cid));
+            }
+            if (ten[0] == '\0' && prefs.isKey(NvsConfig::KEY_OD_TENANT)) {
                 prefs.getString(NvsConfig::KEY_OD_TENANT, ten, sizeof(ten));
             }
             prefs.end();
