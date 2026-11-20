@@ -50,6 +50,7 @@ export interface WordItem {
   audioUsUrl: string;
   audioUkUrl: string;
   meanings: WordMeaning[];
+  etymology: string;           // 词根词缀与构词记忆解释
   inflections: WordInflections;
   homophones: string[];        // 同音异义词数组 (小写)，如 ["right", "rite"]
   examples: WordExample[];

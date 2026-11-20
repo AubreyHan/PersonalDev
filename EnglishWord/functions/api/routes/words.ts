@@ -2,14 +2,58 @@ import { Hono } from 'hono';
 import { authMiddleware } from '../middleware/auth';
 import { enrichWord } from '../services/enricher';
 import { normalizeText } from '../../../shared/inflections';
+import { analyzeWordMorphology } from '../../../shared/etymology';
 import { getTodayDateStr } from '../../../shared/ebbinghaus';
 import type { Env, HonoVariables } from '../types';
-import type { WordItem, UserWeakWord } from '../../../shared/types';
+import type { UserWordProgress, WordItem, UserWeakWord } from '../../../shared/types';
 
 export const wordsRouter = new Hono<{ Bindings: Env; Variables: HonoVariables }>();
 
 // 任意登录用户均可访问
 wordsRouter.use('*', authMiddleware);
+
+function buildFreshProgress(userId: string, normalizedText: string, now: number): UserWordProgress {
+  return {
+    userId,
+    normalizedText,
+    status: 'unlearned',
+    ebbinghausStage: 0,
+    nextReviewDate: null,
+    lastStudiedAt: null,
+    lastReviewedDate: null,
+    studyCheckpoint: null,
+    totalReviewCount: 0,
+    errorCount: 0,
+    stageResetCount: 0,
+    lastErrorStep: null,
+    updatedAt: now,
+  };
+}
+
+function buildResetProgressStmt(db: any, userId: string, normalizedText: string, now: number) {
+  return db
+    .prepare(
+      `INSERT INTO user_word_progress (
+        user_id, normalized_text, status, ebbinghaus_stage, next_review_date,
+        last_studied_at, last_reviewed_date, study_checkpoint_json,
+        total_review_count, error_count, stage_reset_count, last_error_step,
+        updated_at
+      ) VALUES (?, ?, 'unlearned', 0, NULL, NULL, NULL, NULL, 0, 0, 0, NULL, ?)
+      ON CONFLICT(user_id, normalized_text) DO UPDATE SET
+        status = 'unlearned',
+        ebbinghaus_stage = 0,
+        next_review_date = NULL,
+        last_studied_at = NULL,
+        last_reviewed_date = NULL,
+        study_checkpoint_json = NULL,
+        total_review_count = 0,
+        error_count = 0,
+        stage_reset_count = 0,
+        last_error_step = NULL,
+        updated_at = excluded.updated_at`
+    )
+    .bind(userId, normalizedText, now);
+}
 
 function mapRowToWordItem(r: any): WordItem {
   return {
@@ -23,6 +67,7 @@ function mapRowToWordItem(r: any): WordItem {
     audioUsUrl: r.audio_us_url,
     audioUkUrl: r.audio_uk_url,
     meanings: JSON.parse(r.meanings_json || '[]'),
+    etymology: r.etymology || '',
     inflections: JSON.parse(r.inflections_json || '{}'),
     homophones: JSON.parse(r.homophones_json || '[]'),
     examples: JSON.parse(r.examples_json || '[]'),
@@ -77,78 +122,224 @@ wordsRouter.get('/', async (c) => {
 });
 
 /**
- * 添加单词/词组到当前用户的个人词库
+ * 添加单词/词组到当前用户的个人词库；
+ * 支持仅传 `{ text }` 自动智能补全；若录入已有词条，重置其学习计划从头按新词开始。
  */
 wordsRouter.post('/', async (c) => {
   const db = c.env.DB;
   const user = c.get('user')!;
   const body = await c.req.json().catch(() => ({}));
 
-  const trimmedText = typeof body.text === 'string' ? body.text.trim() : '';
+  const trimmedText =
+    typeof body.text === 'string' ? body.text.trim().replace(/\s+/g, ' ') : '';
   if (!trimmedText) {
     return c.json({ error: 'BAD_REQUEST', message: '单词/词组内容不能为空' }, 400);
   }
 
   const normalizedText = normalizeText(trimmedText);
+  const now = Date.now();
+  const freshProgress = buildFreshProgress(user.id, normalizedText, now);
 
-  // 检查当前用户是否已存在该词
+  const hasBodyMeanings =
+    Array.isArray(body.meanings) &&
+    body.meanings.some((m: any) => typeof m?.zh === 'string' && m.zh.trim().length > 0);
+
   const existing = await db
-    .prepare('SELECT id, text FROM user_words WHERE user_id = ? AND normalized_text = ?')
+    .prepare('SELECT * FROM user_words WHERE user_id = ? AND normalized_text = ?')
     .bind(user.id, normalizedText)
-    .first<{ id: string; text: string }>();
+    .first<any>();
 
   if (existing) {
-    return c.json(
-      {
-        error: 'DUPLICATE_WORD',
-        message: `词条 "${existing.text}" 已存在于您的词库中，无需重复录入`,
-        existingId: existing.id,
-      },
-      409
-    );
+    const existingMeanings = JSON.parse(existing.meanings_json || '[]');
+    const existingTags = JSON.parse(existing.tags_json || '[]');
+    const shouldEnrich =
+      !hasBodyMeanings && (!existing.etymology || existingMeanings.length === 0);
+    const enriched = shouldEnrich ? await enrichWord(trimmedText, c.env.AI) : null;
+
+    const nextText = trimmedText;
+    const nextSyllables =
+      (typeof body.syllables === 'string' && body.syllables.trim()) ||
+      enriched?.syllables ||
+      existing.syllables ||
+      trimmedText;
+    const nextPhoneticUs =
+      (typeof body.phoneticUs === 'string' && body.phoneticUs.trim()) ||
+      enriched?.phoneticUs ||
+      existing.phonetic_us ||
+      '';
+    const nextPhoneticUk =
+      (typeof body.phoneticUk === 'string' && body.phoneticUk.trim()) ||
+      enriched?.phoneticUk ||
+      existing.phonetic_uk ||
+      nextPhoneticUs;
+    const nextAudioUsUrl =
+      body.audioUsUrl ||
+      enriched?.audioUsUrl ||
+      existing.audio_us_url ||
+      `/api/speech/tts?text=${encodeURIComponent(trimmedText)}&accent=us`;
+    const nextAudioUkUrl =
+      body.audioUkUrl ||
+      enriched?.audioUkUrl ||
+      existing.audio_uk_url ||
+      `/api/speech/tts?text=${encodeURIComponent(trimmedText)}&accent=uk`;
+    const nextMeanings = hasBodyMeanings
+      ? body.meanings
+      : enriched?.meanings && enriched.meanings.length > 0
+      ? enriched.meanings
+      : existingMeanings;
+    const nextInflections =
+      body.inflections && typeof body.inflections === 'object' && hasBodyMeanings
+        ? body.inflections
+        : enriched?.inflections || JSON.parse(existing.inflections_json || '{}');
+    const nextHomophones = Array.isArray(body.homophones) && body.homophones.length > 0
+      ? body.homophones
+      : enriched?.homophones || JSON.parse(existing.homophones_json || '[]');
+    const nextExamples =
+      Array.isArray(body.examples) && body.examples.some((ex: any) => typeof ex?.en === 'string' && ex.en.trim())
+        ? body.examples
+        : enriched?.examples || JSON.parse(existing.examples_json || '[]');
+    const nextTags =
+      Array.isArray(body.tags) && body.tags.length > 0
+        ? body.tags
+        : existingTags.length > 0
+        ? existingTags
+        : enriched?.tags || [];
+    const nextEtymology =
+      (typeof body.etymology === 'string' && body.etymology.trim()) ||
+      enriched?.etymology ||
+      (typeof existing.etymology === 'string' && existing.etymology.trim()) ||
+      analyzeWordMorphology(trimmedText);
+
+    await db.batch([
+      db
+        .prepare(
+          `UPDATE user_words SET
+            text = ?, normalized_text = ?, syllables = ?, phonetic_us = ?, phonetic_uk = ?,
+            audio_us_url = ?, audio_uk_url = ?, meanings_json = ?,
+            inflections_json = ?, homophones_json = ?, examples_json = ?,
+            tags_json = ?, created_at = ?, updated_at = ?, etymology = ?
+           WHERE id = ? AND user_id = ?`
+        )
+        .bind(
+          nextText,
+          normalizedText,
+          nextSyllables,
+          nextPhoneticUs,
+          nextPhoneticUk,
+          nextAudioUsUrl,
+          nextAudioUkUrl,
+          JSON.stringify(nextMeanings),
+          JSON.stringify(nextInflections),
+          JSON.stringify(nextHomophones),
+          JSON.stringify(nextExamples),
+          JSON.stringify(nextTags),
+          now,
+          now,
+          nextEtymology,
+          existing.id,
+          user.id
+        ),
+      buildResetProgressStmt(db, user.id, normalizedText, now),
+    ]);
+
+    const word: WordItem = {
+      id: existing.id,
+      userId: user.id,
+      text: nextText,
+      normalizedText,
+      syllables: nextSyllables,
+      phoneticUs: nextPhoneticUs,
+      phoneticUk: nextPhoneticUk,
+      audioUsUrl: nextAudioUsUrl,
+      audioUkUrl: nextAudioUkUrl,
+      meanings: nextMeanings,
+      etymology: nextEtymology,
+      inflections: nextInflections,
+      homophones: nextHomophones,
+      examples: nextExamples,
+      tags: nextTags,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    return c.json({ word, progress: freshProgress, isExistingReset: true }, 200);
   }
 
-  const wordId = crypto.randomUUID();
-  const now = Date.now();
-  const audioUsUrl = body.audioUsUrl || `/api/speech/tts?text=${encodeURIComponent(trimmedText)}&accent=us`;
-  const audioUkUrl = body.audioUkUrl || `/api/speech/tts?text=${encodeURIComponent(trimmedText)}&accent=uk`;
-  const meanings = Array.isArray(body.meanings) ? body.meanings : [];
-  const inflections = body.inflections && typeof body.inflections === 'object' ? body.inflections : {};
-  const homophones = Array.isArray(body.homophones) ? body.homophones : [];
-  const examples = Array.isArray(body.examples) ? body.examples : [];
-  const tags = Array.isArray(body.tags) ? body.tags : [];
-  const syllables = body.syllables || trimmedText;
-  const phoneticUs = body.phoneticUs || '';
-  const phoneticUk = body.phoneticUk || '';
+  // 新词条：若仅传入文本或缺少释义，自动调用智能补全
+  const enriched = !hasBodyMeanings ? await enrichWord(trimmedText, c.env.AI) : null;
 
-  await db
-    .prepare(
-      `INSERT INTO user_words (
-        id, user_id, text, normalized_text, syllables,
-        phonetic_us, phonetic_uk, audio_us_url, audio_uk_url,
-        meanings_json, inflections_json, homophones_json, examples_json, tags_json,
-        created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    )
-    .bind(
-      wordId,
-      user.id,
-      trimmedText,
-      normalizedText,
-      syllables,
-      phoneticUs,
-      phoneticUk,
-      audioUsUrl,
-      audioUkUrl,
-      JSON.stringify(meanings),
-      JSON.stringify(inflections),
-      JSON.stringify(homophones),
-      JSON.stringify(examples),
-      JSON.stringify(tags),
-      now,
-      now
-    )
-    .run();
+  const wordId = crypto.randomUUID();
+  const audioUsUrl =
+    body.audioUsUrl ||
+    enriched?.audioUsUrl ||
+    `/api/speech/tts?text=${encodeURIComponent(trimmedText)}&accent=us`;
+  const audioUkUrl =
+    body.audioUkUrl ||
+    enriched?.audioUkUrl ||
+    `/api/speech/tts?text=${encodeURIComponent(trimmedText)}&accent=uk`;
+  const meanings = hasBodyMeanings ? body.meanings : enriched?.meanings || [];
+  const inflections =
+    body.inflections && typeof body.inflections === 'object' && Object.keys(body.inflections).length > 0
+      ? body.inflections
+      : enriched?.inflections || {};
+  const homophones =
+    Array.isArray(body.homophones) && body.homophones.length > 0
+      ? body.homophones
+      : enriched?.homophones || [];
+  const examples =
+    Array.isArray(body.examples) && body.examples.some((ex: any) => typeof ex?.en === 'string' && ex.en.trim())
+      ? body.examples
+      : enriched?.examples || [];
+  const tags =
+    Array.isArray(body.tags) && body.tags.length > 0 ? body.tags : enriched?.tags || [];
+  const syllables =
+    (typeof body.syllables === 'string' && body.syllables.trim()) ||
+    enriched?.syllables ||
+    trimmedText;
+  const phoneticUs =
+    (typeof body.phoneticUs === 'string' && body.phoneticUs.trim()) ||
+    enriched?.phoneticUs ||
+    '';
+  const phoneticUk =
+    (typeof body.phoneticUk === 'string' && body.phoneticUk.trim()) ||
+    enriched?.phoneticUk ||
+    phoneticUs;
+  const etymology =
+    (typeof body.etymology === 'string' && body.etymology.trim()) ||
+    enriched?.etymology ||
+    analyzeWordMorphology(trimmedText);
+
+  await db.batch([
+    db
+      .prepare(
+        `INSERT INTO user_words (
+          id, user_id, text, normalized_text, syllables,
+          phonetic_us, phonetic_uk, audio_us_url, audio_uk_url,
+          meanings_json, inflections_json, homophones_json, examples_json, tags_json,
+          created_at, updated_at, etymology
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(
+        wordId,
+        user.id,
+        trimmedText,
+        normalizedText,
+        syllables,
+        phoneticUs,
+        phoneticUk,
+        audioUsUrl,
+        audioUkUrl,
+        JSON.stringify(meanings),
+        JSON.stringify(inflections),
+        JSON.stringify(homophones),
+        JSON.stringify(examples),
+        JSON.stringify(tags),
+        now,
+        now,
+        etymology
+      ),
+    buildResetProgressStmt(db, user.id, normalizedText, now),
+  ]);
 
   const word: WordItem = {
     id: wordId,
@@ -161,6 +352,7 @@ wordsRouter.post('/', async (c) => {
     audioUsUrl,
     audioUkUrl,
     meanings,
+    etymology,
     inflections,
     homophones,
     examples,
@@ -169,7 +361,7 @@ wordsRouter.post('/', async (c) => {
     updatedAt: now,
   };
 
-  return c.json({ word }, 201);
+  return c.json({ word, progress: freshProgress, isExistingReset: false }, 201);
 });
 
 /**
@@ -190,7 +382,10 @@ wordsRouter.put('/:wordId', async (c) => {
     return c.json({ error: 'NOT_FOUND', message: '词条不存在或无权编辑' }, 404);
   }
 
-  const nextText = typeof body.text === 'string' && body.text.trim() ? body.text.trim() : existing.text;
+  const nextText =
+    typeof body.text === 'string' && body.text.trim()
+      ? body.text.trim().replace(/\s+/g, ' ')
+      : existing.text;
   const nextNormalized = normalizeText(nextText);
 
   if (nextNormalized !== existing.normalized_text) {
@@ -225,6 +420,8 @@ wordsRouter.put('/:wordId', async (c) => {
       ? `/api/speech/tts?text=${encodeURIComponent(nextText)}&accent=uk`
       : existing.audio_uk_url);
   const nextMeanings = Array.isArray(body.meanings) ? body.meanings : JSON.parse(existing.meanings_json || '[]');
+  const nextEtymology =
+    typeof body.etymology === 'string' ? body.etymology.trim() : existing.etymology || '';
   const nextInflections =
     body.inflections && typeof body.inflections === 'object'
       ? body.inflections
@@ -242,7 +439,7 @@ wordsRouter.put('/:wordId', async (c) => {
           text = ?, normalized_text = ?, syllables = ?, phonetic_us = ?, phonetic_uk = ?,
           audio_us_url = ?, audio_uk_url = ?, meanings_json = ?,
           inflections_json = ?, homophones_json = ?, examples_json = ?,
-          tags_json = ?, updated_at = ?
+          tags_json = ?, updated_at = ?, etymology = ?
          WHERE id = ? AND user_id = ?`
       )
       .bind(
@@ -259,6 +456,7 @@ wordsRouter.put('/:wordId', async (c) => {
         JSON.stringify(nextExamples),
         JSON.stringify(nextTags),
         now,
+        nextEtymology,
         wordId,
         user.id
       ),
@@ -287,6 +485,7 @@ wordsRouter.put('/:wordId', async (c) => {
     audioUsUrl: nextAudioUsUrl,
     audioUkUrl: nextAudioUkUrl,
     meanings: nextMeanings,
+    etymology: nextEtymology,
     inflections: nextInflections,
     homophones: nextHomophones,
     examples: nextExamples,

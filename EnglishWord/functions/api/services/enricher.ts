@@ -1,5 +1,10 @@
 import { WordItem, WordExample, WordInflections, WordMeaning } from '../../../shared/types';
 import { normalizeText } from '../../../shared/inflections';
+import {
+  analyzeWordMorphology,
+  extractCoreWordFromPhrase,
+  formatYoudaoEtymology,
+} from '../../../shared/etymology';
 
 const IRREGULAR_VERBS: Record<string, Partial<WordInflections>> = {
   be: { thirdPerson: 'is', presentParticiple: 'being', pastTense: 'was', pastParticiple: 'been' },
@@ -284,7 +289,7 @@ function findTargetInSentence(sentence: string, targetText: string, inflections:
  * 单词/词组智能补全服务 (确保中文释义与中文例句翻译 100% 真实可用)
  */
 export async function enrichWord(rawText: string, aiBinding?: any): Promise<EnrichedWordResult> {
-  const text = rawText.trim();
+  const text = rawText.trim().replace(/\s+/g, ' ');
   const normalizedText = normalizeText(text);
   const isPhrase = text.includes(' ');
 
@@ -294,12 +299,13 @@ export async function enrichWord(rawText: string, aiBinding?: any): Promise<Enri
   let audioUsUrl = `/api/speech/tts?text=${encodeURIComponent(text)}&accent=us`;
   let audioUkUrl = `/api/speech/tts?text=${encodeURIComponent(text)}&accent=uk`;
   let meanings: WordMeaning[] = [];
+  let etymology = '';
   let inflections: WordInflections = deriveInflections(text);
   let homophones: string[] = COMMON_HOMOPHONE_MAP[normalizedText] || [];
   let examples: WordExample[] = [];
   let tags: string[] = [];
 
-  // 1. 首选：从有道中英权威词典接口拉取地道中文释义、真声音标及双语例句
+  // 1. 首选：从有道中英权威词典接口拉取地道中文释义、词源词根、真声音标及双语例句
   try {
     const youdaoUrl = `https://dict.youdao.com/jsonapi?q=${encodeURIComponent(normalizedText)}`;
     const ydResp = await fetch(youdaoUrl, {
@@ -311,6 +317,11 @@ export async function enrichWord(rawText: string, aiBinding?: any): Promise<Enri
 
     if (ydResp.ok) {
       const data: any = await ydResp.json();
+
+      // 提取词源/词根与同根词拓展
+      const ydEtym = data?.etym?.etyms?.zh?.[0]?.value;
+      const ydRels = data?.rel_word?.rels;
+      etymology = formatYoudaoEtymology(ydEtym, ydRels);
 
       // 提取音标
       const ec = data?.ec;

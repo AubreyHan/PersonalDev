@@ -1,7 +1,7 @@
 import { MergedInflectionItem, WordInflections } from './types';
 
 export function normalizeText(text: string): string {
-  return text.trim().toLowerCase();
+  return text.trim().replace(/\s+/g, ' ').toLowerCase();
 }
 
 export function escapeRegExp(str: string): string {

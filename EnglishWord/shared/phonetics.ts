@@ -70,15 +70,26 @@ export function evaluatePronunciationSimilarity(
   targetText: string,
   recognizedText: string
 ): PronunciationScoreResult {
-  // 净化非英文字母及空格
-  const cleanTarget = normalizeText(targetText).replace(/[^a-z0-9\s]/g, '');
-  const cleanRecognized = normalizeText(recognizedText).replace(/[^a-z0-9\s]/g, '');
+  // 净化连字符/撇号/非英文字母并规整连续空格
+  const cleanTarget = normalizeText(targetText)
+    .replace(/[-']/g, ' ')
+    .replace(/[^a-z0-9\s]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const cleanRecognized = normalizeText(recognizedText)
+    .replace(/[-']/g, ' ')
+    .replace(/[^a-z0-9\s]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
 
   if (!cleanRecognized) {
     return { score: 0, isAccurate: false, cleanTarget, cleanRecognized };
   }
 
-  if (cleanTarget === cleanRecognized) {
+  if (
+    cleanTarget === cleanRecognized ||
+    cleanTarget.replace(/\s+/g, '') === cleanRecognized.replace(/\s+/g, '')
+  ) {
     return { score: 100, isAccurate: true, cleanTarget, cleanRecognized };
   }
 
