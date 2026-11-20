@@ -2777,7 +2777,7 @@ adminRouter.delete("/users/:userId", async (c) => {
 
 // shared/inflections.ts
 function normalizeText(text) {
-  return text.trim().toLowerCase();
+  return text.trim().replace(/\s+/g, " ").toLowerCase();
 }
 var INFLECTION_META = [
   { key: "plural", label: "\u590D\u6570" },
@@ -2791,6 +2791,333 @@ var INFLECTION_META = [
 var INFLECTION_LABEL_MAP = Object.fromEntries(
   INFLECTION_META.map((m) => [m.key, m.label])
 );
+
+// shared/etymology.ts
+var PHRASE_FUNCTION_WORDS = /* @__PURE__ */ new Set([
+  "be",
+  "am",
+  "is",
+  "are",
+  "was",
+  "were",
+  "been",
+  "being",
+  "do",
+  "does",
+  "did",
+  "done",
+  "have",
+  "has",
+  "had",
+  "get",
+  "got",
+  "take",
+  "took",
+  "make",
+  "made",
+  "a",
+  "an",
+  "the",
+  "to",
+  "of",
+  "in",
+  "on",
+  "at",
+  "for",
+  "with",
+  "from",
+  "by",
+  "as",
+  "into",
+  "up",
+  "out",
+  "off",
+  "down",
+  "over",
+  "about",
+  "it",
+  "one",
+  "ones",
+  "oneself",
+  "not",
+  "no",
+  "so",
+  "than"
+]);
+var PREFIX_RULES = [
+  { forms: ["inter"], label: "inter-", meaning: "\u5728\u2026\u2026\u4E4B\u95F4\u3001\u76F8\u4E92" },
+  { forms: ["trans"], label: "trans-", meaning: "\u8DE8\u8D8A\u3001\u8F6C\u6362\u3001\u8F6C\u79FB" },
+  { forms: ["super"], label: "super-", meaning: "\u8D85\u7EA7\u3001\u5728\u2026\u2026\u4E4B\u4E0A" },
+  { forms: ["micro"], label: "micro-", meaning: "\u5FAE\u3001\u5FAE\u5C0F" },
+  { forms: ["multi"], label: "multi-", meaning: "\u591A\u3001\u591A\u79CD" },
+  { forms: ["under"], label: "under-", meaning: "\u5728\u2026\u2026\u4E0B\u3001\u4E0D\u8DB3" },
+  { forms: ["anti"], label: "anti-", meaning: "\u53CD\u5BF9\u3001\u6297\u3001\u9632" },
+  { forms: ["auto"], label: "auto-", meaning: "\u81EA\u5DF1\u3001\u81EA\u52A8" },
+  { forms: ["over"], label: "over-", meaning: "\u8FC7\u5EA6\u3001\u5728\u2026\u2026\u4E0A\u65B9" },
+  { forms: ["fore"], label: "fore-", meaning: "\u5728\u524D\u9762\u3001\u9884\u5148" },
+  { forms: ["tele"], label: "tele-", meaning: "\u8FDC\u8DDD\u79BB\u3001\u7535\u4FE1" },
+  { forms: ["pre"], label: "pre-", meaning: "\u9884\u5148\u3001\u5728\u2026\u2026\u4E4B\u524D" },
+  { forms: ["pro"], label: "pro-", meaning: "\u5411\u524D\u3001\u652F\u6301" },
+  { forms: ["dis"], label: "dis-", meaning: "\u5426\u5B9A\u3001\u5206\u79BB\u3001\u53BB\u9664" },
+  { forms: ["mis"], label: "mis-", meaning: "\u9519\u8BEF\u3001\u4E0D\u826F" },
+  { forms: ["sub"], label: "sub-", meaning: "\u5728\u4E0B\u9762\u3001\u6B21\u7EA7" },
+  { forms: ["com", "con", "col", "co"], label: "co-/com-/con-/col-", meaning: "\u5171\u540C\u3001\u5168\u90E8\u3001\u52A0\u5F3A" },
+  { forms: ["out"], label: "out-", meaning: "\u5411\u5916\u3001\u8D85\u8FC7" },
+  { forms: ["un"], label: "un-", meaning: "\u4E0D\u3001\u5426\u5B9A\u3001\u76F8\u53CD\u52A8\u4F5C" },
+  { forms: ["in", "im", "il", "ir"], label: "in-/im-/il-/ir-", meaning: "\u5411\u5185\uFF1B\u6216\u8868\u793A\u5426\u5B9A\u201C\u4E0D\u3001\u65E0\u201D" },
+  { forms: ["re"], label: "re-", meaning: "\u56DE\u3001\u91CD\u65B0\u3001\u518D\u6B21\u3001\u76F8\u4E92" },
+  { forms: ["ex"], label: "ex-", meaning: "\u5411\u5916\u3001\u8D85\u51FA" },
+  { forms: ["de"], label: "de-", meaning: "\u5411\u4E0B\u3001\u53BB\u9664\u3001\u4F7F\u51CF\u5F31" },
+  { forms: ["en", "em"], label: "en-/em-", meaning: "\u4F7F\u6210\u4E3A\u3001\u7F6E\u4E8E\u2026\u2026\u4E4B\u4E2D" },
+  { forms: ["bi"], label: "bi-", meaning: "\u4E8C\u3001\u53CC" }
+];
+var ROOT_RULES = [
+  { forms: ["struct"], label: "struct", meaning: "\u5EFA\u9020\u3001\u6784\u5EFA" },
+  { forms: ["scrib", "script"], label: "scrib/script", meaning: "\u5199\u3001\u8BB0\u5F55" },
+  { forms: ["spect", "spic", "spec"], label: "spect/spic/spec", meaning: "\u770B\u3001\u89C2\u5BDF" },
+  { forms: ["chron"], label: "chron", meaning: "\u65F6\u95F4" },
+  { forms: ["graph", "gram"], label: "graph/gram", meaning: "\u5199\u3001\u753B\u3001\u6587\u5B57" },
+  { forms: ["gress", "grad"], label: "grad/gress", meaning: "\u6B65\u3001\u884C\u3001\u524D\u8FDB" },
+  { forms: ["press"], label: "press", meaning: "\u538B\u3001\u6309" },
+  { forms: ["tract"], label: "tract", meaning: "\u62C9\u3001\u62D6\u3001\u5F15" },
+  { forms: ["simil"], label: "simil", meaning: "\u76F8\u4F3C\u3001\u76F8\u540C" },
+  { forms: ["popul"], label: "popul", meaning: "\u4EBA\u6C11\u3001\u5927\u4F17" },
+  { forms: ["dict", "dic"], label: "dict/dic", meaning: "\u8BF4\u3001\u8A00\u3001\u5BA3\u544A" },
+  { forms: ["port"], label: "port", meaning: "\u642C\u8FD0\u3001\u6E2F\u53E3" },
+  { forms: ["form"], label: "form", meaning: "\u5F62\u5F0F\u3001\u5F62\u6210\u3001\u5851\u9020" },
+  { forms: ["duct", "duc"], label: "duc/duct", meaning: "\u5F15\u5BFC\u3001\u5E26\u6765" },
+  { forms: ["miss", "mit"], label: "mit/miss", meaning: "\u9001\u3001\u6295\u3001\u6D3E" },
+  { forms: ["pend", "pens"], label: "pend/pens", meaning: "\u60AC\u6302\u3001\u79F0\u91CD\u3001\u82B1\u8D39" },
+  { forms: ["tain", "ten", "tin"], label: "tain/ten/tin", meaning: "\u63E1\u3001\u6301\u3001\u4FDD\u6301" },
+  { forms: ["vers", "vert"], label: "vers/vert", meaning: "\u8F6C\u3001\u8F6C\u53D8" },
+  { forms: ["logue", "log"], label: "log/logue", meaning: "\u8BF4\u8BDD\u3001\u7814\u7A76\u3001\u903B\u8F91" },
+  { forms: ["phon"], label: "phon", meaning: "\u58F0\u97F3\u3001\u53D1\u97F3" },
+  { forms: ["path"], label: "path", meaning: "\u611F\u53D7\u3001\u82E6\u75DB\u3001\u901A\u9053" },
+  { forms: ["sens", "sent"], label: "sens/sent", meaning: "\u611F\u89C9\u3001\u601D\u60F3" },
+  { forms: ["cogn"], label: "cogn", meaning: "\u77E5\u9053\u3001\u8BA4\u8BC6" },
+  { forms: ["puls", "pel"], label: "pel/puls", meaning: "\u63A8\u3001\u9A71\u52A8" },
+  { forms: ["rupt"], label: "rupt", meaning: "\u7834\u3001\u65AD" },
+  { forms: ["sign"], label: "sign", meaning: "\u8BB0\u53F7\u3001\u6807\u5FD7" },
+  { forms: ["serv"], label: "serv", meaning: "\u670D\u52A1\u3001\u4FDD\u7559\u3001\u89C2\u5BDF" },
+  { forms: ["stat", "sist", "sta"], label: "sist/sta/stat", meaning: "\u7AD9\u7ACB\u3001\u653E\u7F6E\u3001\u6301\u4E45" },
+  { forms: ["spir"], label: "spir", meaning: "\u547C\u5438\u3001\u7CBE\u795E" },
+  { forms: ["tend", "tens", "tent"], label: "tend/tens/tent", meaning: "\u4F38\u3001\u8D8B\u5411" },
+  { forms: ["vent", "ven"], label: "ven/vent", meaning: "\u6765\u3001\u5230\u8FBE" },
+  { forms: ["ceed", "cess", "ced"], label: "ced/ceed/cess", meaning: "\u8D70\u3001\u9000\u3001\u524D\u8FDB" },
+  { forms: ["clud", "clus"], label: "clud/clus", meaning: "\u5173\u95ED" },
+  { forms: ["corp"], label: "corp", meaning: "\u8EAB\u4F53\u3001\u56E2\u4F53" },
+  { forms: ["cred"], label: "cred", meaning: "\u76F8\u4FE1\u3001\u4FE1\u4EFB" },
+  { forms: ["fact", "fect", "fac"], label: "fac/fact/fect", meaning: "\u505A\u3001\u5236\u4F5C" },
+  { forms: ["lect", "leg"], label: "lect/leg", meaning: "\u9009\u62E9\u3001\u6536\u96C6\u3001\u8BFB" },
+  { forms: ["ceiv", "cept", "cap"], label: "ceiv/cept/cap", meaning: "\u62FF\u3001\u6293\u3001\u53D6\u5F97" },
+  { forms: ["soci"], label: "soci", meaning: "\u540C\u4F34\u3001\u8054\u5408\u3001\u793E\u4F1A" },
+  { forms: ["solv", "solut"], label: "solv/solut", meaning: "\u677E\u5F00\u3001\u89E3\u51B3" },
+  { forms: ["temp"], label: "temp", meaning: "\u65F6\u95F4\u3001\u8C03\u8282" },
+  { forms: ["term"], label: "term", meaning: "\u754C\u9650\u3001\u672F\u8BED\u3001\u671F" },
+  { forms: ["test"], label: "test", meaning: "\u6D4B\u8BD5\u3001\u8BC1\u660E" },
+  { forms: ["tort"], label: "tort", meaning: "\u626D\u66F2\u3001\u5F2F\u66F2" },
+  { forms: ["medi"], label: "medi", meaning: "\u4E2D\u95F4\u3001\u5A92\u4ECB" },
+  { forms: ["norm"], label: "norm", meaning: "\u6807\u51C6\u3001\u89C4\u8303" },
+  { forms: ["part"], label: "part", meaning: "\u90E8\u5206\u3001\u5206\u5F00" },
+  { forms: ["prim"], label: "prim", meaning: "\u7B2C\u4E00\u3001\u9996\u8981" },
+  { forms: ["rect"], label: "rect", meaning: "\u76F4\u3001\u6B63\u3001\u6307\u5BFC" },
+  { forms: ["sequ", "sec"], label: "sec/sequ", meaning: "\u8DDF\u968F" },
+  { forms: ["volv", "volut"], label: "volv/volut", meaning: "\u5377\u3001\u8F6C" },
+  { forms: ["vid", "vis"], label: "vis/vid", meaning: "\u770B\u3001\u53EF\u89C1" },
+  { forms: ["pos", "pon"], label: "pos/pon", meaning: "\u653E\u3001\u653E\u7F6E" },
+  { forms: ["ject"], label: "ject", meaning: "\u6295\u3001\u63B7\u3001\u6254" },
+  { forms: ["voc", "vok"], label: "voc/vok", meaning: "\u58F0\u97F3\u3001\u558A\u53EB" },
+  { forms: ["mob", "mot", "mov"], label: "mob/mot/mov", meaning: "\u79FB\u52A8\u3001\u52A8" },
+  { forms: ["lat"], label: "lat", meaning: "\u5E26\u3001\u5E26\u6765\u3001\u653E" },
+  { forms: ["fer"], label: "fer", meaning: "\u5E26\u3001\u62FF\u3001\u4EA7\u751F" },
+  { forms: ["mem"], label: "mem", meaning: "\u8BB0\u5FC6" },
+  { forms: ["val"], label: "val", meaning: "\u4EF7\u503C\u3001\u5F3A\u58EE" },
+  { forms: ["aud"], label: "aud", meaning: "\u542C" },
+  { forms: ["bio"], label: "bio", meaning: "\u751F\u547D\u3001\u751F\u7269" },
+  { forms: ["cur"], label: "cur", meaning: "\u8DD1\u3001\u53D1\u751F\u3001\u5173\u5FC3" },
+  { forms: ["fin"], label: "fin", meaning: "\u754C\u9650\u3001\u7ED3\u675F" },
+  { forms: ["flu"], label: "flu", meaning: "\u6D41\u3001\u6D41\u52A8" },
+  { forms: ["gen"], label: "gen", meaning: "\u4EA7\u751F\u3001\u8D77\u6E90\u3001\u79CD\u7C7B" },
+  { forms: ["loc"], label: "loc", meaning: "\u5730\u65B9\u3001\u4F4D\u7F6E" },
+  { forms: ["man"], label: "man", meaning: "\u624B\u3001\u4EBA\u5DE5" },
+  { forms: ["min"], label: "min", meaning: "\u5C0F\u3001\u5C11\u3001\u7A81\u51FA" },
+  { forms: ["nat"], label: "nat", meaning: "\u51FA\u751F\u3001\u672C\u8D28" },
+  { forms: ["nov"], label: "nov", meaning: "\u65B0" },
+  { forms: ["ord"], label: "ord", meaning: "\u987A\u5E8F\u3001\u547D\u4EE4" },
+  { forms: ["ped"], label: "ped", meaning: "\u811A\u3001\u8D70" },
+  { forms: ["plic", "pli"], label: "pli/plic", meaning: "\u6298\u53E0\u3001\u500D" },
+  { forms: ["sci"], label: "sci", meaning: "\u77E5\u9053\u3001\u77E5\u8BC6" },
+  { forms: ["urb"], label: "urb", meaning: "\u57CE\u5E02" },
+  { forms: ["vac"], label: "vac", meaning: "\u7A7A\u3001\u7A7A\u95F2" },
+  { forms: ["viv", "vit"], label: "viv/vit", meaning: "\u6D3B\u3001\u751F\u547D" },
+  { forms: ["act", "ag"], label: "act/ag", meaning: "\u505A\u3001\u884C\u52A8" }
+];
+var SUFFIX_RULES = [
+  { forms: ["ation", "ition", "tion", "sion"], label: "-ation/-tion/-sion", meaning: "\u540D\u8BCD\u540E\u7F00\uFF0C\u8868\u52A8\u4F5C\u3001\u72B6\u6001\u6216\u7ED3\u679C" },
+  { forms: ["ative", "ive"], label: "-ive/-ative", meaning: "\u5F62\u5BB9\u8BCD/\u540D\u8BCD\u540E\u7F00\uFF0C\u8868\u201C\u6709\u2026\u2026\u503E\u5411\u7684\u201D" },
+  { forms: ["wards", "ward"], label: "-ward/-wards", meaning: "\u526F\u8BCD/\u5F62\u5BB9\u8BCD\u540E\u7F00\uFF0C\u8868\u201C\u5411\u2026\u2026\u65B9\u5411\u201D" },
+  { forms: ["able", "ible"], label: "-able/-ible", meaning: "\u5F62\u5BB9\u8BCD\u540E\u7F00\uFF0C\u8868\u201C\u53EF\u2026\u2026\u7684\u3001\u80FD\u2026\u2026\u7684\u201D" },
+  { forms: ["ment"], label: "-ment", meaning: "\u540D\u8BCD\u540E\u7F00\uFF0C\u8868\u884C\u4E3A\u3001\u8FC7\u7A0B\u6216\u4EA7\u7269" },
+  { forms: ["ness"], label: "-ness", meaning: "\u540D\u8BCD\u540E\u7F00\uFF0C\u8868\u6027\u8D28\u6216\u72B6\u6001" },
+  { forms: ["ship"], label: "-ship", meaning: "\u540D\u8BCD\u540E\u7F00\uFF0C\u8868\u5173\u7CFB\u3001\u8EAB\u4EFD\u6216\u6280\u80FD" },
+  { forms: ["hood"], label: "-hood", meaning: "\u540D\u8BCD\u540E\u7F00\uFF0C\u8868\u65F6\u671F\u3001\u72B6\u6001\u6216\u7FA4\u4F53" },
+  { forms: ["less"], label: "-less", meaning: "\u5F62\u5BB9\u8BCD\u540E\u7F00\uFF0C\u8868\u201C\u65E0\u3001\u6CA1\u6709\u201D" },
+  { forms: ["ious", "ous"], label: "-ous/-ious", meaning: "\u5F62\u5BB9\u8BCD\u540E\u7F00\uFF0C\u8868\u201C\u5145\u6EE1\u2026\u2026\u7684\u3001\u5177\u6709\u2026\u2026\u6027\u8D28\u7684\u201D" },
+  { forms: ["ial", "al"], label: "-al/-ial", meaning: "\u5F62\u5BB9\u8BCD/\u540D\u8BCD\u540E\u7F00\uFF0C\u8868\u201C\u2026\u2026\u7684\uFF1B\u6216\u8FC7\u7A0B/\u884C\u4E3A\u201D" },
+  { forms: ["ity", "ty"], label: "-ity/-ty", meaning: "\u540D\u8BCD\u540E\u7F00\uFF0C\u8868\u62BD\u8C61\u6027\u8D28\u6216\u72B6\u6001" },
+  { forms: ["ful"], label: "-ful", meaning: "\u5F62\u5BB9\u8BCD\u540E\u7F00\uFF0C\u8868\u201C\u5145\u6EE1\u2026\u2026\u7684\u201D" },
+  { forms: ["ize", "ise"], label: "-ize/-ise", meaning: "\u52A8\u8BCD\u540E\u7F00\uFF0C\u8868\u201C\u4F7F\u2026\u2026\u5316\u3001\u5B9E\u884C\u201D" },
+  { forms: ["ist"], label: "-ist", meaning: "\u540D\u8BCD\u540E\u7F00\uFF0C\u8868\u201C\u2026\u2026\u5BB6\u3001\u4E3B\u4E49\u8005\u201D" },
+  { forms: ["ism"], label: "-ism", meaning: "\u540D\u8BCD\u540E\u7F00\uFF0C\u8868\u201C\u4E3B\u4E49\u3001\u5B66\u8BF4\u3001\u73B0\u8C61\u201D" },
+  { forms: ["dom"], label: "-dom", meaning: "\u540D\u8BCD\u540E\u7F00\uFF0C\u8868\u201C\u9886\u57DF\u3001\u5730\u4F4D\u3001\u72B6\u6001\u201D" },
+  { forms: ["ing"], label: "-ing", meaning: "\u73B0\u5728\u5206\u8BCD/\u52A8\u540D\u8BCD\u540E\u7F00\uFF0C\u8868\u6B63\u5728\u8FDB\u884C\u6216\u4E8B\u7269" },
+  { forms: ["er", "or"], label: "-er/-or", meaning: "\u540D\u8BCD\u540E\u7F00\uFF0C\u8868\u201C\u505A\u2026\u2026\u7684\u4EBA\u6216\u7269\u201D" },
+  { forms: ["en"], label: "-en", meaning: "\u52A8\u8BCD/\u5F62\u5BB9\u8BCD\u540E\u7F00\uFF0C\u8868\u201C\u4F7F\u6210\u4E3A\uFF1B\u7531\u2026\u2026\u5236\u6210\u7684\u201D" },
+  { forms: ["ed"], label: "-ed", meaning: "\u8FC7\u53BB\u5F0F/\u8FC7\u53BB\u5206\u8BCD\u6216\u5F62\u5BB9\u8BCD\u540E\u7F00\uFF0C\u8868\u201C\u5DF2\u2026\u2026\u7684\u3001\u88AB\u2026\u2026\u7684\u201D" },
+  { forms: ["ly"], label: "-ly", meaning: "\u526F\u8BCD\u6216\u5F62\u5BB9\u8BCD\u540E\u7F00\uFF0C\u8868\u65B9\u5F0F\u6216\u201C\u5177\u6709\u2026\u2026\u7279\u5F81\u7684\u201D" }
+];
+function extractCoreWordFromPhrase(phrase) {
+  const words = normalizeText(phrase).split(/\s+/).map((w) => w.replace(/[^a-z-]/g, "")).filter(Boolean);
+  if (words.length === 0) return null;
+  const contentWords = words.filter((w) => !PHRASE_FUNCTION_WORDS.has(w) && w.length >= 3);
+  const pool = contentWords.length > 0 ? contentWords : words;
+  let best = pool[0];
+  for (const w of pool) {
+    if (w.length > best.length) {
+      best = w;
+    }
+  }
+  return best || null;
+}
+function stripHtmlAndWhitespace(raw2) {
+  return raw2.replace(/<[^>]+>/g, "").replace(/\r/g, "").replace(/[ \t]+/g, " ").trim();
+}
+function formatYoudaoEtymology(rawValue, rels, coreWordLabel) {
+  const parts = [];
+  if (rawValue && typeof rawValue === "string") {
+    const cleaned = stripHtmlAndWhitespace(rawValue).replace(/\n+/g, " ").trim();
+    if (/[\u4e00-\u9fa5]/.test(cleaned)) {
+      const sentences = cleaned.split(/(?<=[。！？])/).map((s) => s.trim()).filter(Boolean);
+      let summary = "";
+      for (const s of sentences) {
+        if (!summary) {
+          summary = s.length > 220 ? `${s.slice(0, 217)}...` : s;
+        } else if (summary.length + s.length <= 220) {
+          summary += s;
+        } else {
+          break;
+        }
+        if (sentences.indexOf(s) >= 1) break;
+      }
+      if (summary) {
+        parts.push(coreWordLabel ? `\u3010\u77ED\u8BED\u6838\u5FC3\u8BCD ${coreWordLabel}\u3011${summary}` : summary);
+      }
+    }
+  }
+  if (Array.isArray(rels) && rels.length > 0) {
+    const cognateList = [];
+    for (const group of rels) {
+      const relWords = group?.rel?.words;
+      if (!Array.isArray(relWords)) continue;
+      for (const rw of relWords) {
+        if (typeof rw?.word === "string" && typeof rw?.tran === "string") {
+          const word = rw.word.trim();
+          const tran = rw.tran.trim().replace(/[；;]+$/, "");
+          if (word && /[\u4e00-\u9fa5]/.test(tran)) {
+            const briefTran = tran.split(/[；;，,]/)[0].trim();
+            cognateList.push(`${word}\uFF08${briefTran}\uFF09`);
+          }
+        }
+        if (cognateList.length >= 3) break;
+      }
+      if (cognateList.length >= 3) break;
+    }
+    if (cognateList.length > 0) {
+      parts.push(`\u540C\u6839\u62D3\u5C55\uFF1A${cognateList.join("\u3001")}`);
+    }
+  }
+  return parts.join("\n").trim();
+}
+function analyzeSingleWordParts(word) {
+  const clean = word.toLowerCase().replace(/[^a-z]/g, "");
+  if (!clean) return { matchedParts: [] };
+  let remaining = clean;
+  let prefixRule;
+  let matchedPrefixForm = "";
+  let suffixRule;
+  let matchedSuffixForm = "";
+  for (const rule of PREFIX_RULES) {
+    for (const form of rule.forms) {
+      if (remaining.startsWith(form) && remaining.length - form.length >= 3) {
+        prefixRule = rule;
+        matchedPrefixForm = form;
+        remaining = remaining.slice(form.length);
+        break;
+      }
+    }
+    if (prefixRule) break;
+  }
+  for (const rule of SUFFIX_RULES) {
+    for (const form of rule.forms) {
+      if (remaining.endsWith(form) && remaining.length - form.length >= 2) {
+        suffixRule = rule;
+        matchedSuffixForm = form;
+        remaining = remaining.slice(0, -form.length);
+        break;
+      }
+    }
+    if (suffixRule) break;
+  }
+  let rootRule;
+  for (const rule of ROOT_RULES) {
+    if (rule.forms.some(
+      (form) => remaining.includes(form) || remaining.length >= 3 && clean.includes(form) && matchedPrefixForm !== form
+    )) {
+      rootRule = rule;
+      break;
+    }
+  }
+  const matchedParts = [];
+  if (prefixRule) {
+    matchedParts.push(`${matchedPrefixForm}-\uFF08\u524D\u7F00\uFF1A${prefixRule.meaning}\uFF09`);
+  }
+  if (rootRule) {
+    matchedParts.push(`${rootRule.label}\uFF08\u8BCD\u6839\uFF1A${rootRule.meaning}\uFF09`);
+  }
+  if (suffixRule) {
+    matchedParts.push(`-${matchedSuffixForm}\uFF08${suffixRule.meaning}\uFF09`);
+  }
+  return {
+    matchedParts,
+    prefix: prefixRule ? `${matchedPrefixForm}-` : void 0,
+    root: rootRule?.label,
+    suffix: suffixRule ? `-${matchedSuffixForm}` : void 0
+  };
+}
+function analyzeWordMorphology(rawText) {
+  const norm = normalizeText(rawText);
+  if (!norm) {
+    return "\u57FA\u7840\u8BCD\u6761\uFF1A\u8BF7\u7ED3\u5408\u97F3\u8282\u3001\u8BCD\u4E49\u4E0E\u4F8B\u53E5\u8BED\u5883\u8BB0\u5FC6\u3002";
+  }
+  if (norm.includes(" ")) {
+    const tokens = norm.split(/\s+/).filter(Boolean);
+    const coreWord = extractCoreWordFromPhrase(norm);
+    const joinedFormula = tokens.join(" + ");
+    if (coreWord) {
+      const coreAnalysis = analyzeSingleWordParts(coreWord);
+      if (coreAnalysis.matchedParts.length > 0) {
+        return `\u77ED\u8BED\u6784\u8BCD\u62C6\u89E3\uFF1A\u7531 "${joinedFormula}" \u7EC4\u6210\uFF1B\u6838\u5FC3\u8BCD ${coreWord} \u2192 ${coreAnalysis.matchedParts.join(" + ")}\u3002`;
+      }
+      return `\u77ED\u8BED\u7ED3\u6784\u89E3\u6790\uFF1A\u7531 "${joinedFormula}" \u6784\u6210\u56FA\u5B9A\u642D\u914D\uFF0C\u5EFA\u8BAE\u4EE5\u6838\u5FC3\u8BCD "${coreWord}" \u4E3A\u4E2D\u5FC3\u7ED3\u5408\u4ECB\u8BCD/\u526F\u8BCD\u642D\u914D\u8BB0\u5FC6\u3002`;
+    }
+    return `\u77ED\u8BED\u7ED3\u6784\u89E3\u6790\uFF1A\u7531 "${joinedFormula}" \u6784\u6210\u7684\u56FA\u5B9A\u8868\u8FBE\uFF0C\u5EFA\u8BAE\u6574\u4F53\u628A\u63E1\u8BED\u5883\u4E0E\u642D\u914D\u7528\u6CD5\u3002`;
+  }
+  const single = analyzeSingleWordParts(norm);
+  if (single.matchedParts.length > 0) {
+    return `\u6784\u8BCD\u62C6\u89E3\uFF1A${single.matchedParts.join(" + ")} \u2192 \u53EF\u6309\u8BCD\u6839\u8BCD\u7F00\u903B\u8F91\u8F85\u52A9\u7406\u89E3\u8BCD\u4E49\u4E0E\u62FC\u5199\u3002`;
+  }
+  return "\u57FA\u7840\u6838\u5FC3\u8BCD\u6839\u8BCD\uFF1A\u5EFA\u8BAE\u7ED3\u5408\u97F3\u8282\u62FC\u8BFB\u4E0E\u8BED\u5883\u4F8B\u53E5\u6574\u4F53\u8BB0\u5FC6\uFF0C\u5E76\u7559\u610F\u5176\u5E38\u89C1\u8BCD\u5F62\u53D8\u5316\u4E0E\u6D3E\u751F\u7528\u6CD5\u3002";
+}
 
 // functions/api/services/enricher.ts
 var IRREGULAR_VERBS = {
@@ -3045,7 +3372,7 @@ function findTargetInSentence(sentence, targetText, inflections) {
   return targetText;
 }
 async function enrichWord(rawText, aiBinding) {
-  const text = rawText.trim();
+  const text = rawText.trim().replace(/\s+/g, " ");
   const normalizedText = normalizeText(text);
   const isPhrase = text.includes(" ");
   let syllables = heuristicSyllableSplit(text);
@@ -3054,6 +3381,7 @@ async function enrichWord(rawText, aiBinding) {
   let audioUsUrl = `/api/speech/tts?text=${encodeURIComponent(text)}&accent=us`;
   let audioUkUrl = `/api/speech/tts?text=${encodeURIComponent(text)}&accent=uk`;
   let meanings = [];
+  let etymology = "";
   let inflections = deriveInflections(text);
   let homophones = COMMON_HOMOPHONE_MAP[normalizedText] || [];
   let examples = [];
@@ -3068,6 +3396,9 @@ async function enrichWord(rawText, aiBinding) {
     });
     if (ydResp.ok) {
       const data = await ydResp.json();
+      const ydEtym = data?.etym?.etyms?.zh?.[0]?.value;
+      const ydRels = data?.rel_word?.rels;
+      etymology = formatYoudaoEtymology(ydEtym, ydRels);
       const ec = data?.ec;
       if (ec?.word && ec.word[0]) {
         const w = ec.word[0];
@@ -3154,22 +3485,44 @@ async function enrichWord(rawText, aiBinding) {
     } catch {
     }
   }
+  if (isPhrase && !etymology) {
+    const coreWord = extractCoreWordFromPhrase(normalizedText);
+    if (coreWord) {
+      try {
+        const coreUrl = `https://dict.youdao.com/jsonapi?q=${encodeURIComponent(coreWord)}`;
+        const coreResp = await fetch(coreUrl, {
+          headers: {
+            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36"
+          },
+          signal: AbortSignal.timeout(2500)
+        });
+        if (coreResp.ok) {
+          const coreData = await coreResp.json();
+          const coreEtym = coreData?.etym?.etyms?.zh?.[0]?.value;
+          const coreRels = coreData?.rel_word?.rels;
+          etymology = formatYoudaoEtymology(coreEtym, coreRels, coreWord);
+        }
+      } catch {
+      }
+    }
+  }
   if (aiBinding && typeof aiBinding.run === "function") {
     try {
       const prompt = `You are an expert English-Chinese bilingual lexicographer.
 Provide structured vocabulary JSON for the English word or phrase: "${text}".
-IMPORTANT: All 'zh' fields in meanings and in examples MUST be written in fluent Simplified Chinese (\u7B80\u4F53\u4E2D\u6587). DO NOT return English definitions in 'zh'.
+IMPORTANT: All 'zh' fields in meanings, examples, and 'etymology' MUST be written in fluent Simplified Chinese (\u7B80\u4F53\u4E2D\u6587). DO NOT return English definitions in 'zh' or 'etymology'.
 Output valid JSON only with keys:
 - syllables: string with syllable dots like "in\xB7for\xB7ma\xB7tion"
 - phoneticUs: string like "/.../"
 - meanings: array of { pos: string, zh: string } where zh MUST be Simplified Chinese
+- etymology: string in Simplified Chinese explaining word roots/affixes (or phrase core word root & structure)
 - inflections: { plural, thirdPerson, presentParticiple, pastTense, pastParticiple, comparative, superlative }
 - homophones: array of strings of valid homophones (e.g. right -> ["write"])
 - examples: array of { en: string, zh: string, targetInSentence: string } where zh MUST be fluent Chinese translation of the sentence, targetInSentence is the exact form in 'en'.
 DO NOT return any markdown formatting.`;
       const aiResp = await aiBinding.run("@cf/meta/llama-3.1-8b-instruct", {
         messages: [{ role: "user", content: prompt }],
-        max_tokens: 800
+        max_tokens: 900
       });
       if (aiResp && aiResp.response) {
         const cleaned = aiResp.response.replace(/```json/g, "").replace(/```/g, "").trim();
@@ -3183,6 +3536,9 @@ DO NOT return any markdown formatting.`;
           if (validAiMeanings.length > 0) {
             meanings = validAiMeanings;
           }
+        }
+        if (!etymology && typeof parsed.etymology === "string" && hasChinese(parsed.etymology)) {
+          etymology = parsed.etymology.trim();
         }
         if (parsed.inflections) inflections = { ...inflections, ...parsed.inflections };
         if (Array.isArray(parsed.homophones)) homophones = parsed.homophones;
@@ -3201,6 +3557,9 @@ DO NOT return any markdown formatting.`;
   meanings = meanings.filter((m) => hasChinese(m.zh) && !isPlaceholderMeaning(m.zh));
   if (meanings.length === 0) {
     meanings = [{ pos: isPhrase ? "phr." : "n./v.", zh: "\uFF08\u6682\u65E0\u4E2D\u6587\u91CA\u4E49\uFF0C\u8BF7\u624B\u52A8\u8F93\u5165\uFF09" }];
+  }
+  if (!etymology || !hasChinese(etymology)) {
+    etymology = analyzeWordMorphology(text);
   }
   examples = examples.filter((ex) => hasChinese(ex.zh) && !isPlaceholderExample(ex.zh));
   if (examples.length === 0) {
@@ -3221,6 +3580,7 @@ DO NOT return any markdown formatting.`;
     audioUsUrl,
     audioUkUrl,
     meanings,
+    etymology,
     inflections,
     homophones,
     examples,
@@ -3239,6 +3599,45 @@ function getTodayDateStr(date = /* @__PURE__ */ new Date()) {
 // functions/api/routes/words.ts
 var wordsRouter = new Hono3();
 wordsRouter.use("*", authMiddleware);
+function buildFreshProgress(userId, normalizedText, now) {
+  return {
+    userId,
+    normalizedText,
+    status: "unlearned",
+    ebbinghausStage: 0,
+    nextReviewDate: null,
+    lastStudiedAt: null,
+    lastReviewedDate: null,
+    studyCheckpoint: null,
+    totalReviewCount: 0,
+    errorCount: 0,
+    stageResetCount: 0,
+    lastErrorStep: null,
+    updatedAt: now
+  };
+}
+function buildResetProgressStmt(db, userId, normalizedText, now) {
+  return db.prepare(
+    `INSERT INTO user_word_progress (
+        user_id, normalized_text, status, ebbinghaus_stage, next_review_date,
+        last_studied_at, last_reviewed_date, study_checkpoint_json,
+        total_review_count, error_count, stage_reset_count, last_error_step,
+        updated_at
+      ) VALUES (?, ?, 'unlearned', 0, NULL, NULL, NULL, NULL, 0, 0, 0, NULL, ?)
+      ON CONFLICT(user_id, normalized_text) DO UPDATE SET
+        status = 'unlearned',
+        ebbinghaus_stage = 0,
+        next_review_date = NULL,
+        last_studied_at = NULL,
+        last_reviewed_date = NULL,
+        study_checkpoint_json = NULL,
+        total_review_count = 0,
+        error_count = 0,
+        stage_reset_count = 0,
+        last_error_step = NULL,
+        updated_at = excluded.updated_at`
+  ).bind(userId, normalizedText, now);
+}
 function mapRowToWordItem(r) {
   return {
     id: r.id,
@@ -3251,6 +3650,7 @@ function mapRowToWordItem(r) {
     audioUsUrl: r.audio_us_url,
     audioUkUrl: r.audio_uk_url,
     meanings: JSON.parse(r.meanings_json || "[]"),
+    etymology: r.etymology || "",
     inflections: JSON.parse(r.inflections_json || "{}"),
     homophones: JSON.parse(r.homophones_json || "[]"),
     examples: JSON.parse(r.examples_json || "[]"),
@@ -3292,59 +3692,124 @@ wordsRouter.post("/", async (c) => {
   const db = c.env.DB;
   const user = c.get("user");
   const body = await c.req.json().catch(() => ({}));
-  const trimmedText = typeof body.text === "string" ? body.text.trim() : "";
+  const trimmedText = typeof body.text === "string" ? body.text.trim().replace(/\s+/g, " ") : "";
   if (!trimmedText) {
     return c.json({ error: "BAD_REQUEST", message: "\u5355\u8BCD/\u8BCD\u7EC4\u5185\u5BB9\u4E0D\u80FD\u4E3A\u7A7A" }, 400);
   }
   const normalizedText = normalizeText(trimmedText);
-  const existing = await db.prepare("SELECT id, text FROM user_words WHERE user_id = ? AND normalized_text = ?").bind(user.id, normalizedText).first();
-  if (existing) {
-    return c.json(
-      {
-        error: "DUPLICATE_WORD",
-        message: `\u8BCD\u6761 "${existing.text}" \u5DF2\u5B58\u5728\u4E8E\u60A8\u7684\u8BCD\u5E93\u4E2D\uFF0C\u65E0\u9700\u91CD\u590D\u5F55\u5165`,
-        existingId: existing.id
-      },
-      409
-    );
-  }
-  const wordId = crypto.randomUUID();
   const now = Date.now();
-  const audioUsUrl = body.audioUsUrl || `/api/speech/tts?text=${encodeURIComponent(trimmedText)}&accent=us`;
-  const audioUkUrl = body.audioUkUrl || `/api/speech/tts?text=${encodeURIComponent(trimmedText)}&accent=uk`;
-  const meanings = Array.isArray(body.meanings) ? body.meanings : [];
-  const inflections = body.inflections && typeof body.inflections === "object" ? body.inflections : {};
-  const homophones = Array.isArray(body.homophones) ? body.homophones : [];
-  const examples = Array.isArray(body.examples) ? body.examples : [];
-  const tags = Array.isArray(body.tags) ? body.tags : [];
-  const syllables = body.syllables || trimmedText;
-  const phoneticUs = body.phoneticUs || "";
-  const phoneticUk = body.phoneticUk || "";
-  await db.prepare(
-    `INSERT INTO user_words (
-        id, user_id, text, normalized_text, syllables,
-        phonetic_us, phonetic_uk, audio_us_url, audio_uk_url,
-        meanings_json, inflections_json, homophones_json, examples_json, tags_json,
-        created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).bind(
-    wordId,
-    user.id,
-    trimmedText,
-    normalizedText,
-    syllables,
-    phoneticUs,
-    phoneticUk,
-    audioUsUrl,
-    audioUkUrl,
-    JSON.stringify(meanings),
-    JSON.stringify(inflections),
-    JSON.stringify(homophones),
-    JSON.stringify(examples),
-    JSON.stringify(tags),
-    now,
-    now
-  ).run();
+  const freshProgress = buildFreshProgress(user.id, normalizedText, now);
+  const hasBodyMeanings = Array.isArray(body.meanings) && body.meanings.some((m) => typeof m?.zh === "string" && m.zh.trim().length > 0);
+  const existing = await db.prepare("SELECT * FROM user_words WHERE user_id = ? AND normalized_text = ?").bind(user.id, normalizedText).first();
+  if (existing) {
+    const existingMeanings = JSON.parse(existing.meanings_json || "[]");
+    const existingTags = JSON.parse(existing.tags_json || "[]");
+    const shouldEnrich = !hasBodyMeanings && (!existing.etymology || existingMeanings.length === 0);
+    const enriched2 = shouldEnrich ? await enrichWord(trimmedText, c.env.AI) : null;
+    const nextText = trimmedText;
+    const nextSyllables = typeof body.syllables === "string" && body.syllables.trim() || enriched2?.syllables || existing.syllables || trimmedText;
+    const nextPhoneticUs = typeof body.phoneticUs === "string" && body.phoneticUs.trim() || enriched2?.phoneticUs || existing.phonetic_us || "";
+    const nextPhoneticUk = typeof body.phoneticUk === "string" && body.phoneticUk.trim() || enriched2?.phoneticUk || existing.phonetic_uk || nextPhoneticUs;
+    const nextAudioUsUrl = body.audioUsUrl || enriched2?.audioUsUrl || existing.audio_us_url || `/api/speech/tts?text=${encodeURIComponent(trimmedText)}&accent=us`;
+    const nextAudioUkUrl = body.audioUkUrl || enriched2?.audioUkUrl || existing.audio_uk_url || `/api/speech/tts?text=${encodeURIComponent(trimmedText)}&accent=uk`;
+    const nextMeanings = hasBodyMeanings ? body.meanings : enriched2?.meanings && enriched2.meanings.length > 0 ? enriched2.meanings : existingMeanings;
+    const nextInflections = body.inflections && typeof body.inflections === "object" && hasBodyMeanings ? body.inflections : enriched2?.inflections || JSON.parse(existing.inflections_json || "{}");
+    const nextHomophones = Array.isArray(body.homophones) && body.homophones.length > 0 ? body.homophones : enriched2?.homophones || JSON.parse(existing.homophones_json || "[]");
+    const nextExamples = Array.isArray(body.examples) && body.examples.some((ex) => typeof ex?.en === "string" && ex.en.trim()) ? body.examples : enriched2?.examples || JSON.parse(existing.examples_json || "[]");
+    const nextTags = Array.isArray(body.tags) && body.tags.length > 0 ? body.tags : existingTags.length > 0 ? existingTags : enriched2?.tags || [];
+    const nextEtymology = typeof body.etymology === "string" && body.etymology.trim() || enriched2?.etymology || typeof existing.etymology === "string" && existing.etymology.trim() || analyzeWordMorphology(trimmedText);
+    await db.batch([
+      db.prepare(
+        `UPDATE user_words SET
+            text = ?, normalized_text = ?, syllables = ?, phonetic_us = ?, phonetic_uk = ?,
+            audio_us_url = ?, audio_uk_url = ?, meanings_json = ?,
+            inflections_json = ?, homophones_json = ?, examples_json = ?,
+            tags_json = ?, created_at = ?, updated_at = ?, etymology = ?
+           WHERE id = ? AND user_id = ?`
+      ).bind(
+        nextText,
+        normalizedText,
+        nextSyllables,
+        nextPhoneticUs,
+        nextPhoneticUk,
+        nextAudioUsUrl,
+        nextAudioUkUrl,
+        JSON.stringify(nextMeanings),
+        JSON.stringify(nextInflections),
+        JSON.stringify(nextHomophones),
+        JSON.stringify(nextExamples),
+        JSON.stringify(nextTags),
+        now,
+        now,
+        nextEtymology,
+        existing.id,
+        user.id
+      ),
+      buildResetProgressStmt(db, user.id, normalizedText, now)
+    ]);
+    const word2 = {
+      id: existing.id,
+      userId: user.id,
+      text: nextText,
+      normalizedText,
+      syllables: nextSyllables,
+      phoneticUs: nextPhoneticUs,
+      phoneticUk: nextPhoneticUk,
+      audioUsUrl: nextAudioUsUrl,
+      audioUkUrl: nextAudioUkUrl,
+      meanings: nextMeanings,
+      etymology: nextEtymology,
+      inflections: nextInflections,
+      homophones: nextHomophones,
+      examples: nextExamples,
+      tags: nextTags,
+      createdAt: now,
+      updatedAt: now
+    };
+    return c.json({ word: word2, progress: freshProgress, isExistingReset: true }, 200);
+  }
+  const enriched = !hasBodyMeanings ? await enrichWord(trimmedText, c.env.AI) : null;
+  const wordId = crypto.randomUUID();
+  const audioUsUrl = body.audioUsUrl || enriched?.audioUsUrl || `/api/speech/tts?text=${encodeURIComponent(trimmedText)}&accent=us`;
+  const audioUkUrl = body.audioUkUrl || enriched?.audioUkUrl || `/api/speech/tts?text=${encodeURIComponent(trimmedText)}&accent=uk`;
+  const meanings = hasBodyMeanings ? body.meanings : enriched?.meanings || [];
+  const inflections = body.inflections && typeof body.inflections === "object" && Object.keys(body.inflections).length > 0 ? body.inflections : enriched?.inflections || {};
+  const homophones = Array.isArray(body.homophones) && body.homophones.length > 0 ? body.homophones : enriched?.homophones || [];
+  const examples = Array.isArray(body.examples) && body.examples.some((ex) => typeof ex?.en === "string" && ex.en.trim()) ? body.examples : enriched?.examples || [];
+  const tags = Array.isArray(body.tags) && body.tags.length > 0 ? body.tags : enriched?.tags || [];
+  const syllables = typeof body.syllables === "string" && body.syllables.trim() || enriched?.syllables || trimmedText;
+  const phoneticUs = typeof body.phoneticUs === "string" && body.phoneticUs.trim() || enriched?.phoneticUs || "";
+  const phoneticUk = typeof body.phoneticUk === "string" && body.phoneticUk.trim() || enriched?.phoneticUk || phoneticUs;
+  const etymology = typeof body.etymology === "string" && body.etymology.trim() || enriched?.etymology || analyzeWordMorphology(trimmedText);
+  await db.batch([
+    db.prepare(
+      `INSERT INTO user_words (
+          id, user_id, text, normalized_text, syllables,
+          phonetic_us, phonetic_uk, audio_us_url, audio_uk_url,
+          meanings_json, inflections_json, homophones_json, examples_json, tags_json,
+          created_at, updated_at, etymology
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).bind(
+      wordId,
+      user.id,
+      trimmedText,
+      normalizedText,
+      syllables,
+      phoneticUs,
+      phoneticUk,
+      audioUsUrl,
+      audioUkUrl,
+      JSON.stringify(meanings),
+      JSON.stringify(inflections),
+      JSON.stringify(homophones),
+      JSON.stringify(examples),
+      JSON.stringify(tags),
+      now,
+      now,
+      etymology
+    ),
+    buildResetProgressStmt(db, user.id, normalizedText, now)
+  ]);
   const word = {
     id: wordId,
     userId: user.id,
@@ -3356,6 +3821,7 @@ wordsRouter.post("/", async (c) => {
     audioUsUrl,
     audioUkUrl,
     meanings,
+    etymology,
     inflections,
     homophones,
     examples,
@@ -3363,7 +3829,7 @@ wordsRouter.post("/", async (c) => {
     createdAt: now,
     updatedAt: now
   };
-  return c.json({ word }, 201);
+  return c.json({ word, progress: freshProgress, isExistingReset: false }, 201);
 });
 wordsRouter.put("/:wordId", async (c) => {
   const db = c.env.DB;
@@ -3374,7 +3840,7 @@ wordsRouter.put("/:wordId", async (c) => {
   if (!existing) {
     return c.json({ error: "NOT_FOUND", message: "\u8BCD\u6761\u4E0D\u5B58\u5728\u6216\u65E0\u6743\u7F16\u8F91" }, 404);
   }
-  const nextText = typeof body.text === "string" && body.text.trim() ? body.text.trim() : existing.text;
+  const nextText = typeof body.text === "string" && body.text.trim() ? body.text.trim().replace(/\s+/g, " ") : existing.text;
   const nextNormalized = normalizeText(nextText);
   if (nextNormalized !== existing.normalized_text) {
     const dup = await db.prepare("SELECT id, text FROM user_words WHERE user_id = ? AND normalized_text = ?").bind(user.id, nextNormalized).first();
@@ -3396,6 +3862,7 @@ wordsRouter.put("/:wordId", async (c) => {
   const nextAudioUsUrl = body.audioUsUrl || (nextNormalized !== existing.normalized_text ? `/api/speech/tts?text=${encodeURIComponent(nextText)}&accent=us` : existing.audio_us_url);
   const nextAudioUkUrl = body.audioUkUrl || (nextNormalized !== existing.normalized_text ? `/api/speech/tts?text=${encodeURIComponent(nextText)}&accent=uk` : existing.audio_uk_url);
   const nextMeanings = Array.isArray(body.meanings) ? body.meanings : JSON.parse(existing.meanings_json || "[]");
+  const nextEtymology = typeof body.etymology === "string" ? body.etymology.trim() : existing.etymology || "";
   const nextInflections = body.inflections && typeof body.inflections === "object" ? body.inflections : JSON.parse(existing.inflections_json || "{}");
   const nextHomophones = Array.isArray(body.homophones) ? body.homophones : JSON.parse(existing.homophones_json || "[]");
   const nextExamples = Array.isArray(body.examples) ? body.examples : JSON.parse(existing.examples_json || "[]");
@@ -3406,7 +3873,7 @@ wordsRouter.put("/:wordId", async (c) => {
           text = ?, normalized_text = ?, syllables = ?, phonetic_us = ?, phonetic_uk = ?,
           audio_us_url = ?, audio_uk_url = ?, meanings_json = ?,
           inflections_json = ?, homophones_json = ?, examples_json = ?,
-          tags_json = ?, updated_at = ?
+          tags_json = ?, updated_at = ?, etymology = ?
          WHERE id = ? AND user_id = ?`
     ).bind(
       nextText,
@@ -3422,6 +3889,7 @@ wordsRouter.put("/:wordId", async (c) => {
       JSON.stringify(nextExamples),
       JSON.stringify(nextTags),
       now,
+      nextEtymology,
       wordId,
       user.id
     )
@@ -3445,6 +3913,7 @@ wordsRouter.put("/:wordId", async (c) => {
     audioUsUrl: nextAudioUsUrl,
     audioUkUrl: nextAudioUkUrl,
     meanings: nextMeanings,
+    etymology: nextEtymology,
     inflections: nextInflections,
     homophones: nextHomophones,
     examples: nextExamples,
@@ -3570,6 +4039,7 @@ syncRouter.get("/pull", async (c) => {
     audioUsUrl: r.audio_us_url,
     audioUkUrl: r.audio_uk_url,
     meanings: JSON.parse(r.meanings_json || "[]"),
+    etymology: r.etymology || "",
     inflections: JSON.parse(r.inflections_json || "{}"),
     homophones: JSON.parse(r.homophones_json || "[]"),
     examples: JSON.parse(r.examples_json || "[]"),
@@ -3622,8 +4092,8 @@ syncRouter.post("/push", async (c) => {
           status = excluded.status,
           ebbinghaus_stage = excluded.ebbinghaus_stage,
           next_review_date = excluded.next_review_date,
-          last_studied_at = COALESCE(excluded.last_studied_at, user_word_progress.last_studied_at),
-          last_reviewed_date = COALESCE(excluded.last_reviewed_date, user_word_progress.last_reviewed_date),
+          last_studied_at = CASE WHEN excluded.status = 'unlearned' THEN NULL ELSE COALESCE(excluded.last_studied_at, user_word_progress.last_studied_at) END,
+          last_reviewed_date = CASE WHEN excluded.status = 'unlearned' THEN NULL ELSE COALESCE(excluded.last_reviewed_date, user_word_progress.last_reviewed_date) END,
           study_checkpoint_json = excluded.study_checkpoint_json,
           total_review_count = excluded.total_review_count,
           error_count = excluded.error_count,
@@ -3670,12 +4140,12 @@ function levenshteinDistance(s1, s2) {
   return dp[m][n];
 }
 function evaluatePronunciationSimilarity(targetText, recognizedText) {
-  const cleanTarget = normalizeText(targetText).replace(/[^a-z0-9\s]/g, "");
-  const cleanRecognized = normalizeText(recognizedText).replace(/[^a-z0-9\s]/g, "");
+  const cleanTarget = normalizeText(targetText).replace(/[-']/g, " ").replace(/[^a-z0-9\s]/g, "").replace(/\s+/g, " ").trim();
+  const cleanRecognized = normalizeText(recognizedText).replace(/[-']/g, " ").replace(/[^a-z0-9\s]/g, "").replace(/\s+/g, " ").trim();
   if (!cleanRecognized) {
     return { score: 0, isAccurate: false, cleanTarget, cleanRecognized };
   }
-  if (cleanTarget === cleanRecognized) {
+  if (cleanTarget === cleanRecognized || cleanTarget.replace(/\s+/g, "") === cleanRecognized.replace(/\s+/g, "")) {
     return { score: 100, isAccurate: true, cleanTarget, cleanRecognized };
   }
   const maxLen = Math.max(cleanTarget.length, cleanRecognized.length);

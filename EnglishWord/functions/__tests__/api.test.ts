@@ -129,27 +129,45 @@ class MockD1Database {
                 id, user_id, text, normalized_text, syllables,
                 phonetic_us, phonetic_uk, audio_us_url, audio_uk_url,
                 meanings_json, inflections_json, homophones_json, examples_json, tags_json,
-                created_at, updated_at,
+                created_at, updated_at, etymology,
               ] = params;
               db.userWords.set(id, {
                 id, user_id, text, normalized_text, syllables,
                 phonetic_us, phonetic_uk, audio_us_url, audio_uk_url,
                 meanings_json, inflections_json, homophones_json, examples_json, tags_json,
-                created_at, updated_at,
+                created_at, updated_at, etymology: etymology || '',
               });
             } else if (sql.startsWith('UPDATE user_words SET')) {
-              const [
-                text, normalized_text, syllables, phonetic_us, phonetic_uk,
-                audio_us_url, audio_uk_url, meanings_json, inflections_json,
-                homophones_json, examples_json, tags_json, updated_at, wordId, userId,
-              ] = params;
-              const w = db.userWords.get(wordId);
-              if (w && w.user_id === userId) {
-                Object.assign(w, {
+              if (sql.includes('created_at = ?')) {
+                const [
                   text, normalized_text, syllables, phonetic_us, phonetic_uk,
                   audio_us_url, audio_uk_url, meanings_json, inflections_json,
-                  homophones_json, examples_json, tags_json, updated_at,
-                });
+                  homophones_json, examples_json, tags_json, created_at, updated_at, etymology, wordId, userId,
+                ] = params;
+                const w = db.userWords.get(wordId);
+                if (w && w.user_id === userId) {
+                  Object.assign(w, {
+                    text, normalized_text, syllables, phonetic_us, phonetic_uk,
+                    audio_us_url, audio_uk_url, meanings_json, inflections_json,
+                    homophones_json, examples_json, tags_json, created_at, updated_at,
+                    etymology: etymology || '',
+                  });
+                }
+              } else {
+                const [
+                  text, normalized_text, syllables, phonetic_us, phonetic_uk,
+                  audio_us_url, audio_uk_url, meanings_json, inflections_json,
+                  homophones_json, examples_json, tags_json, updated_at, etymology, wordId, userId,
+                ] = params;
+                const w = db.userWords.get(wordId);
+                if (w && w.user_id === userId) {
+                  Object.assign(w, {
+                    text, normalized_text, syllables, phonetic_us, phonetic_uk,
+                    audio_us_url, audio_uk_url, meanings_json, inflections_json,
+                    homophones_json, examples_json, tags_json, updated_at,
+                    etymology: etymology || '',
+                  });
+                }
               }
             } else if (sql.startsWith('DELETE FROM user_words WHERE id = ?')) {
               const [wordId, userId] = params;
@@ -158,19 +176,51 @@ class MockD1Database {
                 db.userWords.delete(wordId);
               }
             } else if (sql.startsWith('INSERT INTO user_word_progress')) {
-              const [
-                user_id, normalized_text, status, ebbinghaus_stage, next_review_date,
-                last_studied_at, last_reviewed_date, study_checkpoint_json,
-                total_review_count, error_count, stage_reset_count, last_error_step, updated_at,
-              ] = params;
-              const key = db.progressKey(user_id, normalized_text);
-              const existing = db.userWordProgress.get(key);
-              if (!existing || updated_at >= existing.updated_at) {
+              if (params.length === 3) {
+                const [user_id, normalized_text, updated_at] = params;
+                const key = db.progressKey(user_id, normalized_text);
                 db.userWordProgress.set(key, {
+                  user_id,
+                  normalized_text,
+                  status: 'unlearned',
+                  ebbinghaus_stage: 0,
+                  next_review_date: null,
+                  last_studied_at: null,
+                  last_reviewed_date: null,
+                  study_checkpoint_json: null,
+                  total_review_count: 0,
+                  error_count: 0,
+                  stage_reset_count: 0,
+                  last_error_step: null,
+                  updated_at,
+                });
+              } else {
+                const [
                   user_id, normalized_text, status, ebbinghaus_stage, next_review_date,
                   last_studied_at, last_reviewed_date, study_checkpoint_json,
                   total_review_count, error_count, stage_reset_count, last_error_step, updated_at,
-                });
+                ] = params;
+                const key = db.progressKey(user_id, normalized_text);
+                const existing = db.userWordProgress.get(key);
+                if (!existing || updated_at >= existing.updated_at) {
+                  db.userWordProgress.set(key, {
+                    user_id,
+                    normalized_text,
+                    status,
+                    ebbinghaus_stage,
+                    next_review_date,
+                    last_studied_at:
+                      status === 'unlearned' ? null : (last_studied_at ?? existing?.last_studied_at ?? null),
+                    last_reviewed_date:
+                      status === 'unlearned' ? null : (last_reviewed_date ?? existing?.last_reviewed_date ?? null),
+                    study_checkpoint_json,
+                    total_review_count,
+                    error_count,
+                    stage_reset_count,
+                    last_error_step,
+                    updated_at,
+                  });
+                }
               }
             } else if (sql.startsWith('UPDATE user_word_progress SET normalized_text = ?')) {
               const [newNorm, updatedAt, userId, oldNorm] = params;
@@ -315,18 +365,59 @@ describe('Full Backend API Integration Tests', () => {
       body: JSON.stringify(enriched.word),
     }, env);
     expect(saveRes.status).toBe(201);
-    const savedWord = ((await saveRes.json()) as any).word;
+    const savedPayload: any = await saveRes.json();
+    const savedWord = savedPayload.word;
+    expect(savedPayload.isExistingReset).toBe(false);
+    expect(savedWord.etymology).toBeTruthy();
 
-    // Duplicate 409 check
-    const dupRes = await app.request('/api/words', {
+    // Quick POST with only { text: 'predict' } auto-enriches meanings and etymology
+    const quickRes = await app.request('/api/words', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tokenA}` },
-      body: JSON.stringify(enriched.word),
+      body: JSON.stringify({ text: 'predict' }),
     }, env);
-    expect(dupRes.status).toBe(409);
+    expect(quickRes.status).toBe(201);
+    const quickData: any = await quickRes.json();
+    expect(quickData.word.meanings.length).toBeGreaterThan(0);
+    expect(quickData.word.etymology).toBeTruthy();
+    expect(quickData.progress.status).toBe('unlearned');
 
-    // Push progress for "be related to"
+    // Push reviewing progress for "be related to"
     const pushRes = await app.request('/api/sync/push', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tokenA}` },
+      body: JSON.stringify({
+        updates: [{
+          normalizedText: 'be related to',
+          status: 'reviewing',
+          ebbinghausStage: 4,
+          totalReviewCount: 3,
+          errorCount: 2,
+          stageResetCount: 1,
+          nextReviewDate: '2026-11-28',
+          updatedAt: Date.now(),
+        }],
+      }),
+    }, env);
+    expect(pushRes.status).toBe(200);
+
+    // Re-entering existing word/phrase resets it to a brand-new 'unlearned' plan instead of 409
+    const resetRes = await app.request('/api/words', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tokenA}` },
+      body: JSON.stringify({ text: '  Be  Related   To ' }),
+    }, env);
+    expect(resetRes.status).toBe(200);
+    const resetData: any = await resetRes.json();
+    expect(resetData.isExistingReset).toBe(true);
+    expect(resetData.word.id).toBe(savedWord.id);
+    expect(resetData.progress.status).toBe('unlearned');
+    expect(resetData.progress.ebbinghausStage).toBe(0);
+    expect(resetData.progress.nextReviewDate).toBeNull();
+    expect(resetData.progress.errorCount).toBe(0);
+
+    // Re-apply reviewing progress so weakWords & edit tests continue covering PUT migration
+    await app.request('/api/sync/push', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tokenA}` },
       body: JSON.stringify({
@@ -337,11 +428,10 @@ describe('Full Backend API Integration Tests', () => {
           errorCount: 2,
           stageResetCount: 1,
           nextReviewDate: '2026-11-18',
-          updatedAt: Date.now(),
+          updatedAt: Date.now() + 50,
         }],
       }),
     }, env);
-    expect(pushRes.status).toBe(200);
 
     // Edit word text -> migrates normalized_text in progress
     const putRes = await app.request(`/api/words/${savedWord.id}`, {
@@ -357,17 +447,31 @@ describe('Full Backend API Integration Tests', () => {
       method: 'GET',
       headers: { Authorization: `Bearer ${tokenA}` },
     }, env)).json();
-    expect(pullAfterPut.words).toHaveLength(1);
-    expect(pullAfterPut.progress[0].normalizedText).toBe('is related to');
+    expect(pullAfterPut.words).toHaveLength(2);
+    expect(pullAfterPut.progress.some((p: any) => p.normalizedText === 'is related to')).toBe(true);
 
     // Stats & weakWords check
     const statsRes: any = await (await app.request('/api/words/stats', {
       method: 'GET',
       headers: { Authorization: `Bearer ${tokenA}` },
     }, env)).json();
-    expect(statsRes.stats.totalWords).toBe(1);
+    expect(statsRes.stats.totalWords).toBe(2);
     expect(statsRes.stats.reviewingCount).toBe(1);
     expect(statsRes.weakWords).toHaveLength(1);
+
+    // Delete "be related to" cascades and clears its user_word_progress (leaving "predict")
+    const delRes = await app.request(`/api/words/${savedWord.id}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${tokenA}` },
+    }, env);
+    expect(delRes.status).toBe(200);
+
+    // Also delete "predict" to test empty pull
+    const delQuickRes = await app.request(`/api/words/${quickData.word.id}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${tokenA}` },
+    }, env);
+    expect(delQuickRes.status).toBe(200);
 
     // Private isolation for User B
     const pullB: any = await (await app.request('/api/sync/pull', {
@@ -375,13 +479,6 @@ describe('Full Backend API Integration Tests', () => {
       headers: { Authorization: `Bearer ${tokenB}` },
     }, env)).json();
     expect(pullB.words).toHaveLength(0);
-
-    // Delete word cascades and clears user_word_progress
-    const delRes = await app.request(`/api/words/${savedWord.id}`, {
-      method: 'DELETE',
-      headers: { Authorization: `Bearer ${tokenA}` },
-    }, env);
-    expect(delRes.status).toBe(200);
 
     const pullAfterDelete: any = await (await app.request('/api/sync/pull', {
       method: 'GET',

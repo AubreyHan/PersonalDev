@@ -3,7 +3,7 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import { useStudyStore } from '../stores/useStudyStore';
 import { useReviewStore } from '../stores/useReviewStore';
 import { localDb, clearAllLocalUserData } from '../db';
-import { ensureLocalDbIsolation } from '../db/syncEngine';
+import { ensureLocalDbIsolation, saveWordAndResetProgressLocally } from '../db/syncEngine';
 import { getTodayDateStr, addDays } from '@shared/ebbinghaus';
 import type { WordItem } from '@shared/types';
 
@@ -19,6 +19,7 @@ describe('User Study, Review & Multi-Tenant LocalDB Isolation', () => {
     audioUsUrl: '/api/speech/tts?text=write',
     audioUkUrl: '/api/speech/tts?text=write',
     meanings: [{ pos: 'v.', zh: '书写；写作' }],
+    etymology: '源自古英语 writan（刻画、书写）。',
     inflections: {
       pastTense: 'wrote',
       pastParticiple: 'written',
@@ -157,5 +158,41 @@ describe('User Study, Review & Multi-Tenant LocalDB Isolation', () => {
     expect(await localDb.words.count()).toBe(0);
     expect(await localDb.progress.count()).toBe(0);
     expect(await localDb.syncOutbox.count()).toBe(0);
+  });
+
+  it('Req-3: re-entering a mastered/reviewing word resets local progress to unlearned and restarts at step 1', async () => {
+    await localDb.progress.put({
+      userId: 'u-1',
+      normalizedText: 'write',
+      status: 'mastered',
+      ebbinghausStage: 6,
+      nextReviewDate: null,
+      lastStudiedAt: Date.now() - 86400000,
+      lastReviewedDate: getTodayDateStr(),
+      studyCheckpoint: null,
+      totalReviewCount: 7,
+      errorCount: 2,
+      stageResetCount: 1,
+      lastErrorStep: '2.1',
+      updatedAt: Date.now() - 1000,
+    });
+
+    await saveWordAndResetProgressLocally({
+      ...sampleWord,
+      updatedAt: Date.now(),
+    });
+
+    const resetProg = await localDb.progress.get('write');
+    expect(resetProg?.status).toBe('unlearned');
+    expect(resetProg?.ebbinghausStage).toBe(0);
+    expect(resetProg?.errorCount).toBe(0);
+
+    await useStudyStore.getState().loadWordsAndProgress('write');
+    const studyState = useStudyStore.getState();
+    expect(studyState.isCompletedAll).toBe(false);
+    expect(studyState.words).toHaveLength(1);
+    expect(studyState.words[0].normalizedText).toBe('write');
+    expect(studyState.currentSubStep).toBe('1');
+    expect(studyState.checkpoint).toBeNull();
   });
 });

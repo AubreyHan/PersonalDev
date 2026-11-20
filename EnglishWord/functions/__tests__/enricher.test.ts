@@ -56,13 +56,22 @@ describe('enrichWord & phrase translation tests', () => {
     expect(nounPhraseInf).toEqual({});
   });
 
-  it('enrichWord enriches phrases like "be related to" with genuine Chinese and examples', async () => {
+  it('enrichWord enriches phrases like "be related to" with genuine Chinese, etymology and examples', async () => {
     const res = await enrichWord('be related to');
     expect(res.meanings.length).toBeGreaterThan(0);
     expect(res.meanings.some((m) => m.zh.includes('与') && m.zh.includes('关'))).toBe(true);
     expect(res.meanings.every((m) => !isPlaceholderMeaning(m.zh))).toBe(true);
+    expect(res.etymology).toBeTruthy();
+    expect(/[\u4e00-\u9fa5]/.test(res.etymology)).toBe(true);
     expect(res.examples.length).toBeGreaterThan(0);
     expect(res.examples.some((ex) => !isPlaceholderExample(ex.zh))).toBe(true);
+  });
+
+  it('enrichWord enriches words like "predict" with root/etymology explanation', async () => {
+    const res = await enrichWord('predict');
+    expect(res.meanings.length).toBeGreaterThan(0);
+    expect(res.etymology).toBeTruthy();
+    expect(/[\u4e00-\u9fa5]/.test(res.etymology)).toBe(true);
   });
 
   it('enrichWord enriches phrases like "a sense of humour"', async () => {
