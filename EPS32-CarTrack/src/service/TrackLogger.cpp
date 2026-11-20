@@ -3,6 +3,9 @@
 #include <Preferences.h>
 #if defined(CONFIG_IDF_TARGET_ESP32P4)
 #include <esp_ldo_regulator.h>
+#include <esp_private/periph_ctrl.h>
+#include <hal/spi_ll.h>
+#include <soc/spi_struct.h>
 #endif
 #include <math.h>
 #include <stdio.h>
@@ -209,6 +212,20 @@ bool TrackLogger::mountCardLocked() {
     delay(5);
 
     SPI.end();
+#if defined(CONFIG_IDF_TARGET_ESP32P4)
+    // Workaround for arduino-esp32 3.2.0 esp32-hal-spi.c missing ESP32-P4 HP_SYS_CLKRST clock enable:
+    // Enable GPSPI2 bus/APB/HS/MST clocks, reset GPSPI2, and feed SPLL 480MHz / 3 / 2 = 80MHz.
+    PERIPH_RCC_ATOMIC() {
+        spi_ll_enable_bus_clock(SPI2_HOST, true);
+        spi_ll_reset_register(SPI2_HOST);
+        spi_ll_enable_clock(SPI2_HOST, true);
+        spi_ll_set_clk_source(&GPSPI2, SPI_CLK_SRC_SPLL);
+        spi_ll_clk_source_pre_div(&GPSPI2, 3, 2);
+    }
+    Serial.printf("[SD] ESP32-P4 GPSPI2 clocked: date=0x%08lX misoIdle=%d\n",
+                  static_cast<unsigned long>(GPSPI2.date.val),
+                  digitalRead(SdCardConfig::PIN_MISO));
+#endif
     SPI.begin(SdCardConfig::PIN_SCK,
               SdCardConfig::PIN_MISO,
               SdCardConfig::PIN_MOSI,
