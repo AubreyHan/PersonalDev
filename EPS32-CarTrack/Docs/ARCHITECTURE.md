@@ -12,7 +12,7 @@
 | :--- | :--- | :--- | :--- |
 | **u-blox NEO-M9N (M135)** | 高速 UART | 首选 **GPIO 7 (`PC_RX`)** $\leftarrow$ M9N TXD / **GPIO 6 (`PC_TX`)** $\rightarrow$ M9N RXD (M5-Bus Pin 15/16)<br>备选自动探测 **GPIO 48/47** (Pin 22/23) 与 **GPIO 38 (RX0)/GPIO 37 (TX0)** (Pin 13/14)；PPS 默认 **GPIO 51** | 经由 M5-Bus 串口互联，支持自动轮询探测 38400 / 115200bps；MCX/SMA 标准外置有源天线 |
 | **BMI270 (Tab5 板载主 IMU)** | 硬件 I2C (`M5.In_I2C`) | **GPIO 31 (SDA), GPIO 32 (SCL)** | Tab5 主板板载集成，I2C 地址 `0x68`；作为系统 Master IMU，中断直连 P4 RTC 引脚用于熄火微动唤醒，平时与副 IMU 并行采样加权均值融合，并在故障时提供基准源 |
-| **BMI270 (Module GNSS 板载副 IMU)** | 硬件 I2C (`M5.In_I2C`) | **GPIO 31 (SDA), GPIO 32 (SCL)** | Module GNSS 板载集成（经 M5-Bus Pin 17/18 直连），出厂 PCB 硬件将 SDO 上拉至高电平，默认 I2C 地址为 `0x69`；与主 IMU 组成双冗余互验降噪系统，主片故障时 20ms 内无缝热切换接管 |
+| **BMI270 (Module GNSS 板载副 IMU)** | 硬件 I2C (`M5.In_I2C`) | **GPIO 31 (SDA), GPIO 32 (SCL)** | Module GNSS 板载集成（经 M5-Bus Pin 17/18 直连），出厂默认 I2C 地址为 `0x68`，堆叠前必须彻底断电将板载 `SW4` 拨至 `0x69`（严禁带电拨码，并核对 `SW1~SW3` 串口/PPS 拨码）；未检出 `0x69` 时平滑降级为单 IMU (`0x68`) 运行，就绪后与主 IMU 组成双冗余互验降噪系统并在主片故障时 20ms 内热切换接管 |
 | **BMM150 (3轴地磁罗盘)** | 硬件 I2C (`M5.In_I2C`) | **GPIO 31 (SDA), GPIO 32 (SCL)** | Module GNSS 板载集成（挂载于 BMI270 0x69 的二级 AUX 总线），I2C 地址 `0x10`；因机身贴附 MagSafe 磁吸环在软件中彻底旁路，航向改由 GPS 航向与双 BMI270 融合陀螺仪解算（提示：Tab5 主总线 `0x10` 为 ES8388 音频解码芯片，严禁向主总线 `0x10` 写入地磁寄存器） |
 | **BMP280 (气压/高程计)** | 硬件 I2C (`M5.In_I2C`) | **GPIO 31 (SDA), GPIO 32 (SCL)** | Module GNSS 板载集成，I2C 地址 `0x76`；用于 10Hz 气压定高互补融合与道路坡度计算 |
 | **RX8130CE (硬件 RTC)** | 硬件 I2C (`M5.In_I2C`) | **GPIO 31 (SDA), GPIO 32 (SCL)** | Tab5 主板板载集成，I2C 地址 `0x32`；由 $70000\mu\text{F}$ 超级电容维持掉电走时，实现冷启动秒级注入 |
@@ -26,7 +26,7 @@
 
 > [!TIP]
 > **I2C 物理总线正交架构与双 BMI270 冗余互验规范**：
-> 1. **双 IMU 天然正交与免调硬件**：M5Stack 官方在 Module GNSS (M135) 的 PCB 上已将 BMI270 的 SDO 引脚硬件拉高至 $V_{\text{DDIO}}$，出厂物理地址即为 `0x69`；与 Tab5 板载的 `0x68` 天然正交，插上即用，无需用户飞线或拨码。
+> 1. **双 IMU 地址隔离与断电拨码前置要求**：依据 M5Stack Module GNSS (M135) 官方硬件规范，M135 板载 BMI270 出厂默认 I2C 地址为 `0x68`，直接堆叠将与 Tab5 主板 `0x68` 冲突。上电堆叠前必须**彻底断电**（断开 USB-C / HVIN 并取下 NP-F550 电池，严禁带电拨码），将 M135 板载拨码 **`SW4`** 拨至 **`0x69`** 档位（并同步核对 `SW1~SW3` 串口/PPS 拨码与 Tab5 引脚映射一致）。若开机未检出 `0x69`，`PageInit` 明确提示检查 `SW4` 拨码，系统平滑降级为 Tab5 单 IMU (`0x68`) 运行而不阻塞功能。
 > 2. **双 IMU 冗余融合降噪与故障热切换 (Option A)**：
 >    - **日常行车**：以 50Hz 并行轮询 `0x68` 与 `0x69`，进行加权均值滤波，白噪声与机械抖动降低约 30%（$\sqrt{2}$ 倍），显著提升 G 值靶图与隧道 DR 推算精度；
 >    - **故障转移 (Failover)**：Master (`0x68`) 发生 I2C 超时或数据损坏时，20ms 内无缝切至 Slave (`0x69`)；
@@ -96,7 +96,7 @@ flowchart TB
         BARO["BMP280 Baro<br>(I2C 0x76)"]
         MAG["BMM150 Compass<br>(AUX I2C 0x10, 旁路)"]
         IMU1["BMI270 Master<br>(Tab5 0x68)"]
-        IMU2["BMI270 Slave<br>(M135 0x69)"]
+        IMU2["BMI270 Slave<br>(M135 SW4→0x69)"]
         RTC["RX8130CE RTC<br>(I2C 0x32)"]
         INA["INA226 Fuel Gauge<br>(I2C 0x41, 5mΩ)"]
         LCD["5.0寸 IPS LCD<br>(MIPI-DSI 1280x720)"]
@@ -118,7 +118,7 @@ flowchart TB
         engine_gnss["GNSS 数据解算器<br>(车载动态模式/静止死区锁/四星)"]
         engine_baro["气压-GNSS 高程互补滤波引擎<br>(BMP280 / 分米级平滑定高)"]
         engine_time["双源自适应时钟引擎<br>(GPS原子钟 ⇋ NTP ⇋ RX8130CE)"]
-        engine_agps["u-blox AGPS (AssistNow) 极速注入服务"]
+        engine_agps["u-blox AGPS 注入服务<br>(AgpsProvider: 过渡Online/演进Live Orbits + 离线降级)"]
         engine_pwr["INA226 复合库仑计服务<br>(安时积分 + OCV 静态曲线校准)"]
         engine_weather["GPS 坐标反查实时气象引擎<br>(Open-Meteo REST / 12h双时段)"]
         engine_track["GPX 轨迹双流记录器<br>(WGS84+GCJ02/三目录/隐私暂停/快照)"]
@@ -171,7 +171,7 @@ ESP32-P4NRW32 拥有双核高性能 RISC-V 处理器（360/400MHz 随批次规�
 | 任务名称 (Task) | 运行核心 (Core) | 优先级 | 职责与周期 |
 | :--- | :--- | :--- | :--- |
 | **`gnssTask`** | **Core 0** | 优先级 5 (高) | 负责从 UART 高频读取 NEO-M9N 的 UBX 帧（5Hz/10Hz），实时解析 `NAV-PVT` 与 `NAV-SIG`，填充线程安全全局数据池。 |
-| **`netTask`** | **Core 0** | 优先级 2 (低) | 调度 ESP32-C6 协处理器执行 Wi-Fi 6 扫描、SoftAP 直连 Web 响应、NTP 时间同步与 AssistNow 星历下载。异步非阻塞。 |
+| **`netTask`** | **Core 0** | 优先级 2 (低) | 调度 ESP32-C6 协处理器执行 Wi-Fi 6 扫描、SoftAP/STA Web 响应、NTP 时间同步及 AssistNow 星历下载（HTTPS + `AgpsProvider`，异常静默降级）。异步非阻塞。 |
 | **`uiTask`** | **Core 1** | 优先级 4 (中高) | 负责 M5GFX 双缓冲绘制（在 32MB PSRAM 中以 60fps 刷新 1120×720 画布）、调度左侧 Dock 点击与全屏滑动手势。 |
 | **`trackLoggerTask`** | **Core 1** | 优先级 3 (中) | 周期性（1Hz）读取最新位置，流式格式化 XML GPX 双文件追加至 TF 卡，定期触发 `file.sync()`。 |
 | **`pwrTask`** | **Core 1** | 优先级 1 (低) | 500ms 周期读取 INA226 (`0x41`) 寄存器，运行安时积分与 OCV 电池校准，监听车充电压通断。 |

@@ -177,7 +177,7 @@ enum DockTouchAction : uint8_t {
 // 0x41: INA226 (Tab5 主板板载高精度电流/电压/功率计，5mΩ 分流电阻)
 // 0x43 / 0x44: PI4IOE5V6408-1 / -2 (Tab5 IO 扩展芯片，管理 EXT5V_EN / WLAN_PWR_EN / CHG_STAT 等)
 // 0x68: BMI270 Master (Tab5 主板板载 6 轴主 IMU 姿态传感器 - 直连 P4 RTC 唤醒)
-// 0x69: BMI270 Slave  (Module GNSS 板载副 IMU - SDO 硬件上拉，双冗余融合降噪与容灾)
+// 0x69: BMI270 Slave  (Module GNSS 板载副 IMU - 出厂默认 0x68，堆叠前须彻底断电将板载 SW4 拨至 0x69，严禁带电拨码；未检出时降级单 IMU 并提示)
 // 0x76: BMP280 (Module GNSS 板载高精度气压计传感器)
 // 注: Tab5 主板无内置振动马达、无内置环境光传感器
 // -----------------------------------------------------------------------------
@@ -355,7 +355,7 @@ namespace TunnelDrConfig {
 // 双 BMI270 冗余互验与加权均值降噪参数规范 (Option A)
 namespace DualImuConfig {
     constexpr uint8_t  I2C_ADDR_MASTER             = 0x68;    // Tab5 主板 Master IMU (RTC 唤醒源)
-    constexpr uint8_t  I2C_ADDR_SLAVE              = 0x69;    // Module GNSS Slave IMU (SDO 硬件拉高)
+    constexpr uint8_t  I2C_ADDR_SLAVE              = 0x69;    // Module GNSS Slave IMU (须断电将 M135 板载 SW4 从默认 0x68 拨至 0x69)
     constexpr float    CROSS_CHECK_MAX_GYRO_DIFF   = 0.087f;  // 两芯片 Z 轴角速度最大允许互验偏差 (~5 deg/s)
     constexpr float    CROSS_CHECK_MAX_ACCEL_DIFF  = 0.35f;   // 两芯片纵向加速度最大允许互验偏差 (~0.35 G)
     constexpr uint32_t FAILOVER_TIMEOUT_MS         = 20;      // Master 故障判定与热切换至 Slave 超时门限 (ms)
@@ -365,7 +365,7 @@ namespace DualImuConfig {
 
 struct DualImuStatus {
     bool     masterOnline;         // Tab5 板载 0x68 是否正常响应 ACK
-    bool     slaveOnline;          // Module GNSS 0x69 是否正常响应 ACK
+    bool     slaveOnline;          // Module GNSS 0x69 是否正常响应 ACK (false 时降级单 0x68 运行并在 PageInit 提示检查 SW4)
     bool     isDualFused;          // 当前是否处于双芯片均值融合工作模式 (降噪 ~30%)
     bool     failoverActive;       // 是否因 Master 故障切换至单 Slave 工作模式
     bool     crossCheckWarning;    // 交叉互验差值是否超出安全阈值
@@ -403,13 +403,22 @@ struct DualImuStatus {
   - `tAccS` (偏移 `16..17`, `U2`) = 0，`reserved` (偏移 `18..19`, `U1[2]`) = 0，`tAccNs` (偏移 `20..23`, `U4`) = 50000000 (假定 NTP 精度 $\pm 50\text{ms}$)
 - **效果**：模组立即锁定参考时间，大幅缩窄多普勒频移搜索窗口。
 
-### 2.3 u-blox AssistNow Online 星历下载规范
-- **请求端点**：`http://online-live1.services.u-blox.com/GetOnlineData.ashx`
-- **请求参数**：
-  - `token=<User_Thingstream_Token>`
-  - `gnss=gps,bds,glo,gal`
-  - `datatype=eph,alm,aux`
-- **处理方式**：ESP32-P4 以 128~512 字节分块流式读取 AssistNow 二进制流，调用官方 API `myGNSS.pushRawData(buffer, bytesRead)` 直接注入 NEO-M9N 串口解算链路。
+### 2.3 u-blox AssistNow AGPS 星历下载与生命周期演进规范
+> [!WARNING]
+> **官方生命周期警示（u-blox / Thingstream）**：旧版 AssistNow Online (`GetOnlineData.ashx`) 已于 **2026-05-31** 进入 End of Maintenance & Support（停止维护与支持），旧版开发者 Token 与服务端点将于 **2028-05-31** 彻底停服。本接口仅作为**过渡兼容模式**保留；后续通过 `AgpsProvider` 抽象迁移至新一代 **AssistNow Live Orbits / Predictive Orbits**（支持 M9/M10）。
+
+- **过渡兼容模式端点（Legacy Online）**：
+  - 主端点：`https://online-live1.services.u-blox.com/GetOnlineData.ashx`
+  - 备选容灾端点：`https://online-live2.services.u-blox.com/GetOnlineData.ashx`
+  - 传输安全：必须使用 **HTTPS** 并挂载 **ESP-IDF CA 根证书包**校验（严禁明文 HTTP 与 `setInsecure()`）。
+- **请求参数与强制分隔符语法**：
+  - 查询参数之间**必须使用英文分号 `;` 分隔**（不可使用 `&`），多值参数内部用英文逗号 `,` 分隔：
+  - 示例：`?token=<User_Thingstream_Token>;gnss=gps,bds,glo,gal;datatype=eph,alm,aux;format=mga`
+  - 关键参数：`token`、`gnss=gps,bds,glo,gal`、`datatype=eph,alm,aux`、`format=mga`。
+- **服务抽象、注入与零报错降级策略 (`AgpsProvider`)**：
+  - 通过 `AgpsProvider` 接口解耦过渡旧版（`legacy_online`）与新一代 **AssistNow Live Orbits / Predictive Orbits**（`live_orbits`）；
+  - 分块注入：请求成功时以 128~512 字节流式读取 UBX MGA 二进制响应，调用 `myGNSS.pushRawData(buffer, bytesRead)` 写入 NEO-M9N；
+  - 零报错降级：当 `agps_token` 为空、返回 HTTP 401/403/410（停服）、TLS 失败、网络超时或断网时，状态机静默保持 `IDLE`（不弹出错误提示、不阻塞搜星），自动回退至 **RX8130CE 硬件 RTC + Wi-Fi NTP `UBX-MGA-INI-TIME_UTC` + NVS 新鲜停泊坐标（$\le 2\text{h}$）+ 45s 无损热启动看门狗**完成快速收敛。
 
 ### 2.4 车载环境专项 UBX 配置规范 (In-Cabin UBX-CFG)
 - **动态平台模型 (`UBX-CFG-NAV5`)**：

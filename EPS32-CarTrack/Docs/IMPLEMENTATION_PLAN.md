@@ -27,7 +27,7 @@
 - [x] **Task 1.1**：创建 `platformio.ini` 与 `partitions.csv`，配置 `board = esp32-p4-evboard` (`m5stack-tab5`)，16MB Flash 分区表（包含 3.375MB 独立 `LittleFS` 分区 `SubType=littlefs` 与 64KB `coredump` 分区），引入库依赖：`m5stack/M5Unified`, `m5stack/M5GFX`, `sparkfun/SparkFun u-blox GNSS Arduino Library`, `greiman/SdFat`。
 - [x] **Task 1.2**：编写 `src/config.h` 与 `src/main.cpp`，调用 `M5.begin()`，挂载片上 `LittleFS`。
 - [x] **Task 1.3**：配置屏幕方向 `M5.Display.setRotation(1)`（1280 × 720 标准高清横屏），全屏清屏为纯黑色 `TFT_BLACK`，绘制居中荧光绿文本 `"M5Track-Tab5 Ready"`，测试电容多点触控并打印串口日志。
-- [x] **Task 1.4**：创建 `src/driver/I2cBusManager.h/.cpp`，扫描 I2C 硬件物理总线（`GPIO 31 SDA / GPIO 32 SCL`），确认 Tab5 板载外设（BMI270 主 IMU `0x68`、RX8130CE `0x32`、INA226 `0x41`；注：主总线 `0x40` 为 ES7210、`0x10` 为 ES8388，严禁误写）与 Module GNSS 外设（BMI270 副 IMU `0x69` 出厂硬件上拉响应、BMP280 `0x76`；BMM150 挂于 BMI270 二级 AUX 总线且软件旁路，不在主 I2C 直接扫描）均正常响应 ACK，验证双 IMU 正交就绪。
+- [x] **Task 1.4**：创建 `src/driver/I2cBusManager.h/.cpp`，扫描 I2C 硬件物理总线（`GPIO 31 SDA / GPIO 32 SCL`），确认 Tab5 板载外设（BMI270 主 IMU `0x68`、RX8130CE `0x32`、INA226 `0x41`；注：主总线 `0x40` 为 ES7210、`0x10` 为 ES8388，严禁误写）与 Module GNSS 外设（BMI270 副 IMU `0x69`、BMP280 `0x76`；**前置条件：须先彻底断电将 M135 板载 `SW4` 从默认 `0x68` 拨至 `0x69`，严禁带电拨码**；BMM150 挂于 BMI270 二级 AUX 总线且软件旁路，不在主 I2C 直接扫描）均正常响应 ACK；若 `0x69` 未响应则提示检查 `SW4` 并平滑降级单 IMU (`0x68`) 运行。
 
 ### 验收与验证指令
 - **编译检查**：
@@ -36,7 +36,7 @@
   ```
   *预期输出*：`SUCCESS`，无编译报错。
 - **烧录前设备与全量传感器预检及自动化烧录（强制准入规范）**：
-  执行烧录时，必须先检查 ESP32-P4 主控设备状态（芯片型号、MAC、16MB Flash、32MB PSRAM）以及全部板载/堆叠传感器状态（Tab5 板载 `0x68` BMI270 Master、`0x32` RX8130CE RTC、`0x41` INA226 库仑计、MicroSD 卡槽，以及 Module GNSS 板载 `0x69` BMI270 Slave、`0x76` BMP280 气压计连接 ACK 与 `NEO-M9N` 串口握手；主总线 `0x10` 为 ES8388、`0x40` 为 ES7210 严禁误写，M135 BMM150 挂于 BMI270 二级 AUX 总线且软件旁路），确认无误后执行烧录与运行验证：
+  执行烧录时，必须先检查 ESP32-P4 主控设备状态（芯片型号、MAC、16MB Flash、32MB PSRAM）以及全部板载/堆叠传感器状态（Tab5 板载 `0x68` BMI270 Master、`0x32` RX8130CE RTC、`0x41` INA226 库仑计、MicroSD 卡槽，以及 Module GNSS 板载 `0x69` BMI270 Slave【须先彻底断电将 M135 `SW4` 拨至 `0x69` 并核对 `SW1~SW3`】、`0x76` BMP280 气压计连接 ACK 与 `NEO-M9N` 串口握手；主总线 `0x10` 为 ES8388、`0x40` 为 ES7210 严禁误写，M135 BMM150 挂于 BMI270 二级 AUX 总线且软件旁路），确认无误后执行烧录与运行验证：
   ```bash
   ./scripts/check_and_flash.py
   ```
@@ -94,7 +94,8 @@
 - [x] **Task 3.1**：创建 `src/service/TimeService.h/.cpp`，封装 RX8130CE 硬件 RTC 读写与 `configTzTime()`。
 - [x] **Task 3.2**：实现无 GPS 下 Wi-Fi NTP 自动校时逻辑：当 GPS 未定位（`!gnss.isValid`）但 Wi-Fi 已成功联网时，自动通过 `configTime` 向 `ntp.aliyun.com` / `pool.ntp.org` 拉取网络时间，更新系统时钟与 Tab5 板载 RX8130CE 硬件 RTC，并构建 `UBX-MGA-INI-TIME_UTC` 报文直接写向 M9N 串口。
 - [x] **Task 3.3**：实现 GPS 授时反哺逻辑：当 `NAV-PVT` 报文显示 3D Fix 且时钟有效时，以 GPS 原子钟校准硬件 RTC。
-- [x] **Task 3.4**：开发 `src/service/AgpsService.h/.cpp`，从 u-blox AssistNow 服务器拉取多星星历，分块写入串口，实现 3~5 秒冷启定位。
+- [x] **Task 3.4**：开发 `src/service/AgpsService.h/.cpp`，实现 u-blox AssistNow Online **过渡兼容模式**（强制 HTTPS `online-live1` / 备选 `online-live2`，英文分号 `;` 分隔参数与 `format=mga`，挂载 ESP-IDF CA 根证书校验），分块调用 `pushRawData` 注入串口；未配 Token 或异常时静默置 `IDLE` 不报错并自动回退至 RTC/NTP/NVS 温启动。
+- [ ] **Task 3.5**：重构 `AgpsService` 抽象 `AgpsProvider` 接口，规划并实施从旧版 u-blox AssistNow Online（`GetOnlineData.ashx`，2026-05-31 停止维护 / 2028-05-31 彻底停服）向新一代 **AssistNow Live Orbits / Predictive Orbits**（支持 M9/M10）的平滑迁移，确保旧服停服或离线时零报错回退至 RX8130CE RTC + NTP + NVS 新鲜坐标 + 45s 热重启链路。
 
 ---
 

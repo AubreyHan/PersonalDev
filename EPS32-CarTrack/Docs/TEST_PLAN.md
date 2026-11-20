@@ -1,6 +1,6 @@
-# M5Track-Tab5 功能模块测试计划 (Functional Test Plan v2.0.0)
+# M5Track-Tab5 功能模块测试计划 (Functional Test Plan v2.0.1)
 
-> **版本**: v2.0.0  
+> **版本**: v2.0.1  
 > **编制日期**: 2026-11-20  
 > **适用硬件平台**: M5Stack Tab5 (ESP32-P4NRW32 + ESP32-C6) + Module GNSS (M135: u-blox NEO-M9N + BMP280 + BMI270 + BMM150)  
 > **对齐文档**: [PRD.md](./PRD.md) · [SPEC.md](./SPEC.md) · [ARCHITECTURE.md](./ARCHITECTURE.md)
@@ -56,6 +56,7 @@ flowchart TD
 | **TC-GNSS-03** | 45s 失锁无损热启动看门狗 | 设备处于地下车库或强遮挡环境 > 60s | 观察串口 `UBX-CFG-RST` 触发与出库重捕耗时 | 1. 连续无 3D Fix 每满 45s 自动发送 `UBX-CFG-RST (navBbrMask=0x0000)` 并重注 UTC 与历史坐标。<br>2. 驶出遮挡后 `<= 10s` 重新锁定 3D Fix，无需重启设备。 | **P1** |
 | **TC-GNSS-04** | 多卫星星座 C/N0 与三源时钟闭环 | Wi-Fi 联网无星 / 室外 3D Fix | 1. 室内连 Wi-Fi 观察 NTP 校时。<br>2. 室外 3D Fix 后核对 RTC (`0x32`) 与 `UBX-MGA-INI-TIME_UTC`。 | 1. 室内 Wi-Fi 自动 NTP 校时并写入 RX8130CE（`0x13` 独热码正确）。<br>2. 室外 3D Fix 后 GNSS 原子钟权威校准 RTC，注入 `tAccS/tAccNs` 偏移无溢出。 | **P0** |
 | **TC-GNSS-05** | `UBX-MON-RF` 天线与射频干扰诊断 | 外置有源天线与强射频干扰源 | 1. 正常连接。<br>2. 拔掉天线。<br>3. 靠近强干扰源。 | 1. 正常时 `antStatus = 2 (OK)`；拔掉天线报 `4 (OPEN)`，短路报 `3 (SHORT)` 并在 Page 1 顶部告警。<br>2. `jammingState` 准确映射 `0=UNK, 1=OK, 2=WARN, 3=CRIT`。 | **P2** |
+| **TC-GNSS-06** | AGPS 过渡 HTTPS/分号协议与零报错离线降级 | 已配置或未配置 `agps_token`；模拟旧服返回 401/410/超时或主域名不可达 | 1. 抓包核对合法 Token 下的 AGPS 请求 URL 与 TLS 证书校验。<br>2. 清空 Token 或模拟服务端 401/410/停服故障后重启搜星。 | 1. 过渡模式必须使用 `https://online-live1.services.u-blox.com/GetOnlineData.ashx`（失败切备选 `online-live2`），查询参数严格以英文分号 `;` 分隔且含 `format=mga`，开启 ESP-IDF CA 校验。<br>2. 无 Token、鉴权失败或旧服停服时系统静默置 `IDLE`（零 UI 报错弹框、零阻塞启动），自动回退 RX8130CE RTC + NTP `UBX-MGA-INI-TIME_UTC` + NVS 新鲜坐标 + 45s 热启动看门狗链路正常定位。 | **P1** |
 
 ---
 
@@ -74,10 +75,11 @@ flowchart TD
 
 | 用例编号 | 测试项目 | 前置条件 | 测试步骤与操作 | 预期结果与合格判定标准 | 优先级 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **TC-DR-01** | 双 IMU 50Hz 融合降噪与 20ms 容灾切换 | 双 BMI270 (`0x68` + `0x69`) 均在线 | 1. 静止观察底噪。<br>2. 模拟 `0x68` 通信超时/故障。 | 1. 双片均值降噪运行，`crossCheckWarning` 正常；`0x68` 异常 20ms 内热切换至 `0x69` 接管。 | **P1** |
+| **TC-DR-01** | 双 IMU 50Hz 融合降噪与 20ms 容灾切换 | 已彻底断电将 M135 板载 `SW4` 从默认 `0x68` 拨至 `0x69`；双 BMI270 (`0x68` + `0x69`) 均在线 | 1. 静止观察底噪。<br>2. 模拟 `0x68` 通信超时/故障。 | 1. 双片均值降噪运行，`crossCheckWarning` 正常；`0x68` 异常 20ms 内热切换至 `0x69` 接管。 | **P1** |
 | **TC-DR-02** | MagSafe 强磁免疫与 ZUPT 静止锁死 | 机身背部吸附强磁 MagSafe 环 | 原地旋转或红灯停稳（`<= 1.8 km/h`） | 1. 软件彻底旁路 BMM150（不写主总线 `0x10` ES8388）；停稳时 `zuptLocked=true`，罗盘指针与 G 值无漂移。 | **P0** |
 | **TC-DR-03** | Page 5 水平零点校准 | 车辆停稳于水平地面，支架带倾角 | 点击 Page 5【一键水平校准】后重启设备 | 1. Pitch/Roll 即时归 `0.0°` 并持久化 `pitch_zero`/`roll_zero` 至 NVS。<br>2. 重启后自动加载零偏，车身坡度倾角保持基准。 | **P1** |
 | **TC-DR-04** | 特长隧道轴线吸附与纵向防发散 | 驶入内置隧道库内已知隧道 | 隧道内无卫星盲区连续行驶，或模拟隧道丢星超 25 分钟 | 1. 入口 200m 且航向匹配后锁死单维轴线，HUD 显示隧道名称与进度。<br>2. 纵向推算速度受入洞巡航速与 `<= 120 km/h` 钳位约束；超 25 分钟挂起递推防里程暴涨，出洞后 2s 平滑收敛。 | **P1** |
+| **TC-DR-05** | M135 `SW4` 未拨码 / 副 IMU `0x69` 离线单芯片降级 | M135 `SW4` 保持出厂默认 `0x68`（未拨至 `0x69`）或仅接入 Tab5 主机 | 冷开机进入 `PageInit` 并切入 Page 1 / Page 5 运行 | 1. `PageInit` 明确告警 `0x69` 离线并提示断电检查 M135 `SW4` 拨码，不阻塞进入主系统。<br>2. `isDualFused=false`，自动以 Tab5 单片 `0x68` 平滑提供姿态/G 值/DR 与休眠唤醒，零崩溃、无 I2C 死锁。 | **P1** |
 
 ---
 
