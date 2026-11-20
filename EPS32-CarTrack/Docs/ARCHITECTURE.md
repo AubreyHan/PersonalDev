@@ -4,24 +4,25 @@
 
 ## 1. 硬件连接与引脚定义 (Hardware Interconnect)
 
-系统主控平台为 **M5Stack Tab5**（主控芯片为高性能双核 RISC-V 400MHz 的 **ESP32-P4**，搭配 16MB Flash 与 **32MB 超大 PSRAM**；无线协处理器为 **ESP32-C6**），外部扩展模组选用 **M5Stack Module GNSS (M135 / u-blox NEO-M9N)**。
+系统主控平台为 **M5Stack Tab5**（主控芯片为高性能双核 RISC-V 360/400MHz 的 **ESP32-P4NRW32**，默认运行 360MHz + LP 核 40MHz，搭配 16MB Flash 与 **32MB 超大 PSRAM**；无线协处理器为 **ESP32-C6**），外部扩展模组选用 **M5Stack Module GNSS (M135 / u-blox NEO-M9N)**。
 
 ### 1.1 硬件通信拓扑与引脚映射
 
 | 外部模块 / 内部外设 | 接口协议 | ESP32-P4 引脚映射 | 说明 |
 | :--- | :--- | :--- | :--- |
-| **u-blox NEO-M9N (M135)** | 高速 UART | **GPIO 38 (RX0)** / **GPIO 6 (PC_TX)** $\leftarrow$ M9N TXD<br>**GPIO 37 (TX0)** / **GPIO 7 (PC_RX)** $\rightarrow$ M9N RXD | 经由 M5-Bus (Pin 13/14 或 Pin 15/16) 串口互联，支持自动轮询探测 38400 / 115200bps；MCX/SMA 标准外置有源天线 |
+| **u-blox NEO-M9N (M135)** | 高速 UART | 首选 **GPIO 7 (`PC_RX`)** $\leftarrow$ M9N TXD / **GPIO 6 (`PC_TX`)** $\rightarrow$ M9N RXD (M5-Bus Pin 15/16)<br>备选自动探测 **GPIO 48/47** (Pin 22/23) 与 **GPIO 38 (RX0)/GPIO 37 (TX0)** (Pin 13/14)；PPS 默认 **GPIO 51** | 经由 M5-Bus 串口互联，支持自动轮询探测 38400 / 115200bps；MCX/SMA 标准外置有源天线 |
 | **BMI270 (Tab5 板载主 IMU)** | 硬件 I2C (`M5.In_I2C`) | **GPIO 31 (SDA), GPIO 32 (SCL)** | Tab5 主板板载集成，I2C 地址 `0x68`；作为系统 Master IMU，中断直连 P4 RTC 引脚用于熄火微动唤醒，平时与副 IMU 并行采样加权均值融合，并在故障时提供基准源 |
 | **BMI270 (Module GNSS 板载副 IMU)** | 硬件 I2C (`M5.In_I2C`) | **GPIO 31 (SDA), GPIO 32 (SCL)** | Module GNSS 板载集成（经 M5-Bus Pin 17/18 直连），出厂 PCB 硬件将 SDO 上拉至高电平，默认 I2C 地址为 `0x69`；与主 IMU 组成双冗余互验降噪系统，主片故障时 20ms 内无缝热切换接管 |
-| **BMM150 (3轴地磁罗盘)** | 硬件 I2C (`M5.In_I2C`) | **GPIO 31 (SDA), GPIO 32 (SCL)** | Module GNSS 板载集成（挂载于 BMI270 0x69 的二级 AUX 总线），I2C 地址 `0x10`；因机身贴附 MagSafe 磁吸环在软件中彻底旁路，航向改由 GPS 航向与双 BMI270 融合陀螺仪解算 |
+| **BMM150 (3轴地磁罗盘)** | 硬件 I2C (`M5.In_I2C`) | **GPIO 31 (SDA), GPIO 32 (SCL)** | Module GNSS 板载集成（挂载于 BMI270 0x69 的二级 AUX 总线），I2C 地址 `0x10`；因机身贴附 MagSafe 磁吸环在软件中彻底旁路，航向改由 GPS 航向与双 BMI270 融合陀螺仪解算（提示：Tab5 主总线 `0x10` 为 ES8388 音频解码芯片，严禁向主总线 `0x10` 写入地磁寄存器） |
 | **BMP280 (气压/高程计)** | 硬件 I2C (`M5.In_I2C`) | **GPIO 31 (SDA), GPIO 32 (SCL)** | Module GNSS 板载集成，I2C 地址 `0x76`；用于 10Hz 气压定高互补融合与道路坡度计算 |
 | **RX8130CE (硬件 RTC)** | 硬件 I2C (`M5.In_I2C`) | **GPIO 31 (SDA), GPIO 32 (SCL)** | Tab5 主板板载集成，I2C 地址 `0x32`；由 $70000\mu\text{F}$ 超级电容维持掉电走时，实现冷启动秒级注入 |
-| **INA226 (高精度库仑计)** | 硬件 I2C (`M5.In_I2C`) | **GPIO 31 (SDA), GPIO 32 (SCL)** | Tab5 主板板载集成，I2C 地址 `0x40`（兼容 `0x41`）；经 $20\text{m}\Omega$ 精密分流电阻监测电压、充放电电流与整机功耗 |
-| **PI4IOE5V6408 ×2 + IP2326** | 电源与 IO 扩展管理 | **GPIO 31 (SDA), GPIO 32 (SCL)** (`0x43`/`0x44`) | 管理外设供电使能（`EXT5V_EN`）、背部快拆 **NP-F550** (约 2000mAh/7.4V) 锂电池及 USB-C / 6~24V HVIN 宽压车载供电 |
+| **INA226 (高精度库仑计)** | 硬件 I2C (`M5.In_I2C`) | **GPIO 31 (SDA), GPIO 32 (SCL)** | Tab5 主板板载集成，I2C 地址 **`0x41`**（严禁写 `0x40`，`0x40` 为 ES7210 麦克风 ADC）；经 **$5\text{m}\Omega$** 精密分流电阻监测电压、充放电电流与整机功耗 |
+| **PI4IOE5V6408 ×2 + IP2326** | 电源与 IO 扩展管理 | **GPIO 31 (SDA), GPIO 32 (SCL)** (`0x43`/`0x44`) | 管理外设供电使能（`EXT5V_EN`）、背部快拆 **NP-F550** (7.4V 2000mAh / 14.8Wh，6.0V 截止，标准续航约 6h；裸机版不含电池、Kit 版标配) 锂电池及 USB-C / 6~24V HVIN 宽压车载供电 |
+| **音频与反馈（ES8388 + ES7210 + NS4150B）** | I2S + 硬件 I2C (`M5.In_I2C`) | **GPIO 31 (SDA), GPIO 32 (SCL)** (`0x10` / `0x40`) | `0x10` 为 ES8388 音频解码芯片，`0x40` 为 ES7210 四通道麦克风 AEC ADC，内置 1W/8Ω 扬声器提供操作确认提示音；Tab5 主板无内置振动马达与环境光传感器 |
 | **5.0" IPS 高清屏** | MIPI-DSI (双通道) | ESP32-P4 专用 MIPI-DSI 接口 | 1280×720 分辨率 (ILI9881C / ST7123 自动识别)，60Hz 刷新率，支持全贴合大画幅双缓冲渲染 |
 | **电容触控控制器** | 硬件 I2C (`M5.In_I2C`) | **GPIO 31 (SDA), GPIO 32 (SCL)** (`0x5D`/`0x14`) | GT911 / TDDI 多点电容触控，支持大热区点选与全屏滑动手势识别 |
-| **MicroSD (TF 卡槽)** | 专用 SDMMC / 高速 SPI | **GPIO 39 ~ GPIO 44** | 采用 `SdFat` / SDMMC 驱动，原生支持长文件名 (LFN) 与机内 FAT32 格式化，双流记录 GPX |
-| **ESP32-C6-MINI-1U** | 高速 SDIO 总线 | **GPIO 8 ~ GPIO 15** | 无线协处理器，提供 Wi-Fi 6 (802.11ax) 与 BLE 5.0 网络通信 |
+| **MicroSD (TF 卡槽)** | 专用硬件 SPI | **SCK=43, MISO=39, MOSI=44, CS=42**（`GPIO 40/41` 设 `INPUT_PULLUP`） | 采用 `SdFat` 专用 SPI 驱动避免与 ESP32-C6 SDIO 冲突，原生支持长文件名 (LFN) 与机内 FAT32 格式化，双流记录 GPX |
+| **ESP32-C6-MINI-1U** | 高速 SDIO 总线 | **CLK=12, CMD=13, D0=11, D1=10, D2=9, D3=8, RST=15** | 无线协处理器，提供 Wi-Fi 6 (802.11ax) 与 BLE 5.0 网络通信 |
 
 > [!TIP]
 > **I2C 物理总线正交架构与双 BMI270 冗余互验规范**：
@@ -32,7 +33,7 @@
 >    - **休眠唤醒**：停车满 20 分钟休眠时，仅由直连 P4 RTC 唤醒引脚的 Tab5 板载 `0x68` 监听车辆起步微动。
 > 3. **MagSafe 磁干扰旁路**：BMM150 地磁计 (`0x10`) 因机身背部 MagSafe 强磁吸环饱和，固件完全旁路不读取，航向解算切换为 GPS 地面真航向与双 IMU 融合陀螺仪积分。
 > 4. **全系统在线外设物理地址完全正交**：
->    - Tab5 板载：`BMI270(Master)` (`0x68`)、`RX8130CE` (`0x32`)、`INA226` (`0x40`)；
+>    - Tab5 板载：`BMI270(Master)` (`0x68`)、`RX8130CE` (`0x32`)、`INA226` (`0x41`)、`ES8388` (`0x10`)、`ES7210` (`0x40`)、`PI4IOE5V6408` (`0x43`/`0x44`)；
 >    - Module GNSS 扩展：`BMI270(Slave)` (`0x69`)、`BMP280` (`0x76`)；
 >    全系统所有在线传感器物理地址零冲突，总线访问稳定可靠。
 
@@ -91,13 +92,13 @@
 ```mermaid
 flowchart TB
     subgraph Hardware Layer ["硬件外设层 (Hardware Layer)"]
-        N9N["u-blox NEO-M9N<br>(M5-Bus UART 38/37)"]
+        N9N["u-blox NEO-M9N<br>(M5-Bus UART 7/6; 备选 48/47, 38/37)"]
         BARO["BMP280 Baro<br>(I2C 0x76)"]
-        MAG["BMM150 Compass<br>(I2C 0x10)"]
+        MAG["BMM150 Compass<br>(AUX I2C 0x10, 旁路)"]
         IMU1["BMI270 Master<br>(Tab5 0x68)"]
         IMU2["BMI270 Slave<br>(M135 0x69)"]
         RTC["RX8130CE RTC<br>(I2C 0x32)"]
-        INA["INA226 Fuel Gauge<br>(I2C 0x40)"]
+        INA["INA226 Fuel Gauge<br>(I2C 0x41, 5mΩ)"]
         LCD["5.0寸 IPS LCD<br>(MIPI-DSI 1280x720)"]
         SD["MicroSD Slot<br>(Hardware SPI)"]
         C6["ESP32-C6 Co-SoC<br>(Wi-Fi 6 / BLE 5)"]
@@ -105,7 +106,7 @@ flowchart TB
 
     subgraph Driver & HAL ["驱动与硬件抽象层 (M5Unified / HAL)"]
         drv_gnss["SparkFun u-blox GNSS Lib<br>(UBX-NAV-PVT / UBX-MGA)"]
-        drv_i2c["I2C Bus Manager<br>(0x68/0x69/0x32/0x40/0x76/0x10)"]
+        drv_i2c["I2C Bus Manager<br>(0x68/0x69/0x32/0x41/0x76/0x43/0x44)"]
         drv_rtc["RX8130CE RTC Driver"]
         drv_ina["INA226 Driver & Regs"]
         drv_gfx["M5GFX MIPI Engine<br>(32MB PSRAM Double Buffering)"]

@@ -11,7 +11,7 @@
 - **Phase 2**：NEO-M9N 高速串口驱动、车载工况调优与气压高程互补融合
 - **Phase 3**：双源自适应时钟引擎 (RX8130CE RTC ⇋ GPS ⇋ NTP) 与 u-blox AGPS 星历注入
 - **Phase 4**：MicroSD 卡挂载与双流 GPX (WGS-84 / GCJ-02) 增量写盘与 1 小时切片服务
-- **Phase 5**：Tab5 板载 INA226 (`0x40`) 复合软硬件库仑计与 IP2326 充放电管理服务
+- **Phase 5**：Tab5 板载 INA226 (`0x41`) 复合软硬件库仑计与 IP2326 充放电管理服务
 - **Phase 6**：ESP32-C6 Wi-Fi 6 管理器、SoftAP Web 配网与轨迹无线极速导出
 - **Phase 7**：全黑车规 UI、左侧 160px 常驻 Dock、初始化搜星页与 8 大宽屏主页面开发
 - **Phase 8**：双核多任务全链路集成、系统联调与极限工况稳定性压力测试
@@ -24,10 +24,10 @@
 建立 PlatformIO 项目工程，引入 `M5Unified` 与 `M5GFX`，配置目标板为 `m5stack-tab5`（ESP32-P4），挂载片上 `LittleFS`，验证 1280×720 高清横屏纯黑背景绘制与电容触控坐标映射。
 
 ### 原子任务清单
-- [x] **Task 1.1**：创建 `platformio.ini` 与 `partitions.csv`，配置 `board = esp32-p4-evboard` (`m5stack-tab5`)，16MB Flash 分区表（包含 3MB 独立 `LittleFS` 分区），引入库依赖：`m5stack/M5Unified`, `m5stack/M5GFX`, `sparkfun/SparkFun u-blox GNSS Arduino Library`, `greiman/SdFat`。
+- [x] **Task 1.1**：创建 `platformio.ini` 与 `partitions.csv`，配置 `board = esp32-p4-evboard` (`m5stack-tab5`)，16MB Flash 分区表（包含 3.375MB 独立 `LittleFS` 分区 `SubType=littlefs` 与 64KB `coredump` 分区），引入库依赖：`m5stack/M5Unified`, `m5stack/M5GFX`, `sparkfun/SparkFun u-blox GNSS Arduino Library`, `greiman/SdFat`。
 - [x] **Task 1.2**：编写 `src/config.h` 与 `src/main.cpp`，调用 `M5.begin()`，挂载片上 `LittleFS`。
 - [x] **Task 1.3**：配置屏幕方向 `M5.Display.setRotation(1)`（1280 × 720 标准高清横屏），全屏清屏为纯黑色 `TFT_BLACK`，绘制居中荧光绿文本 `"M5Track-Tab5 Ready"`，测试电容多点触控并打印串口日志。
-- [x] **Task 1.4**：创建 `src/driver/I2cBusManager.h/.cpp`，扫描 I2C 硬件物理总线（`GPIO 31 SDA / GPIO 32 SCL`），确认 Tab5 板载外设（BMI270 主 IMU `0x68`、RX8130CE `0x32`、INA226 `0x40`）与 Module GNSS 外设（BMI270 副 IMU `0x69` 出厂硬件上拉响应、BMM150 `0x10`、BMP280 `0x76`）均正常响应 ACK，验证双 IMU 正交就绪。
+- [x] **Task 1.4**：创建 `src/driver/I2cBusManager.h/.cpp`，扫描 I2C 硬件物理总线（`GPIO 31 SDA / GPIO 32 SCL`），确认 Tab5 板载外设（BMI270 主 IMU `0x68`、RX8130CE `0x32`、INA226 `0x41`；注：主总线 `0x40` 为 ES7210、`0x10` 为 ES8388，严禁误写）与 Module GNSS 外设（BMI270 副 IMU `0x69` 出厂硬件上拉响应、BMP280 `0x76`；BMM150 挂于 BMI270 二级 AUX 总线且软件旁路，不在主 I2C 直接扫描）均正常响应 ACK，验证双 IMU 正交就绪。
 
 ### 验收与验证指令
 - **编译检查**：
@@ -36,7 +36,7 @@
   ```
   *预期输出*：`SUCCESS`，无编译报错。
 - **烧录前设备与全量传感器预检及自动化烧录（强制准入规范）**：
-  执行烧录时，必须先检查 ESP32-P4 主控设备状态（芯片型号、MAC、16MB Flash、32MB PSRAM）以及全部板载/堆叠传感器状态（Tab5 板载 `0x68` BMI270 Master、`0x32` RX8130CE RTC、`0x40` INA226 库仑计、MicroSD 卡槽，以及 Module GNSS 板载 `0x69` BMI270 Slave、`0x76` BMP280 气压计、`0x10` BMM150 物理连接 ACK 与 `NEO-M9N` 串口握手），确认无误后执行烧录与运行验证：
+  执行烧录时，必须先检查 ESP32-P4 主控设备状态（芯片型号、MAC、16MB Flash、32MB PSRAM）以及全部板载/堆叠传感器状态（Tab5 板载 `0x68` BMI270 Master、`0x32` RX8130CE RTC、`0x41` INA226 库仑计、MicroSD 卡槽，以及 Module GNSS 板载 `0x69` BMI270 Slave、`0x76` BMP280 气压计连接 ACK 与 `NEO-M9N` 串口握手；主总线 `0x10` 为 ES8388、`0x40` 为 ES7210 严禁误写，M135 BMM150 挂于 BMI270 二级 AUX 总线且软件旁路），确认无误后执行烧录与运行验证：
   ```bash
   ./scripts/check_and_flash.py
   ```
@@ -47,12 +47,12 @@
 ## Phase 2: NEO-M9N 串口驱动、车载工况调优与气压高程融合 (GNSS & Baro-Fusion)
 
 ### 目标
-在独立 Core 0 任务中驱动 M5-Bus 高速串口（`GPIO 38 RX0 / 37 TX0`）与板载 BMP280 气压计，注入车载专用调优参数（车载模式、静止死区锁、四星并发），实现气压-GNSS 高程互补滤波融合算法。
+在独立 Core 0 任务中驱动 M5-Bus 高速串口（首选 `GPIO 7 PC_RX / 6 PC_TX`，备选 `GPIO 48/47` 与 `GPIO 38/37`）与板载 BMP280 气压计，注入车载专用调优参数（车载模式、静止死区锁、四星并发），实现气压-GNSS 高程互补滤波融合算法。
 
 ### 原子任务清单
 - [x] **Task 2.1**：创建 `src/model/SystemState.h`，定义 `GnssData`、`SatInfo` 及互斥锁 `SemaphoreHandle_t`。
-- [x] **Task 2.2**：实现 `src/driver/GnssDriver.h/.cpp`，初始化 `Serial2` 自动探测 `GPIO 38/37` 与 `GPIO 6/7`（38400/115200 bps），下发 UBX 命令切换模组波特率至 115200 bps 并重新握手。
-- [x] **Task 2.3**：配置 NEO-M9N 仅输出 UBX 二进制协议（关闭 NMEA），开启 10Hz 导航解算频度。
+- [x] **Task 2.2**：实现 `src/driver/GnssDriver.h/.cpp`，初始化串口自动探测 `GPIO 7/6`、`GPIO 48/47` 与 `GPIO 38/37`（38400/115200 bps），通过 `UBX-CFG-VALSET` 切换模组波特率至 115200 bps 并重新握手。
+- [x] **Task 2.3**：通过 `UBX-CFG-VALSET` 配置 NEO-M9N 关闭 NMEA 输出、仅输出纯二进制 UBX 协议（`UBX-NAV-PVT` 5Hz/10Hz、`UBX-NAV-SAT` 1Hz 可视星与 `UBX-NAV-DOP` 1Hz）。
 - [x] **Task 2.4**：实现车内工况专项固件调优、MagSafe 强磁免疫与室内转室外秒级重捕：
   - 动态平台切换为 `DYN_MODEL_AUTOMOTIVE`（车载模式，抗 4G 极限加减速）；
   - 设置 `setStaticHoldThreshold(50)`（0.5 m/s 静态门限，杜绝等红灯原地漂移）；
@@ -73,7 +73,7 @@
   - 从板载 Flash `LittleFS` (`/littlefs/tunnels.bin`) 读取并在 2ms 内载入 32MB PSRAM 内存缓存；
   - 入口 200m 空间哈夫曼距离与航向自动匹配触发；
   - 进隧道后将 DR 轨迹完全锁死在真实单维矢量轴线上，彻底消除 15~20 分钟超长盲区的横向零漂。
-- [x] **Task 2.9**：实现射频抗干扰与天线回路诊断：周期性（每 2 秒）轮询 `UBX-MON-RF`，解析 `jamFlags` 干扰程度与 `antStatus` 开路/短路状态。
+- [x] **Task 2.9**：实现射频抗干扰与天线回路诊断：周期性（每 2 秒）轮询 `UBX-MON-RF`，按 u-blox M9 官方规范解析 `flags[1:0] jammingState`（`0=UNK, 1=OK, 2=WARN, 3=CRIT`）与 `antStatus`（`2=OK, 3=SHORT, 4=OPEN`）状态。
 - [x] **Task 2.10**：实现 FreeRTOS 任务 `gnssTask`，循环读取 `myGNSS.checkUblox()` 与气压计，输出经纬度、车速、航向角、融合海拔、四星状态、DR 推测与射频状态标记。
 
 ### 验收与验证指令

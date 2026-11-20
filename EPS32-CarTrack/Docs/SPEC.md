@@ -54,8 +54,8 @@ struct GnssData {
     float       tunnelLengthKm;  // 隧道设计全长 (km)
     
     // 射频与硬件诊断 (UBX-MON-RF)
-    uint8_t     jammingState;    // 0: 正常, 1: 警告, 2: 严重射频干扰 (车内无线充/记录仪压制)
-    uint8_t     antennaStatus;   // 1: 正常, 2: 天线开路未插紧 (Open), 3: 天线短路 (Short)
+    uint8_t     jammingState;    // 0: 未知/未启用(UNKNOWN), 1: 正常(OK), 2: 警告(WARN, 可维持定位), 3: 严重射频干扰(CRIT, 无法可靠定位; 需启用 CFG-ITFM-ENABLE)
+    uint8_t     antennaStatus;   // 0: INIT/OFF, 1: DONTKNOW, 2: 正常(OK), 3: 天线短路(SHORT), 4: 天线开路/未插紧(OPEN)
     uint16_t    rfNoiseLevel;    // 射频底噪 (noisePerMS)
     
     // UTC 纳秒级精准时间
@@ -152,7 +152,7 @@ namespace TripResetConfig {
     constexpr int16_t  HITBOX_TRIP_W      = 500;
     constexpr int16_t  HITBOX_TRIP_H      = 220;
     constexpr uint32_t LONG_PRESS_MS      = 2000; // 长按 2.0 秒触发清零
-    constexpr uint32_t VIBRATION_FEEDBACK_MS = 100; // 触觉震动马达反馈持续时间
+    constexpr uint32_t AUDIO_FEEDBACK_MS = 120; // 板载 ES8388+NS4150B 扬声器确认音时长 (Tab5 无内置振动马达)
 }
 
 // 左侧常驻 Dock 触控功能枚举 (解耦无冲突设计)
@@ -170,12 +170,16 @@ enum DockTouchAction : uint8_t {
 // -----------------------------------------------------------------------------
 // I2C 硬件外设物理总线正交地址分配表 (Tab5 + Module GNSS)
 // -----------------------------------------------------------------------------
-// 0x10: BMM150 (Module GNSS 板载 3 轴地磁罗盘 - 因 MagSafe 磁吸环在软件中彻底旁路)
+// 0x10: ES8388 (Tab5 主总线 SYS_I2C 音频解码芯片 — 严禁写入地磁寄存器！
+//       注：M135 板载 BMM150 地磁计亦为 0x10，挂于 M135 BMI270 二级 AUX 总线且因 MagSafe 永久软件旁路)
 // 0x32: RX8130CE (Tab5 主板板载硬件实时时钟 RTC，带 70000uF 超级电容)
-// 0x40: INA226 (Tab5 主板板载高精度电流/电压/功率计)
+// 0x40: ES7210 (Tab5 主总线 SYS_I2C 四通道麦克风 AEC ADC — 严禁写入 INA226 寄存器！)
+// 0x41: INA226 (Tab5 主板板载高精度电流/电压/功率计，5mΩ 分流电阻)
+// 0x43 / 0x44: PI4IOE5V6408-1 / -2 (Tab5 IO 扩展芯片，管理 EXT5V_EN / WLAN_PWR_EN / CHG_STAT 等)
 // 0x68: BMI270 Master (Tab5 主板板载 6 轴主 IMU 姿态传感器 - 直连 P4 RTC 唤醒)
 // 0x69: BMI270 Slave  (Module GNSS 板载副 IMU - SDO 硬件上拉，双冗余融合降噪与容灾)
 // 0x76: BMP280 (Module GNSS 板载高精度气压计传感器)
+// 注: Tab5 主板无内置振动马达、无内置环境光传感器
 // -----------------------------------------------------------------------------
 
 namespace Viewport {
