@@ -95,6 +95,7 @@ void reportBootStage(uint8_t percent, const char* statusMsg) {
             }
         }
     }
+    Serial.printf("[BOOT %3u%%] %s\n", static_cast<unsigned>(percent), (statusMsg != nullptr) ? statusMsg : "");
 
     // Minimal direct progress bar on pure black screen during ~1s hardware probe
     const int16_t barW = 480;

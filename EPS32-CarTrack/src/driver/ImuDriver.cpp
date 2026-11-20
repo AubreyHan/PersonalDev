@@ -53,8 +53,12 @@ ImuDriver& ImuDriver::instance() {
 void ImuDriver::loadZeroOffsetsFromNvs() {
     Preferences prefs;
     if (prefs.begin(NvsConfig::NAMESPACE, true)) {
-        _pitchZeroOffsetDeg = prefs.getFloat(NvsConfig::KEY_PITCH_ZERO_DEG, 0.0f);
-        _rollZeroOffsetDeg  = prefs.getFloat(NvsConfig::KEY_ROLL_ZERO_DEG, 0.0f);
+        _pitchZeroOffsetDeg = prefs.isKey(NvsConfig::KEY_PITCH_ZERO_DEG)
+                                  ? prefs.getFloat(NvsConfig::KEY_PITCH_ZERO_DEG, 0.0f)
+                                  : 0.0f;
+        _rollZeroOffsetDeg  = prefs.isKey(NvsConfig::KEY_ROLL_ZERO_DEG)
+                                  ? prefs.getFloat(NvsConfig::KEY_ROLL_ZERO_DEG, 0.0f)
+                                  : 0.0f;
         prefs.end();
     }
     if (!isfinite(_pitchZeroOffsetDeg)) _pitchZeroOffsetDeg = 0.0f;

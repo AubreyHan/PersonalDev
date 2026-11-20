@@ -801,7 +801,7 @@ public:
     explicit StateGuard(SemaphoreHandle_t mutex, TickType_t timeoutTicks = portMAX_DELAY)
         : _mutex(mutex), _locked(false) {
         if (_mutex != nullptr) {
-            _locked = (xSemaphoreTake(_mutex, timeoutTicks) == pdTRUE);
+            _locked = (xSemaphoreTakeRecursive(_mutex, timeoutTicks) == pdTRUE);
         }
     }
 
@@ -809,7 +809,7 @@ public:
 
     ~StateGuard() {
         if (_locked && _mutex != nullptr) {
-            xSemaphoreGive(_mutex);
+            xSemaphoreGiveRecursive(_mutex);
         }
     }
 

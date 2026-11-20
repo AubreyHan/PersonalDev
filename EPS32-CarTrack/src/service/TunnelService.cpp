@@ -189,13 +189,15 @@ bool TunnelService::reloadFromFlash() {
                     memset(_dbVersion, 0, sizeof(_dbVersion));
                     strncpy(_dbVersion, safeVer, sizeof(_dbVersion) - 1);
 
-                    StateGuard guard(SystemState::instance());
-                    if (guard) {
-                        auto& db         = SystemState::instance().data().tunnelDb;
-                        db.loadedInPsram = true;
-                        db.tunnelCount   = _tunnelCount;
-                        memset(db.version, 0, sizeof(db.version));
-                        strncpy(db.version, _dbVersion, sizeof(db.version) - 1);
+                    {
+                        StateGuard guard(SystemState::instance());
+                        if (guard) {
+                            auto& db         = SystemState::instance().data().tunnelDb;
+                            db.loadedInPsram = true;
+                            db.tunnelCount   = _tunnelCount;
+                            memset(db.version, 0, sizeof(db.version));
+                            strncpy(db.version, _dbVersion, sizeof(db.version) - 1);
+                        }
                     }
                     releaseTunnelLock();
                     return true;
@@ -226,13 +228,15 @@ bool TunnelService::reloadFromFlash() {
                     _tunnelCount  = static_cast<uint16_t>(rawCount);
                     strncpy(_dbVersion, "custom-bin", sizeof(_dbVersion) - 1);
 
-                    StateGuard guard(SystemState::instance());
-                    if (guard) {
-                        auto& db         = SystemState::instance().data().tunnelDb;
-                        db.loadedInPsram = true;
-                        db.tunnelCount   = _tunnelCount;
-                        memset(db.version, 0, sizeof(db.version));
-                        strncpy(db.version, _dbVersion, sizeof(db.version) - 1);
+                    {
+                        StateGuard guard(SystemState::instance());
+                        if (guard) {
+                            auto& db         = SystemState::instance().data().tunnelDb;
+                            db.loadedInPsram = true;
+                            db.tunnelCount   = _tunnelCount;
+                            memset(db.version, 0, sizeof(db.version));
+                            strncpy(db.version, _dbVersion, sizeof(db.version) - 1);
+                        }
                     }
                     releaseTunnelLock();
                     return true;
