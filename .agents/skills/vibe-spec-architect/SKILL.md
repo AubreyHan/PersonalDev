@@ -5,14 +5,14 @@ description: >-
   Use this skill whenever the user is discussing, drafting, refining, or modifying
   development requirements, PRDs, technical architecture, or vibe-coding task specs.
   It interactively gathers details, structures documents for direct execution by Antigravity agents,
-  and organizes all documentation into dedicated per-project subdirectories.
+  and organizes all documentation into each project's dedicated Docs/ subdirectory.
 ---
 
 # Vibe Spec Architect (需求与 Vibe Coding 文档架构师)
 
 本 Skill 旨在协助用户以**交互式沟通**的方式，将模糊或迭代中的软件开发需求，梳理并沉淀为**结构严谨、上下文完备、可直接用于 Antigravity 等 AI 编程助手进行 Vibe Coding 的高质量文档体系**。
 
-每个独立开发项目在工作区根目录下均拥有一个独立的子目录，所有该项目的需求、架构与实施计划均收归其中。
+每个独立开发项目的需求、架构与实施计划均收归在该项目根目录下的 `Docs/` 目录中（即 `<ProjectName>/Docs/`）。
 
 ---
 
@@ -33,25 +33,23 @@ description: >-
      - **确定性的验证标准与命令**（如 `npm test`, `curl ...`, 单元测试要求）。
      - **明确的 Non-Goals 与边界限制**（防止模型幻觉或过度工程化）。
 
-3. **纯文档定位，严禁主动编码 (Documentation Only, No Proactive Coding)**：
-   - 本仓库仅作为需求与设计文档中心。
-   - **严禁主动去创建业务代码或做实际功能开发**。
-   - 所有的输出和修改仅限 Markdown 文档（PRD、架构图、接口规范、实施计划等）。
-   - 编写的 `IMPLEMENTATION_PLAN.md` 仅作为未来在独立工程仓库中交付给 AI 进行 Vibe Coding 的指导手册，不在本项目中执行实现。
+3. **文档阶段严禁主动编码 (Documentation Only, No Proactive Coding)**：
+   - 在需求梳理与设计建档阶段，**严禁主动去创建业务代码或做实际功能开发**。
+   - 所有的输出和修改仅限项目 `Docs/` 目录下的 Markdown 文档（PRD、架构图、接口规范、实施计划等）。
+   - 编写的 `IMPLEMENTATION_PLAN.md` 仅作为后续分阶段交付给 AI 进行 Vibe Coding 的指导手册，不在需求建档阶段直接执行实现。
 
-4. **单项目独立子目录 (Project Isolation)**：
-   - 每个项目在仓库根目录下拥有独立的目录：`./<project-slug>/`。
-   - 命名规范：使用英文小写字母与中划线（如 `ai-resume-builder`、`wechat-bot`）。
-   - 所有与该项目相关的 PRD、架构、接口规范、实施路线图全部收拢在该子目录下。
+4. **单项目独立 Docs 目录 (Project Docs Isolation)**：
+   - 每个项目的开发文档统一存放在该项目目录的 `Docs/` 子目录下：`<ProjectName>/Docs/`（若当前工作区已是单个项目根目录，则直接放在 `./Docs/`）。
+   - 所有与该项目相关的 PRD、架构、接口规范、实施路线图全部收拢在该 `Docs/` 目录下。
 
 ---
 
 ## 项目文档标准目录结构 (Directory Structure)
 
-为新项目创建目录后，标准文件结构如下：
+为项目创建或维护文档时，标准文件结构如下：
 
 ```text
-<project-slug>/
+<ProjectName>/Docs/
 ├── README.md               # 项目概览：项目背景、当前状态、快速上手、文档导航
 ├── PRD.md                  # 产品需求文档：用户角色、核心用例、功能规格、验收标准
 ├── ARCHITECTURE.md         # 技术架构设计：技术选型、目录结构、模块关系、数据流
@@ -67,9 +65,9 @@ description: >-
 
 ### 阶段一：项目初始化与基本诉求梳理 (Intake & Init)
 
-1. **确定项目标识与目录**：
-   - 询问或根据用户描述提炼出项目的唯一英文代号（`project-slug`）。
-   - 检查工作区下是否存在该子目录。如不存在，自动创建 `./<project-slug>/`。
+1. **确定项目与文档目录**：
+   - 确定目标项目目录名称（`<ProjectName>`，如现有项目目录或新项目名称）。
+   - 检查对应的 `<ProjectName>/Docs/`（单项目工作区为 `./Docs/`）是否存在；如不存在，自动创建。
 2. **初步意图对齐**：
    - 了解项目的核心目标（解决什么问题、为谁服务）。
    - 了解应用形态（Web应用、CLI工具、Chrome插件、后端微服务、移动端等）。
@@ -96,7 +94,7 @@ description: >-
 
 ### 阶段三：生成 Vibe-Coding 专用文档体系 (Artifact Generation)
 
-依据细化后的共识，在 `./<project-slug>/` 目录下生成或更新文档：
+依据细化后的共识，在 `<ProjectName>/Docs/`（或单项目工作区的 `./Docs/`）目录下生成或更新文档：
 
 1. **`PRD.md`**：
    - 业务目标与价值。
@@ -114,7 +112,7 @@ description: >-
 4. **`IMPLEMENTATION_PLAN.md` (核心 Vibe Coding 指南)**：
    - 将开发过程拆分为有序的阶段（如 Phase 1: 基础脚手架与数据模型, Phase 2: 核心功能, Phase 3: UI与状态打通, Phase 4: 边界优化与测试）。
    - 每个任务必须是**原子化 (Atomic)** 的，附带具体的**验证命令或检查点**。
-   - 方便用户在开新会话做开发时直接下达指令，例如：*“请根据 `<project-slug>/IMPLEMENTATION_PLAN.md` 中的 Phase 1.1 进行编码实现”*。
+   - 方便用户在开新会话做开发时直接下达指令，例如：*“请根据 `<ProjectName>/Docs/IMPLEMENTATION_PLAN.md` 中的 Phase 1.1 进行编码实现”*。
 
 ### 阶段四：持续迭代与同步更新 (Iterative Refinement)
 
@@ -129,7 +127,7 @@ description: >-
 
 在交付文档前，检查以下内容是否满足要求：
 
-- [ ] 是否在独立子目录 `./<project-slug>/` 中？
+- [ ] 是否存放在对应项目的 `Docs/` 目录中？
 - [ ] 任务是否已被拆分为单次 Prompt 可安全完成的颗粒度？
 - [ ] 每个功能点是否有确切的验收标准（拒绝“性能良好”、“界面美观”等模糊词汇）？
 - [ ] 技术依赖与版本是否有明确说明？
