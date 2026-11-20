@@ -519,18 +519,23 @@ struct DualImuStatus {
 
 ---
 
-## 4. Web 配网与文件管理 API 及二维码规范 (Captive Portal, QR Codes & SoftAP)
+## 4. Web 配网与文件管理 API、安全性及二维码规范 (Captive Portal, STA Portal, WPA2 & HTTPS CA)
 
-系统所有 Web 交互均以按需启动的独立 SoftAP 热点模式提供，并配合 **DNS Captive Portal (端口 53 全域名解析至 `192.168.4.1`)** 与 **`M5GFX` 原生屏幕二维码 (`canvas.qrcode()`)**：
-- **单次扫码一体化配网模式 (`PageWifiConfig`)**：
-  - AP SSID：`M5Track-Setup`，IP：`192.168.4.1`；
-  - **一体化二维码（单次扫码直连与自动弹窗）**：`WIFI:T:nopass;S:M5Track-Setup;;`
-  - **自动弹窗机制**：手机（iOS / Android / 鸿蒙 / 微信）扫码并点击「加入网络」后，DNS 端口 53 劫持全域名并重定向 OS 联网探测（`/hotspot-detect.html`, `/generate_204`, `/library/test/success.html` 等），手机端 1 秒内自动唤起系统 Captive Portal Web 配网页，彻底消除二次扫码；
-  - **智能状态闭环**：屏幕实时反馈手机连入状态与 Wi-Fi 验证进度，配网成功 3 秒后自动关闭 SoftAP 并无缝返回主仪表盘。
-- **TF 卡文件下载模式 (`ToolTfManager`)**：
-  - AP SSID：`M5Track-Share`，IP：`192.168.4.1`（仅在触发“通过 Wi-Fi 下载”时开启，退出菜单即关闭）；
-  - **二维码 1（扫码自动连热点）**：`WIFI:T:nopass;S:M5Track-Share;;`
-  - **二维码 2（扫码直达轨迹下载界面）**：`http://192.168.4.1/tracks`（连上热点后手机 Captive Portal 也会自动打开轨迹下载列表）。
+系统在配网或离线无线导出时按需开启带有随机 8 位 WPA2 密码的 SoftAP 热点并配合 **DNS Captive Portal (端口 53 全域名解析至 `192.168.4.1`)** 与 **`M5GFX` 原生屏幕双二维码 (`canvas.qrcode()`)**；同时在 STA 连接已知 Wi-Fi 后常驻挂载局域网 IP (80 端口) 管理入口：
+- **安全 WPA2 配网模式 (`PageWifiConfig`)**：
+  - AP SSID：`M5Track-Setup`，IP：`192.168.4.1`，每次启动随机生成 **8 位 WPA2-PSK 密码**并在屏端明文显示；
+  - **二维码 1（扫码一键连 WPA2 热点）**：`WIFI:T:WPA;S:M5Track-Setup;P:<8位随机密码>;;`
+  - **二维码 2（网页直达兜底）**：`http://192.168.4.1/setup`（连上热点后手机 Captive Portal 亦会自动弹窗，若系统未自动拉起可扫此二维码直达）；
+  - **自动关闭与闭环**：配网成功 3 秒后自动关闭 SoftAP 并返回；若连续 **10 分钟无客户端连接或无 HTTP 活动**，自动销毁热点以保安全与功耗。
+- **TF 卡安全文件下载模式 (`ToolTfManager`)**：
+  - AP SSID：`M5Track-Share`，IP：`192.168.4.1`，同样每次启动生成 **随机 8 位 WPA2 密码**并在屏端显示（仅在触发“通过 Wi-Fi 下载”时开启，退出菜单或无操作满 **10 分钟** 自动销毁）；
+  - **二维码 1（扫码自动连 WPA2 热点）**：`WIFI:T:WPA;S:M5Track-Share;P:<8位随机密码>;;`
+  - **二维码 2（扫码直达轨迹下载界面）**：`http://192.168.4.1/tracks`（连上热点后 Captive Portal 也会自动弹出下载页面）。
+- **局域网 STA IP 常驻管理入口 (`http://<STA_IP>/`)**：
+  - 设备通过 STA 连上已知车载/家庭 Wi-Fi 后，80 端口继续提供局域网管理页面（不开启 DNS 劫持），支持配置 AGPS Token / OneDrive Client ID & Tenant、浏览下载 `W/C` GPX 与 `trips.csv`/`power.log`、更新隧道库及发起固件 OTA 升级。
+- **Web 危险操作屏端 30 秒二次确认 & 传输安全**：
+  - Web 端调用 `/api/sd/format`、`/api/tracks/delete_all`、`/api/system/factory_reset` 时不得直接执行，须进入屏端确认状态机（`IDLE -> PENDING_CONFIRM [30s 倒计时] -> CONFIRMED / REJECTED / EXPIRED`），仅当车主在设备触摸屏确认后才执行擦除；
+  - 所有对外 HTTPS 请求（OneDrive、Open-Meteo、AssistNow）强制挂载 **ESP-IDF CA 根证书包**校验（禁用 `setInsecure()`）。
 
 | 方法 | 路径 | 描述 | 请求格式 | 响应格式 (JSON) |
 | :--- | :--- | :--- | :--- | :--- |
@@ -539,11 +544,16 @@ struct DualImuStatus {
 | `GET` | `/api/saved` | 获取已保存的 Wi-Fi 清单 | 无 | `{"saved":[{"ssid":"Home"},{"ssid":"Car_Hotspot"}]}` |
 | `POST` | `/api/connect` | 保存并尝试连接指定网络 | `{"ssid":"...","pwd":"..."}` | `{"success":true,"message":"Connecting..."}` |
 | `POST` | `/api/delete` | 删除已保存的指定 Wi-Fi | `{"ssid":"..."}` | `{"success":true}` |
+| `GET/POST` | `/api/cloud/config` | 读取/配置 AGPS Token 与 OneDrive Client ID / Tenant | `{"assistNowToken":"...","oneDriveClientId":"...","oneDriveTenant":"common"}` | `{"success":true,"assistNowToken":"...","oneDriveClientId":"...","oneDriveTenant":"common"}` |
 | `GET` | `/api/tracks` | 查询 TF 卡内所有 GPX 文件及坐标系属性 | 无 | `{"files":[{"name":"W-20261030-090000.gpx","size":654320,"type":"wgs84","badge":"国际/Google Earth版"},{"name":"C-20261030-090000.gpx","size":654320,"type":"gcj02","badge":"国内/高德/两步路版"}]}` |
-| `GET` | `/api/download`| 下载指定轨迹文件 | Query: `?file=W-20261030-090000.gpx` | 二进制流 / `application/gpx+xml` |
-| `POST`| `/api/sd/format`| 格式化 TF 卡并重建 tracks 目录 | `{"confirm":true}` | `{"success":true,"message":"SD Formatted"}` |
+| `GET` | `/api/download`| 下载指定轨迹文件或 `trips.csv` / `power.log` | Query: `?file=single/W-20261030-090000.gpx` | 二进制流 / `application/gpx+xml` |
+| `POST`| `/api/sd/format`| 请求格式化 TF 卡（须屏端 30s 二次确认） | `{"confirm":true}` | `{"success":true,"pendingConfirm":true,"confirmId":"..."}` |
+| `POST`| `/api/tracks/delete_all`| 请求清空全部轨迹（须屏端 30s 二次确认） | `{"confirm":true}` | `{"success":true,"pendingConfirm":true,"confirmId":"..."}` |
 | `GET` | `/api/tunnel/info` | 查询片上 Flash 隧道库版本与条目数 | 无 | `{"version":"2026.10","count":82,"source":"LittleFS"}` |
 | `POST`| `/api/tunnel/upload`| 上传更新片上 Flash 隧道数据库 | Multipart / Binary | `{"success":true,"count":85,"message":"Tunnel DB Reloaded to PSRAM"}` |
+| `POST`| `/api/ota/upload` | 上传固件 `.bin` 写入备用 OTA 分区并重启验证 | Multipart / Binary | `{"success":true,"message":"OTA Verified, Rebooting..."}` |
+| `POST`| `/api/system/factory_reset` | 请求恢复出厂设置（须屏端 30s 二次确认，不删 TF 卡） | `{"confirm":true}` | `{"success":true,"pendingConfirm":true,"confirmId":"..."}` |
+| `GET` | `/api/system/confirm_status` | 轮询危险操作屏端二次确认状态 | Query: `?id=...` | `{"status":"PENDING\|CONFIRMED\|REJECTED\|EXPIRED","remainSec":24}` |
 
 ---
 
@@ -564,7 +574,7 @@ coredump, data, coredump, 0xff0000, 0x10000,
 
 ---
 
-## 6. NVS (Non-Volatile Storage) 键值规范
+## 6. NVS (Non-Volatile Storage) 与 LittleFS 行程快照规范
 
 使用 ESP32 `Preferences`，Namespace: `"m5track"`：
 
@@ -574,8 +584,13 @@ coredump, data, coredump, 0xff0000, 0x10000,
 | `ssid_0` ~ `ssid_4` | `String` | `""` | 各插槽的 Wi-Fi SSID |
 | `pwd_0` ~ `pwd_4` | `String` | `""` | 各插槽的 Wi-Fi 密码 |
 | `auto_record` | `bool` | `true` | 是否开机/定位后车速 > 3km/h 自动录制 |
+| `privacy_pause`| `bool` | `false` | 手动隐私暂停录制状态（不自动跳过休眠，恢复后开启新分段） |
 | `tz_offset_min`| `int16_t` | 480 | 时区偏移分钟数 (480 对应 UTC+8，负值对应西区，支持自动经度推算) |
-| `screen_bright`| `uint8_t` | 180 | 屏幕背光亮度 (0~255) |
+| `screen_bright`| `uint8_t` | 180 | 屏幕背光亮度 (10~255) |
+| `auto_bright` | `bool` | `true` | 基于当地 GPS 日出/日落的自动日夜背光开关 |
+| `unit_imperial`| `bool` | `false` | UI 公英制显示开关 (`false`: 公制 km/h·km·m·℃；`true`: 英制 mph·mi·ft·℉) |
+| `pitch_zero` | `float` | `0.0` | Page 5 一键水平校准后的俯仰零偏角 (°) |
+| `roll_zero` | `float` | `0.0` | Page 5 一键水平校准后的侧倾零偏角 (°) |
 | `last_lat_e7`  | `int32_t` | 0   | 熄火断电时最后已知有效纬度 (*1e7)，用于地库开机极速温启动 |
 | `last_lon_e7`  | `int32_t` | 0   | 熄火断电时最后已知有效经度 (*1e7) |
 | `last_alt_cm`  | `int32_t` | 0   | 熄火断电时最后已知海拔高程 (厘米) |
@@ -587,6 +602,17 @@ coredump, data, coredump, 0xff0000, 0x10000,
 | `last_day_int` | `uint32_t`| 0   | 上次记录的本地日期整数 (YYYYMMDD，用于检测跨天午夜清零) |
 | `day_dist`     | `double`  | 0.0 | 当日累计行驶里程 (km) |
 | `man_dist`     | `double`  | 0.0 | 小记累计行驶里程 (km) |
+| `agps_token`   | `String`  | `""` | u-blox AssistNow Online Token |
+| `od_client_id` | `String`  | `""` | Microsoft OneDrive Azure App Client ID |
+| `od_tenant`    | `String`  | `"common"` | Microsoft Entra Tenant (`common` / `consumers` 等) |
+| `od_auto_sync` | `bool`    | `true` | OneDrive 自动云同步开关 |
+| `od_ref_tok`   | `String`  | `""` | OneDrive OAuth 2.0 长期 Refresh Token |
+| `od_email`     | `String`  | `""` | 已绑定 Microsoft 账号邮箱 |
+
+### 6.1 单日 (`DAY`) 与小记 (`SUB`) 全量统计快照与轨迹恢复契约 (`/littlefs/trip_state.json`)
+为彻底避免断电重启导致跨段统计失真，系统每 **60 秒**及在启停小记、跨天、进入休眠前将 `TRIP_DAILY` 与 `TRIP_MANUAL` 的全量统计快照原子写入 `/littlefs/trip_state.json`（临时写 `.tmp` 后重命名）：
+- **持久化字段**：`startTimestampUtc`、`startLatitude`、`startLongitude`、`hasStartAnchor`、`tripDistanceKm`、`movingDurationSec`、`idleDurationSec`、`highwayMovingSec`、`urbanMovingSec`、`slowMovingSec`、`maxSpeedKmh`、`avgSpeedKmh`、`maxAltitudeM`、`minAltitudeM`、`cumulativeClimbM`、`cumulativeDescentM`、`maxLateralG`、`maxLongitudinalG`、`localDayYmd`、`manualSubIndex`。
+- **重启轨迹恢复流程**：开机挂载 LittleFS 与 TF 卡后，若当天 `localDayYmd` 匹配（`DAY`）或 `manualTripActive == true`（`SUB`），立即载入快照全量统计字段，并分别从 `/tracks/daily/W-Day-YYYYMMDD.gpx` 与 `/tracks/sub/W-subXXX-*.gpx` 抽稀读取历史 `<trkpt>` 坐标回填至 PSRAM 预览缓冲区（最多 2048 点），确保重启后 Page 4 轨迹连续完整不丢失起点。
 
 ---
 
@@ -607,7 +633,11 @@ coredump, data, coredump, 0xff0000, 0x10000,
 ```text
 [2026-10-30 22:15:20 +08:00] BOOT: System startup (Reset: 1, Batt: 8.15V, 95%, Pwr: ExtUSB, TF: Mounted)
 [2026-10-30 22:15:25 +08:00] TIME_SYNC_GNSS: GNSS 3D Fix calibrated -> 2026-10-30 14:15:25 UTC
+[2026-10-30 22:25:10 +08:00] CHG_THERMAL_PAUSE: Temp 55.4C >= 55.0C, paused charging
+[2026-10-30 22:28:40 +08:00] THERMAL_DIM_WARN: Temp 60.5C >= 60.0C, backlight capped to 100/255
+[2026-10-30 22:32:00 +08:00] CHG_THERMAL_RESUME: Temp 44.8C <= 45.0C, resumed charging
 [2026-10-30 22:35:25 +08:00] STANDBY_ENTER: Standstill 20min timeout (Pwr: ExternalUSB, Batt: 8.20V, 98%)
+[2026-10-30 22:45:25 +08:00] SHUTDOWN_STANDBY: Battery-only standby 10min timeout or SoC <= 15%, powerOff
 [2026-10-30 23:02:10 +08:00] STANDBY_WAKEUP: Sustained vehicle motion detected (Batt: 8.20V, 98%)
 [2026-10-30 23:40:00 +08:00] SHUTDOWN_LOW_BATT: Critical low battery (5.95V < 6.00V), auto shutdown
 ```
@@ -642,12 +672,15 @@ enum TripCategory : uint8_t {
 | **1. 单日行程 (`TRIP_DAILY`)** | `W-Day-YYYYMMDD.gpx` | `C-Day-YYYYMMDD.gpx` | 100% 自动在后台并行生成。当日多次行程以 `<trkseg>` 多段自动缝合拼接，当地 GPS 时区午夜 00:00 跨天自动换新卷 |
 | **2. 小记行程 (`TRIP_MANUAL`)** | `W-sub001-001.gpx` | `C-sub001-001.gpx` | 专属开关（【+ 小记开始】/【⏹ 小记结束】）。格式 `W(C)-subXXX-YYY.gpx`，**单卷最大严格保持在 10MB**，超出自动切卷为 `-002`, `-003`...；点击结束彻底闭合 |
 
-### 8.3 相应页面视图切换与动态显隐逻辑 (Dynamic View Switcher Contract)
+### 8.3 相应页面视图切换、动态显隐与长按归零安全契约 (View Switcher & Safe Reset)
 - **动态显隐准则**：
   - 当无活动小记时（`!manualTripActive`）：在 Page 1 仪表盘、Page 2 海拔页、Page 3 车速页、Page 4 轨迹页中，仅提供 `[TRIP单次]` 和 `[DAY单日]` 两个切换按钮，**不提供也不显示 `[SUB小记]` 按钮**；
   - 在 Page 1 仪表盘提供专属 `[+ 小记开始]` 触控按键；
   - 当点击开启小记后，`manualTripActive` 转为 `true`，全系统所有对应页面动态呈现 `[SUB小记]` 切换按钮，Page 1 操作按键变为 `[⏹ 小记结束]`，并自动切入 `TRIP_MANUAL` 视图；
   - 当点击结束小记后，小记安全封口，视图回退至 `TRIP_SINGLE`，`[SUB小记]` 按钮在所有页面再次自动隐藏。
+- **Page 1 长按 2 秒归零作用域约束**：
+  - 仅当 `activeViewCategory == TRIP_SINGLE` 时允许长按 2 秒触发 `executeFullTripReset()`（严格只清零单次行程，不影响 `TRIP_DAILY` 与 `TRIP_MANUAL` 统计）；
+  - 当 `activeViewCategory == TRIP_DAILY` 或 `TRIP_MANUAL` 时，长按右下角卡片不执行清零并弹出提示条告知“仅单次行程可长按归零”。
 
 ---
 
@@ -691,16 +724,16 @@ enum TripCategory : uint8_t {
 
 ## 10. 三目录独立存储与 Microsoft OneDrive 云同步技术规范 (Tri-Folder & OneDrive Sync)
 
-### 10.1 MicroSD 卡三目录拓扑与跨目录维护算法
-三类轨迹分别存入各自独立子文件夹，杜绝海量轨迹混合混乱：
+### 10.1 MicroSD 卡三目录拓扑、双条件配额与跨目录维护算法
+三类轨迹分别存入各自独立子文件夹，杜绝海量轨迹混合混乱（支持 32GB~128GB 机内 FAT32 格式化；无卡或行车拔卡时降级为仅禁录制/日志运行，重插自动挂载自愈）：
 - **单次目录**：`/tracks/single/`（存放 `W-YYYYMMDD-HHMMSS.gpx` 与 `C-*.gpx`，每小时自动切卷）；
 - **单日目录**：`/tracks/daily/`（存放 `W-Day-YYYYMMDD.gpx` 与 `C-Day-*.gpx`，多段追加合并）；
 - **小记目录**：`/tracks/sub/`（存放 `W-subXXX-YYY.gpx` 与 `C-sub*-*.gpx`，10MB 严格自卷）；
 - **根目录**：`/tracks/`（存放 `trips.csv`、`power.log`、`.synced_ledger`）；
 - **跨目录自动化维护契约**：
   1. `healUnclosedGpxFiles()`：系统启动与异常掉电恢复时，并发遍历 `single/`、`daily/`、`sub/` 及根目录，自动闭合尾部缺失的 `</trkseg></trk></gpx>`；
-  2. `refreshStorageStats()`：自动汇总全目录已用空间与轨迹总对数，更新系统上下文 `StorageStatus`；
-  3. `enforceStorageQuota50Percent()`：严格将所有轨迹总占用限制在 TF 卡容量的 50% 以内，超标时全局比对找出最旧的 `W/C` 文件对执行成对物理删除，回退至 40% 配额安全线。
+  2. `refreshStorageStats()`：自动汇总全目录已用空间、整卡可用剩余空间与轨迹总对数，更新系统上下文 `StorageStatus`；
+  3. `enforceStorageQuotaDualGuard()`：执行**双条件配额保护**——当 `/tracks/` 总占用 **超过 TF 卡总容量的 50%** 或 **整卡可用剩余空间低于 200MB** 时，按时间倒序全局比对成对物理删除最旧的 `W/C` 文件对，直至 `/tracks/` 回落至 **≤ 40%** 且整卡剩余空间恢复至 **≥ 500MB**。
 
 ### 10.2 Microsoft OAuth 2.0 设备流授权规范 (Device Code Flow, RFC 8628)
 - **协议端点**：
@@ -715,16 +748,16 @@ enum TripCategory : uint8_t {
   - Body: `grant_type=refresh_token&client_id={CLIENT_ID}&refresh_token={SAVED_REFRESH_TOKEN}&scope=offline_access Files.ReadWrite`
   - 维持长时间断电或跨月离线后的自动重新连接。
 
-### 10.3 Microsoft Graph API 同步与增量记账规范
-- **云端存储目录映射**：
+### 10.3 Microsoft Graph API 全量同步、HTTPS 安全与增量记账规范
+- **云端存储目录映射（固定全量同步范围）**：
   - 云端根路径：`OneDrive:/VehicleTracks/`
-  - 相对路径同构映射：`single/`、`daily/`、`sub/` 与 `trips.csv`；
-- **增量防重记账机制 (`/tracks/.synced_ledger`)**：
-  - 只有已完整闭合的文件才允许同步；严格拦截并跳过记录器正在写入的文件（`currentWgsFile` 等）；
-  - 每次上传成功后，将相对路径（如 `single/W-20261101-080000.gpx`）追加到 `.synced_ledger`；
-  - 设备连网重试时比对记账本，已上传分卷永久跳过，彻底免疫重复上传；
+  - 同构同步文件：`trips.csv`、`power.log`，以及 `single/`、`daily/`、`sub/` 下**全部已闭合的 `W-*.gpx` 与 `C-*.gpx`（双坐标系全传）**；
+- **增量防重记账机制 (`/tracks/.synced_ledger`) & 弱网退避**：
+  - 只有已完整闭合的文件才允许同步；严格拦截并跳过记录器正在写入的活跃文件（`currentWgsFile` 等）；
+  - 每次上传成功后，将相对路径（如 `single/W-20261101-080000.gpx`）与文件大小追加到 `.synced_ledger`；`trips.csv` 与 `power.log` 大小变化时自动增量覆盖上传；
+  - 所有 HTTPS 请求强制启用 ESP-IDF CA 根证书包校验（禁用 `setInsecure()`）；弱网或 5xx/超时失败后按 **30s → 60s → 120s → 300s** 指数退避重试；
 - **分卷上传策略**：
-  - 小型文件（`< 4 MiB`，如 `trips.csv`、常规单次轨迹）：携 `Authorization: Bearer` 请求头直接通过 `PUT https://graph.microsoft.com/v1.0/me/drive/root:/VehicleTracks/{path}:/content` 直传；
+  - 小型文件（`< 4 MiB`，如 `trips.csv`、`power.log`、常规单次轨迹）：携 `Authorization: Bearer` 请求头直接通过 `PUT https://graph.microsoft.com/v1.0/me/drive/root:/VehicleTracks/{path}:/content` 直传；
   - 大型分卷（`>= 4 MiB`，如 10MB 小记轨迹）：先携 `Authorization: Bearer` 调用 `POST .../createUploadSession` 创建会话；随后向预签名 `uploadUrl` 执行 `PUT` 分块上传时**严禁携带 `Authorization` 请求头**（否则返回 `HTTP 401 Unauthorized`），且除末片外每个分片大小必须严格为 **320 KiB（327,680 字节）整数倍**（含 `Content-Range`）。
 
 ### 10.4 休眠前预同步执行时序 (Pre-Standby Cloud Sync Lifecycle)
@@ -735,7 +768,7 @@ enum TripCategory : uint8_t {
 [Step 1: 结算与存盘]
    ├─ TrackLogger::recordTripSummary(TRIP_SINGLE) -> 追加 /tracks/trips.csv
    ├─ TrackLogger::closeActiveStreams() -> 闭合当次 W/C-*.gpx 轨迹流
-   └─ SystemState::saveTripStatsToNvs() -> 持久化单次里程与极值
+   └─ 保存 /littlefs/trip_state.json 快照 + 写 power.log (STANDBY_ENTER)
          │
          ▼
 [Step 2: 网络与云端状态预判]
@@ -748,15 +781,18 @@ enum TripCategory : uint8_t {
    ├─ 屏幕绘制状态弹窗: "Cloud Sync: Uploading to OneDrive..."
    ├─ OneDriveSyncService::syncBeforeSleep(timeoutMs = 25000)
    │     ├─ refreshAccessToken() (若 access_token 即将过期)
-   │     ├─ syncTripsCsv() -> 上传刚写入的 trips.csv
-   │     └─ 遍历上传未同步的刚闭合轨迹 (single/W-*.gpx, daily/W-Day-*.gpx 等)
+   │     ├─ syncTripsCsv() & syncPowerLog() -> 上传汇总与黑匣子日志
+   │     └─ 遍历上传未同步的刚闭合轨迹 (single/daily/sub 下 W-*.gpx 与 C-*.gpx)
    └─ 同步结束 / 25s 超时安全跳出
          │
          ▼
-[Step 4: 优雅熄屏与低功耗待机]
-   ├─ M5.Display.setBrightness(0)
-   ├─ M5.Display.sleep()
-   └─ setCpuFrequencyMhz(80) 进入待机监视态 (IMU/触控/外接电源唤醒)
+[Step 4: 分供电模式休眠与纯电池深度保护]
+   ├─ M5.Display.setBrightness(0); M5.Display.sleep()
+   ├─ [若存在外接供电 (USB-C / 6~24V HVIN)]
+   │     └─ setCpuFrequencyMhz(80) 进入待机监视态 (IMU起步 / 触控唤醒并新启单次行程)
+   └─ [若纯 NP-F550 电池供电]
+         ├─ 若当前 SoC <= 15% -> 写 SHUTDOWN_STANDBY 并立即执行 M5.Power.powerOff()
+         └─ 否则切断 EXT5V_EN (M135) 与 ESP32-C6 下电进入休眠；休眠满 10 分钟仍未唤醒则执行 M5.Power.powerOff()
 ```
 
 ### 10.5 M5Stack Tab5 (ESP32-P4) 硬件与底层驱动专项规范 (Hardware & SDIO Host Configuration)
