@@ -41,10 +41,10 @@
 
 | 文档名称 | 核心内容说明 | 直接阅读入口 |
 | :--- | :--- | :--- |
-| **产品需求文档 (PRD)** | 产品定位、用户旅程、FR-1 ~ FR-8 详细功能规格（含相簿归属与空相簿自动删除）、非功能指标与验收清单 | [PRD.md](file:///Users/aubreyhan/Tools/git_repo/PersonalDev/DevDoc/photo-cleaner/PRD.md) |
-| **技术架构设计 (ARCHITECTURE)** | Swift + SwiftUI + AppKit 分层架构、366 桶内存索引与反向相簿归属索引、自底向上空相簿/文件夹清理流 | [ARCHITECTURE.md](file:///Users/aubreyhan/Tools/git_repo/PersonalDev/DevDoc/photo-cleaner/ARCHITECTURE.md) |
-| **详细规格说明 (SPEC)** | Swift 核心领域模型、三态相簿归属逻辑、递归空相簿清理算法、持久化 Schema、快捷键表与异常边界矩阵 | [SPEC.md](file:///Users/aubreyhan/Tools/git_repo/PersonalDev/DevDoc/photo-cleaner/SPEC.md) |
-| **实施路线图 (IMPLEMENTATION PLAN)** | 面向 AI 编码的 6 大阶段原子级任务拆解、Swift 构建测试验证指令与全链路验收检查点 | [IMPLEMENTATION_PLAN.md](file:///Users/aubreyhan/Tools/git_repo/PersonalDev/DevDoc/photo-cleaner/IMPLEMENTATION_PLAN.md) |
+| **产品需求文档 (PRD)** | 产品定位、用户旅程、FR-1 ~ FR-8 详细功能规格（含相簿归属与空相簿自动删除）、非功能指标与验收清单 | [PRD.md](file:///Users/aubreyhan/Tools/git_repo/PersonalDev/PhotoCleaner/Docs/PRD.md) |
+| **技术架构设计 (ARCHITECTURE)** | Swift + SwiftUI + AppKit 分层架构、366 桶内存索引与反向相簿归属索引、自底向上空相簿/文件夹清理流 | [ARCHITECTURE.md](file:///Users/aubreyhan/Tools/git_repo/PersonalDev/PhotoCleaner/Docs/ARCHITECTURE.md) |
+| **详细规格说明 (SPEC)** | Swift 核心领域模型、三态相簿归属逻辑、递归空相簿清理算法、持久化 Schema、快捷键表与异常边界矩阵 | [SPEC.md](file:///Users/aubreyhan/Tools/git_repo/PersonalDev/PhotoCleaner/Docs/SPEC.md) |
+| **实施路线图 (IMPLEMENTATION PLAN)** | 面向 AI 编码的 6 大阶段原子级任务拆解、Swift 构建测试验证指令与全链路验收检查点 | [IMPLEMENTATION_PLAN.md](file:///Users/aubreyhan/Tools/git_repo/PersonalDev/PhotoCleaner/Docs/IMPLEMENTATION_PLAN.md) |
 
 ---
 
@@ -64,4 +64,4 @@
 
 ## 声明
 
-本目录（`DevDoc/photo-cleaner`）专注于需求规格与技术架构沉淀，不包含业务实现源码。实际编码与构建在独立仓库 `/Users/aubreyhan/Tools/git_repo/PersonalDev/PhotoCleaner` 中开展。
+本目录（`PhotoCleaner/Docs`）专注于需求规格与技术架构沉淀，不包含业务实现源码。实际编码与构建在 `/Users/aubreyhan/Tools/git_repo/PersonalDev/PhotoCleaner` 中开展。

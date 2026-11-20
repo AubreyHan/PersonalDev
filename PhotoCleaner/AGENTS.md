@@ -1,14 +1,14 @@
 # PhotoCleaner — Agent 研发与 Swarm 协同准则
 
-## 1. 工程与设计文档映射 (Workspace & DevDoc Mapping)
+## 1. 工程与设计文档映射 (Workspace & Docs Mapping)
 
 - **业务工程仓库**: `/Users/aubreyhan/Tools/git_repo/PersonalDev/PhotoCleaner`
-- **权威设计规格库**: `/Users/aubreyhan/Tools/git_repo/PersonalDev/DevDoc/photo-cleaner/`（所有 Agent 具备免确认直接读写权限）：
-  - [README.md](file:///Users/aubreyhan/Tools/git_repo/PersonalDev/DevDoc/photo-cleaner/README.md) — 项目定位与核心特性概览
-  - [PRD.md](file:///Users/aubreyhan/Tools/git_repo/PersonalDev/DevDoc/photo-cleaner/PRD.md) — 产品需求规格（`FR-1 ~ FR-8`）与验收清单（`AC-1 ~ AC-8`）
-  - [ARCHITECTURE.md](file:///Users/aubreyhan/Tools/git_repo/PersonalDev/DevDoc/photo-cleaner/ARCHITECTURE.md) — Swift 6 + SwiftUI + AppKit 分层架构与推荐目录结构
-  - [SPEC.md](file:///Users/aubreyhan/Tools/git_repo/PersonalDev/DevDoc/photo-cleaner/SPEC.md) — 领域模型、相簿三态逻辑、空相簿/文件夹自底向上级联清理算法、持久化 Schema 与快捷键规范
-  - [IMPLEMENTATION_PLAN.md](file:///Users/aubreyhan/Tools/git_repo/PersonalDev/DevDoc/photo-cleaner/IMPLEMENTATION_PLAN.md) — 6 大阶段（Phase 1 ~ Phase 6）与 14 个原子任务及验证指令
+- **权威设计规格库**: `/Users/aubreyhan/Tools/git_repo/PersonalDev/PhotoCleaner/Docs/`（所有 Agent 具备免确认直接读写权限）：
+  - [README.md](file:///Users/aubreyhan/Tools/git_repo/PersonalDev/PhotoCleaner/Docs/README.md) — 项目定位与核心特性概览
+  - [PRD.md](file:///Users/aubreyhan/Tools/git_repo/PersonalDev/PhotoCleaner/Docs/PRD.md) — 产品需求规格（`FR-1 ~ FR-8`）与验收清单（`AC-1 ~ AC-8`）
+  - [ARCHITECTURE.md](file:///Users/aubreyhan/Tools/git_repo/PersonalDev/PhotoCleaner/Docs/ARCHITECTURE.md) — Swift 6 + SwiftUI + AppKit 分层架构与推荐目录结构
+  - [SPEC.md](file:///Users/aubreyhan/Tools/git_repo/PersonalDev/PhotoCleaner/Docs/SPEC.md) — 领域模型、相簿三态逻辑、空相簿/文件夹自底向上级联清理算法、持久化 Schema 与快捷键规范
+  - [IMPLEMENTATION_PLAN.md](file:///Users/aubreyhan/Tools/git_repo/PersonalDev/PhotoCleaner/Docs/IMPLEMENTATION_PLAN.md) — 6 大阶段（Phase 1 ~ Phase 6）与 14 个原子任务及验证指令
 
 ## 2. 核心技术红线 (Mandatory Engineering Invariants)
 

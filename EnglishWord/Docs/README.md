@@ -43,7 +43,7 @@
 
 ## 文档导航
 
-- [PRD.md](file:///Users/aubreyhan/Tools/git_repo/PersonalDev/DevDoc/english-word/PRD.md)：完整产品需求文档、角色权限、核心学习/复习闭环规格与验收标准。
-- [ARCHITECTURE.md](file:///Users/aubreyhan/Tools/git_repo/PersonalDev/DevDoc/english-word/ARCHITECTURE.md)：PWA 离线优先架构图、智能补全与评测管线、目录结构规范。
-- [SPEC.md](file:///Users/aubreyhan/Tools/git_repo/PersonalDev/DevDoc/english-word/SPEC.md)：Cloudflare D1 数据表、REST API 规范、数据结构定义。
-- [IMPLEMENTATION_PLAN.md](file:///Users/aubreyhan/Tools/git_repo/PersonalDev/DevDoc/english-word/IMPLEMENTATION_PLAN.md)：实施步骤与验证路线图。
+- [PRD.md](file:///Users/aubreyhan/Tools/git_repo/PersonalDev/EnglishWord/Docs/PRD.md)：完整产品需求文档、角色权限、核心学习/复习闭环规格与验收标准。
+- [ARCHITECTURE.md](file:///Users/aubreyhan/Tools/git_repo/PersonalDev/EnglishWord/Docs/ARCHITECTURE.md)：PWA 离线优先架构图、智能补全与评测管线、目录结构规范。
+- [SPEC.md](file:///Users/aubreyhan/Tools/git_repo/PersonalDev/EnglishWord/Docs/SPEC.md)：Cloudflare D1 数据表、REST API 规范、数据结构定义。
+- [IMPLEMENTATION_PLAN.md](file:///Users/aubreyhan/Tools/git_repo/PersonalDev/EnglishWord/Docs/IMPLEMENTATION_PLAN.md)：实施步骤与验证路线图。

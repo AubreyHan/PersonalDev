@@ -2,7 +2,7 @@
 
 QNAP TS-873A（QTS 5.x）上的照片导入软件，以 QPKG 形式安装，独立运行。第一期只做照片导入和冲突处理。
 
-需求和设计文档在 DevDoc 仓库的 `photo-album/` 目录：
+需求和设计文档在本仓库的 `Docs/` 目录：
 
 - `PRD.md`：需求（第一期已定稿）
 - `ARCHITECTURE.md`：架构设计

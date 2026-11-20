@@ -54,10 +54,10 @@
 
 | 文档名称 | 核心内容说明 | 直接阅读入口 |
 | :--- | :--- | :--- |
-| **产品需求文档 (PRD)** | 纯菜单栏定位、用户用例、FR-1 ~ FR-7 详细需求、非功能指标、明确不做的边界与详细验收标准 | [PRD.md](file:///Users/aubreyhan/Tools/git_repo/PersonalDev/DevDoc/file-purger/PRD.md) |
-| **技术架构设计 (ARCHITECTURE)** | macOS 深度集成机制 (`LSUIElement`, `FSEvents`, `kMDItemDateAdded`)、分层架构图、瀑布流与防抖时序图 | [ARCHITECTURE.md](file:///Users/aubreyhan/Tools/git_repo/PersonalDev/DevDoc/file-purger/ARCHITECTURE.md) |
-| **详细规格说明 (SPEC)** | 契约模型 (Folder/Rule/Trash/AskQueue)、Tauri 2.x IPC 接口协议、通配符语法标准与 10 大边界异常矩阵 | [SPEC.md](file:///Users/aubreyhan/Tools/git_repo/PersonalDev/DevDoc/file-purger/SPEC.md) |
-| **实施路线图 (IMPLEMENTATION PLAN)** | 面向 AI 的 6 大阶段原子级任务清单（含详细步骤、验证指令与全链路走查标准） | [IMPLEMENTATION_PLAN.md](file:///Users/aubreyhan/Tools/git_repo/PersonalDev/DevDoc/file-purger/IMPLEMENTATION_PLAN.md) |
+| **产品需求文档 (PRD)** | 纯菜单栏定位、用户用例、FR-1 ~ FR-7 详细需求、非功能指标、明确不做的边界与详细验收标准 | [PRD.md](file:///Users/aubreyhan/Tools/git_repo/PersonalDev/OldFileDelete/Docs/PRD.md) |
+| **技术架构设计 (ARCHITECTURE)** | macOS 深度集成机制 (`LSUIElement`, `FSEvents`, `kMDItemDateAdded`)、分层架构图、瀑布流与防抖时序图 | [ARCHITECTURE.md](file:///Users/aubreyhan/Tools/git_repo/PersonalDev/OldFileDelete/Docs/ARCHITECTURE.md) |
+| **详细规格说明 (SPEC)** | 契约模型 (Folder/Rule/Trash/AskQueue)、Tauri 2.x IPC 接口协议、通配符语法标准与 10 大边界异常矩阵 | [SPEC.md](file:///Users/aubreyhan/Tools/git_repo/PersonalDev/OldFileDelete/Docs/SPEC.md) |
+| **实施路线图 (IMPLEMENTATION PLAN)** | 面向 AI 的 6 大阶段原子级任务清单（含详细步骤、验证指令与全链路走查标准） | [IMPLEMENTATION_PLAN.md](file:///Users/aubreyhan/Tools/git_repo/PersonalDev/OldFileDelete/Docs/IMPLEMENTATION_PLAN.md) |
 
 ---
 
@@ -82,4 +82,4 @@
 
 ## 声明
 
-本项目（`file-purger`）位于 `DevDoc` 文档工程下，本目录专注技术方案设计与标准规格沉淀。实际业务编码与发布将在独立的工程仓库中开展。
+本目录（`OldFileDelete/Docs`）专注技术方案设计与标准规格沉淀，供工程研发与维护查阅。

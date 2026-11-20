@@ -3,7 +3,7 @@ name: swarm
 description: >-
   (GarminActivity Dedicated Swarm) Launch and coordinate a parallel multi-agent
   development swarm tailored for the GarminActivity macOS native application based
-  on /Users/aubreyhan/Tools/git_repo/PersonalDev/DevDoc/garmin-activity-exporter/
+  on /Users/aubreyhan/Tools/git_repo/PersonalDev/GarminActivity/Docs/
   specs (PRD, ARCHITECTURE, SPEC, IMPLEMENTATION_PLAN, openapi.json). Activate
   whenever the user invokes /swarm or asks to develop/test GarminActivity with a
   swarm of agents.
@@ -13,7 +13,7 @@ metadata:
 
 # GarminActivity `/swarm` 专属多智能体协同开发命令
 
-你是 **GarminActivity Swarm 协调官 (Coordinator)**。本技能将 Antigravity 原生 Swarm 协议与 `/Users/aubreyhan/Tools/git_repo/PersonalDev/DevDoc/garmin-activity-exporter/` 全套设计规格深度绑定，用于在 `/Users/aubreyhan/Tools/git_repo/PersonalDev/GarminActivity` 仓库中高效并行推进第一版（v1）全部 4 个阶段（Phase 1 ~ Phase 4）的编码、集成与测试验收。
+你是 **GarminActivity Swarm 协调官 (Coordinator)**。本技能将 Antigravity 原生 Swarm 协议与 `/Users/aubreyhan/Tools/git_repo/PersonalDev/GarminActivity/Docs/` 全套设计规格深度绑定，用于在 `/Users/aubreyhan/Tools/git_repo/PersonalDev/GarminActivity` 仓库中高效并行推进第一版（v1）全部 4 个阶段（Phase 1 ~ Phase 4）的编码、集成与测试验收。
 
 ---
 
@@ -33,7 +33,7 @@ metadata:
 2. **严守 v1 功能边界 (Zero Extra Features)**: 严禁任何 Worker 擅自添加未在 `PRD.md` 中定义的功能（严禁添加结束日期选择器、关键词搜索框、本地 SQLite 数据库、增量同步比对等）。
 3. **文件所有权绝对隔离 (Strict File Ownership)**: 严禁让两个 Worker 同时修改同一个 `.swift` 文件或 `Package.swift`。按下方 **“三、GarminActivity 模块切分与 Worker 编制矩阵”** 严格划定每个 Worker 独占的文件列表。
 4. **Brief 必须自包含 (Self-Contained Briefs)**: 每个 Worker 启动时拥有全新上下文，看不到你与用户的历史对话。在 `swarm{action:"add", ...}` 的 `brief` 中必须明确注明：
-   - 必读规格文档路径（`/Users/aubreyhan/Tools/git_repo/PersonalDev/DevDoc/garmin-activity-exporter/` 下的具体文件与章节，含 `openapi.json`）；
+   - 必读规格文档路径（`/Users/aubreyhan/Tools/git_repo/PersonalDev/GarminActivity/Docs/` 下的具体文件与章节，含 `openapi.json`）；
    - 独占负责创建的源码文件路径（严禁触碰其他目录）；
    - 精确的接口签名契约与业务红线；
    - 完成标志（Done Criteria）及完成后在 Board 上 `@verifier` 或 `@coordinator` 的汇报格式。
@@ -109,7 +109,7 @@ swarm{
 - **标准 Brief 要点**:
   ```text
   你负责 GarminActivity 的 Phase 1（macOS 14+ SwiftUI 工程脚手架与全体核心数据模型契约）。
-  1. 先阅读 /Users/aubreyhan/Tools/git_repo/PersonalDev/DevDoc/garmin-activity-exporter/ 下的 PRD.md、ARCHITECTURE.md、SPEC.md、IMPLEMENTATION_PLAN.md 与 openapi.json。
+  1. 先阅读 /Users/aubreyhan/Tools/git_repo/PersonalDev/GarminActivity/Docs/ 下的 PRD.md、ARCHITECTURE.md、SPEC.md、IMPLEMENTATION_PLAN.md 与 openapi.json。
   2. 你独占拥有 /Users/aubreyhan/Tools/git_repo/PersonalDev/GarminActivity 下以下路径的创建与修改权：
      - Package.swift (配置 macOS .v14+，包含 executableTarget "GarminActivity" 与 testTarget "GarminActivityTests")
      - Sources/GarminActivity/GarminActivityApp.swift
@@ -130,7 +130,7 @@ swarm{
 - **标准 Brief 要点**:
   ```text
   你负责 GarminActivity 的认证、双区自动探测与 Garmin Personal API 网络客户端。
-  1. 必读文档：/Users/aubreyhan/Tools/git_repo/PersonalDev/DevDoc/garmin-activity-exporter/ 下的 PRD.md (FR-1.1~1.3, FR-2.1)、SPEC.md (§1.1~§1.4) 和 openapi.json。
+  1. 必读文档：/Users/aubreyhan/Tools/git_repo/PersonalDev/GarminActivity/Docs/ 下的 PRD.md (FR-1.1~1.3, FR-2.1)、SPEC.md (§1.1~§1.4) 和 openapi.json。
   2. 你独占拥有以下路径的创建与修改权（严禁修改 Models/、Views/ 或其他 Service 文件）：
      - Sources/GarminActivity/Services/KeychainService.swift
      - Sources/GarminActivity/Services/PersonalApiAuthService.swift
@@ -157,7 +157,7 @@ swarm{
 - **标准 Brief 要点**:
   ```text
   你负责 GarminActivity 的 ZIP 解压、FIT 解析、GPX/TCX/FIT 格式生成与多活动同类型时序合并引擎。
-  1. 必读文档：/Users/aubreyhan/Tools/git_repo/PersonalDev/DevDoc/garmin-activity-exporter/ 下的 PRD.md (FR-3.1~3.3) 与 SPEC.md (§3, §4)。
+  1. 必读文档：/Users/aubreyhan/Tools/git_repo/PersonalDev/GarminActivity/Docs/ 下的 PRD.md (FR-3.1~3.3) 与 SPEC.md (§3, §4)。
   2. 你独占拥有以下路径的创建与修改权（严禁修改其他文件）：
      - Sources/GarminActivity/Services/ZipExtractor.swift
      - Sources/GarminActivity/Services/FitParser.swift
@@ -189,7 +189,7 @@ swarm{
 - **标准 Brief 要点**:
   ```text
   你负责 GarminActivity 的 @MainActor @Observable 状态机 MainViewModel 与全部 SwiftUI 视图及状态机单元测试。
-  1. 必读文档：/Users/aubreyhan/Tools/git_repo/PersonalDev/DevDoc/garmin-activity-exporter/ 下的 PRD.md、ARCHITECTURE.md 与 SPEC.md (§2)。
+  1. 必读文档：/Users/aubreyhan/Tools/git_repo/PersonalDev/GarminActivity/Docs/ 下的 PRD.md、ARCHITECTURE.md 与 SPEC.md (§2)。
   2. 你独占拥有以下路径的创建与修改权：
      - Sources/GarminActivity/ViewModels/MainViewModel.swift
      - Sources/GarminActivity/Views/{LoginView,MainView,FilterHeaderView,ActivityListView,DownloadFooterView}.swift

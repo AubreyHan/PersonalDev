@@ -35,7 +35,7 @@
 
 ## 文档导航
 
-- [PRD.md](file:///Users/aubreyhan/Tools/git_repo/PersonalDev/DevDoc/garmin-activity-exporter/PRD.md)：第一版产品需求规格与验收标准。
-- [ARCHITECTURE.md](file:///Users/aubreyhan/Tools/git_repo/PersonalDev/DevDoc/garmin-activity-exporter/ARCHITECTURE.md)：macOS Swift + SwiftUI 架构设计、Garmin Personal API 交互时序与 FIT 解析合并设计。
-- [SPEC.md](file:///Users/aubreyhan/Tools/git_repo/PersonalDev/DevDoc/garmin-activity-exporter/SPEC.md)：Garmin Personal API 端点定义、数据模型、FIT/GPX/TCX 转换与合并规则、文件命名规范。
-- [IMPLEMENTATION_PLAN.md](file:///Users/aubreyhan/Tools/git_repo/PersonalDev/DevDoc/garmin-activity-exporter/IMPLEMENTATION_PLAN.md)：分阶段原子化实施路线图。
+- [PRD.md](file:///Users/aubreyhan/Tools/git_repo/PersonalDev/GarminActivity/Docs/PRD.md)：第一版产品需求规格与验收标准。
+- [ARCHITECTURE.md](file:///Users/aubreyhan/Tools/git_repo/PersonalDev/GarminActivity/Docs/ARCHITECTURE.md)：macOS Swift + SwiftUI 架构设计、Garmin Personal API 交互时序与 FIT 解析合并设计。
+- [SPEC.md](file:///Users/aubreyhan/Tools/git_repo/PersonalDev/GarminActivity/Docs/SPEC.md)：Garmin Personal API 端点定义、数据模型、FIT/GPX/TCX 转换与合并规则、文件命名规范。
+- [IMPLEMENTATION_PLAN.md](file:///Users/aubreyhan/Tools/git_repo/PersonalDev/GarminActivity/Docs/IMPLEMENTATION_PLAN.md)：分阶段原子化实施路线图。

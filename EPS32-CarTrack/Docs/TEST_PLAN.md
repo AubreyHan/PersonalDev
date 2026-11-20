@@ -3,7 +3,7 @@
 > **版本**: v1.0.0  
 > **编制日期**: 2026-11-04  
 > **适用硬件平台**: M5Stack Tab5 (ESP32-P4 + ESP32-C6) + Module GNSS (u-blox NEO-M9N + BMP280 + BMI270 + BMM150)  
-> **文档位置**: `DevDoc/m5-vehicle-tracker/TEST_PLAN.md`
+> **文档位置**: `EPS32-CarTrack/Docs/TEST_PLAN.md`
 
 ---
 

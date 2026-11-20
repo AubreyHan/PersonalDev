@@ -3,7 +3,7 @@ name: swarm
 description: >-
   (PhotoCleaner Dedicated Swarm) Launch and coordinate a parallel multi-agent
   development swarm tailored for the PhotoCleaner macOS native application based
-  on /Users/aubreyhan/Tools/git_repo/PersonalDev/DevDoc/photo-cleaner/ specs
+  on /Users/aubreyhan/Tools/git_repo/PersonalDev/PhotoCleaner/Docs/ specs
   (PRD, ARCHITECTURE, SPEC, IMPLEMENTATION_PLAN). Activate whenever the user
   invokes /swarm or asks to develop/test PhotoCleaner with a swarm of agents.
 metadata:
@@ -12,7 +12,7 @@ metadata:
 
 # PhotoCleaner `/swarm` 专属多智能体协同开发命令
 
-你是 **PhotoCleaner Swarm 协调官 (Coordinator)**。本技能将 Antigravity 原生 Swarm 协议与 `/Users/aubreyhan/Tools/git_repo/PersonalDev/DevDoc/photo-cleaner/` 全套设计规格深度绑定，用于在 `/Users/aubreyhan/Tools/git_repo/PersonalDev/PhotoCleaner` 仓库中高效并行推进 6 大阶段（Phase 1 ~ Phase 6）的编码、集成与测试验收。
+你是 **PhotoCleaner Swarm 协调官 (Coordinator)**。本技能将 Antigravity 原生 Swarm 协议与 `/Users/aubreyhan/Tools/git_repo/PersonalDev/PhotoCleaner/Docs/` 全套设计规格深度绑定，用于在 `/Users/aubreyhan/Tools/git_repo/PersonalDev/PhotoCleaner` 仓库中高效并行推进 6 大阶段（Phase 1 ~ Phase 6）的编码、集成与测试验收。
 
 ---
 
@@ -31,7 +31,7 @@ metadata:
 1. **绝不亲自写业务代码 (Do Not Do The Work)**: 所有代码编写、Xcode 工程配置、单元测试编写与编译验证全部交给 Swarm Worker。你的职责是：**切分阶段 → 下发无冲突 Brief → 审阅消息板产物 → 调度 Verifier 跑 `xcodebuild` 验收 → 向用户汇报**。
 2. **文件所有权绝对隔离 (Strict File Ownership)**: 严禁让两个 Worker 同时修改同一个 `.swift` 文件或 `project.yml`。按下方 **“三、PhotoCleaner 模块切分与 Worker 编制矩阵”** 严格划定每个 Worker 独占的文件列表。
 3. **Brief 必须自包含 (Self-Contained Briefs)**: 每个 Worker 启动时拥有全新上下文，看不到你与用户的历史对话。在 `swarm{action:"add", ...}` 的 `brief` 中必须明确注明：
-   - 必读规格文档路径（`/Users/aubreyhan/Tools/git_repo/PersonalDev/DevDoc/photo-cleaner/` 下的具体文件与章节）；
+   - 必读规格文档路径（`/Users/aubreyhan/Tools/git_repo/PersonalDev/PhotoCleaner/Docs/` 下的具体文件与章节）；
    - 独占负责创建的源码文件路径（严禁触碰其他目录）；
    - 精确的接口签名契约与业务红线（如 `isNetworkAccessAllowed = false`、`includeHiddenAssets = true` 判空、收藏 ❤️ 免疫删除等）；
    - 完成标志（Done Criteria）及完成后在 Board 上 `@verifier` 或 `@coordinator` 的汇报格式。
@@ -109,7 +109,7 @@ swarm{
 - **标准 Brief 要点**:
   ```text
   你负责 PhotoCleaner 的 Phase 1（脚手架、全体 Core Swift Models 与本地持久化层）。
-  1. 先阅读 /Users/aubreyhan/Tools/git_repo/PersonalDev/DevDoc/photo-cleaner/ 下的 ARCHITECTURE.md (§2 目录结构)、SPEC.md (§1.1~§1.4 数据模型与 JSON Schema) 和 IMPLEMENTATION_PLAN.md (Phase 1)。
+  1. 先阅读 /Users/aubreyhan/Tools/git_repo/PersonalDev/PhotoCleaner/Docs/ 下的 ARCHITECTURE.md (§2 目录结构)、SPEC.md (§1.1~§1.4 数据模型与 JSON Schema) 和 IMPLEMENTATION_PLAN.md (Phase 1)。
   2. 你独占拥有以下路径的创建与修改权：
      - /Users/aubreyhan/Tools/git_repo/PersonalDev/PhotoCleaner/project.yml (及 .xcodeproj)
      - PhotoCleaner/App/* (Info.plist 含 NSPhotoLibraryUsageDescription, Entitlements 含 com.apple.security.personal-information.photos-library, AppDelegate 确保 applicationShouldTerminateAfterLastWindowClosed 返回 true)
@@ -132,7 +132,7 @@ swarm{
 - **标准 Brief 要点**:
   ```text
   你负责 PhotoCleaner 核心领域服务层 (PhotoCleaner/Services/ 下除 LocalStateStore 外的全部 6 个服务)。
-  1. 必读文档：/Users/aubreyhan/Tools/git_repo/PersonalDev/DevDoc/photo-cleaner/ 下的 ARCHITECTURE.md (§3.1~§3.4)、SPEC.md (§2.1~§2.3, §3 EC-1~EC-7) 与 IMPLEMENTATION_PLAN.md (任务 2.1, 2.2, 4.1, 4.2, 6.1)。
+  1. 必读文档：/Users/aubreyhan/Tools/git_repo/PersonalDev/PhotoCleaner/Docs/ 下的 ARCHITECTURE.md (§3.1~§3.4)、SPEC.md (§2.1~§2.3, §3 EC-1~EC-7) 与 IMPLEMENTATION_PLAN.md (任务 2.1, 2.2, 4.1, 4.2, 6.1)。
   2. 严禁修改 Models/、ViewModels/ 或 Views/ 下的文件（先读取 Models/ 下已生成的模型定义）。
   3. 关键技术红线：
      - PhotoLibraryIndexer: 全库扫描构建 366 桶 [MonthDay: [PHAsset]] 索引 + PHPhotoLibraryChangeObserver 增量同步，支持 includeHiddenAssets 开关。
@@ -157,7 +157,7 @@ swarm{
 - **标准 Brief 要点**:
   ```text
   你负责 PhotoCleaner 的状态与编排层 (PhotoCleaner/ViewModels/*)、键盘分发器 (KeyboardShortcutMonitor.swift) 以及三大核心单元测试。
-  1. 必读文档：/Users/aubreyhan/Tools/git_repo/PersonalDev/DevDoc/photo-cleaner/ 下的 PRD.md、ARCHITECTURE.md (§1.2, §2)、SPEC.md (§2.1~§2.4, §3) 和 IMPLEMENTATION_PLAN.md。
+  1. 必读文档：/Users/aubreyhan/Tools/git_repo/PersonalDev/PhotoCleaner/Docs/ 下的 PRD.md、ARCHITECTURE.md (§1.2, §2)、SPEC.md (§2.1~§2.4, §3) 和 IMPLEMENTATION_PLAN.md。
   2. 所有 ViewModel 使用 @MainActor @Observable 宏驱动：
      - AppViewModel: 全局协调、冷启动默认定位今天 (同月同日)、366 天统计看板、Toast 提示队列、冷启动完成后触发一次 EmptyCollectionSweeper。
      - DaySliceViewModel: 当前 MonthDay 筛选（8 种 MediaFilter）、按年份倒序分组（同年内时间升序）、单选/多选/框选集合、大图快审游标、F 键同步切换 PHAssetChangeRequest.isFavorite、标记当日已整理/重置。
@@ -178,7 +178,7 @@ swarm{
 - **标准 Brief 要点**:
   ```text
   你负责 PhotoCleaner 表现层的主框架、左侧 366 天日历、中间年份分组网格与偏好设置窗口。
-  1. 必读文档：/Users/aubreyhan/Tools/git_repo/PersonalDev/DevDoc/photo-cleaner/ 下的 PRD.md (FR-1~FR-3, FR-5.2, FR-8)、SPEC.md 和 IMPLEMENTATION_PLAN.md (任务 3.1, 3.2, 6.2)。
+  1. 必读文档：/Users/aubreyhan/Tools/git_repo/PersonalDev/PhotoCleaner/Docs/ 下的 PRD.md (FR-1~FR-3, FR-5.2, FR-8)、SPEC.md 和 IMPLEMENTATION_PLAN.md (任务 3.1, 3.2, 6.2)。
   2. 你独占负责 PhotoCleaner/Views/{Root,Sidebar,Grid,Settings}/ 下的全部视图文件。
   3. 核心 UI 规格：
      - MainSplitView & PermissionOnboardingView: NavigationSplitView 三栏主体框架，未授权时引导并支持一键打开系统隐私设置。
@@ -197,7 +197,7 @@ swarm{
 - **标准 Brief 要点**:
   ```text
   你负责 PhotoCleaner 表现层的大图快审流、原生媒体桥接、相似组同屏对比、右侧相簿归属与 EXIF 检视栏及底部全局待删暂存篮。
-  1. 必读文档：/Users/aubreyhan/Tools/git_repo/PersonalDev/DevDoc/photo-cleaner/ 下的 PRD.md (FR-4~FR-7)、SPEC.md (§2.1, §2.4) 和 IMPLEMENTATION_PLAN.md (任务 4.1, 5.1, 5.2, 6.1)。
+  1. 必读文档：/Users/aubreyhan/Tools/git_repo/PersonalDev/PhotoCleaner/Docs/ 下的 PRD.md (FR-4~FR-7)、SPEC.md (§2.1, §2.4) 和 IMPLEMENTATION_PLAN.md (任务 4.1, 5.1, 5.2, 6.1)。
   2. 你独占负责 PhotoCleaner/Views/{Review,Compare,Inspector,Basket}/ 下的全部视图文件。
   3. 核心 UI 规格：
      - QuickReviewContainer & Bridges: Space 秒开大图、底部胶片缩略图条；ZoomableImageView (双指/双击缩放平移)；LivePhotoViewBridge (NSViewRepresentable 包装 PHLivePhotoView，支持 L 键播放)；VideoPlayerBridge (NSViewRepresentable 包装 AVPlayerView，支持 iCloud 流式播放与进度展示)。
