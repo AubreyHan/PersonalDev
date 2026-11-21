@@ -588,13 +588,19 @@ describe('Full Backend API Integration Tests', () => {
     expect(pullAfterDelete.progress).toHaveLength(0);
   });
 
-  it('speech/evaluate requires authentication and returns 0 on silence from Whisper instead of fake fallback score', async () => {
+  it('speech/evaluate requires authentication, enforces English language lock, and filters non-English interference', async () => {
+    const capturedCalls: Array<{ model: string; input: any }> = [];
+    const silentB64 = btoa('1234');
+    const chineseNoiseB64 = btoa('cjk-noise');
+
     const aiEnv = {
       ...env,
       AI: {
-        async run(_model: string, input: any) {
-          // Simulate Whisper returning empty string on silent audio
-          return { text: input.audio.length === 4 ? '' : 'hello' };
+        async run(model: string, input: any) {
+          capturedCalls.push({ model, input });
+          if (input.audio === silentB64) return { text: '' };
+          if (input.audio === chineseNoiseB64) return { text: '谢谢观看' };
+          return { text: 'hello' };
         },
       },
     };
@@ -623,7 +629,7 @@ describe('Full Backend API Integration Tests', () => {
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
       body: JSON.stringify({
         targetText: 'hello',
-        audioBase64: btoa('1234'),
+        audioBase64: silentB64,
         recognizedTextFallback: 'hello', // Should NOT be used when Whisper ran and returned empty!
       }),
     }, aiEnv);
@@ -631,6 +637,26 @@ describe('Full Backend API Integration Tests', () => {
     const silenceData: any = await silenceRes.json();
     expect(silenceData.score).toBe(0);
     expect(silenceData.isAccurate).toBe(false);
+
+    // Verify Whisper call explicitly forced English transcription
+    expect(capturedCalls[0].model).toBe('@cf/openai/whisper-large-v3-turbo');
+    expect(capturedCalls[0].input.language).toBe('en');
+    expect(capturedCalls[0].input.task).toBe('transcribe');
+    expect(capturedCalls[0].input.vad_filter).toBe(true);
+
+    // Non-English interference is filtered out cleanly
+    const cjkRes = await app.request('/api/speech/evaluate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        targetText: 'hello',
+        audioBase64: chineseNoiseB64,
+      }),
+    }, aiEnv);
+    const cjkData: any = await cjkRes.json();
+    expect(cjkData.score).toBe(0);
+    expect(cjkData.recognizedText).toBe('');
+    expect(cjkData.feedback).toContain('英文');
 
     const speechRes = await app.request('/api/speech/evaluate', {
       method: 'POST',

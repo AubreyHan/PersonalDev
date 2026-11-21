@@ -2,7 +2,10 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Volume2, Mic, Square, Star, VolumeX, Play } from 'lucide-react';
 import { playWordAudio } from '../../db/audioCache';
 import { apiRequest } from '../../services/apiClient';
-import { evaluatePronunciationSimilarity } from '@shared/phonetics';
+import {
+  evaluatePronunciationSimilarity,
+  extractEnglishSpeechText,
+} from '@shared/phonetics';
 import type { WordItem } from '@shared/types';
 
 interface BrowserSpeechRecognition {
@@ -186,13 +189,13 @@ export const StepPronunciation: React.FC<StepPronunciationProps> = ({
       recognition.maxAlternatives = 5;
 
       recognition.onresult = (event: any) => {
-        // 遍历所有候选转写结果，择优匹配目标词（显著提升单词/同音词识别率）
+        // 遍历所有候选转写结果，强制仅提取纯英文候选（过滤中文等非英文干扰），择优匹配目标词
         const candidates: string[] = [];
         for (let i = 0; i < event.results.length; i++) {
           const result = event.results[i];
           if (!result) continue;
           for (let altIdx = 0; altIdx < result.length; altIdx++) {
-            const altText = result[altIdx]?.transcript?.trim();
+            const altText = extractEnglishSpeechText(result[altIdx]?.transcript || '');
             if (altText) candidates.push(altText);
           }
         }
@@ -200,7 +203,7 @@ export const StepPronunciation: React.FC<StepPronunciationProps> = ({
         // 同时拼接最新完整句用于多词词组匹配
         const combinedPrimary: string[] = [];
         for (let i = 0; i < event.results.length; i++) {
-          const first = event.results[i]?.[0]?.transcript?.trim();
+          const first = extractEnglishSpeechText(event.results[i]?.[0]?.transcript || '');
           if (first) combinedPrimary.push(first);
         }
         if (combinedPrimary.length > 1) {
@@ -384,10 +387,11 @@ export const StepPronunciation: React.FC<StepPronunciationProps> = ({
   };
 
   const evaluateLocally = (localTranscript: string, sourceLabel: string) => {
-    if (!localTranscript) {
+    const englishTranscript = extractEnglishSpeechText(localTranscript);
+    if (!englishTranscript) {
       if (hasLocalSpeechRecognition) {
         setShowSilentFallbackCta(true);
-        handleScoreResult(0, `${sourceLabel}未检测到清晰语音，请靠近麦克风清晰朗读或开启「静音模式」`);
+        handleScoreResult(0, `${sourceLabel}未检测到清晰英文语音，请用英语清晰朗读或开启「静音模式」`);
       } else {
         setLastScore(0);
         setShowSilentFallbackCta(true);
@@ -396,10 +400,10 @@ export const StepPronunciation: React.FC<StepPronunciationProps> = ({
       return;
     }
 
-    const result = evaluatePronunciationSimilarity(word.text, localTranscript);
+    const result = evaluatePronunciationSimilarity(word.text, englishTranscript);
     const msg = result.isAccurate
-      ? `${sourceLabel}发音标准！（识别为 "${localTranscript}"）`
-      : `${sourceLabel}读音略有偏差（识别为 "${localTranscript}"），请重听标准音对比后再试`;
+      ? `${sourceLabel}发音标准！（识别为 "${englishTranscript}"）`
+      : `${sourceLabel}读音略有偏差（识别为 "${englishTranscript}"），请重听标准音对比后再试`;
     handleScoreResult(result.score, msg);
   };
 

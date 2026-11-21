@@ -63,6 +63,18 @@ export interface PronunciationScoreResult {
 }
 
 /**
+ * 强制提取语音识别结果中的纯英文内容，过滤中文/日韩等非英文干扰字符
+ */
+export function extractEnglishSpeechText(rawText: string): string {
+  if (!rawText || typeof rawText !== 'string') return '';
+  const cleaned = rawText
+    .replace(/[^a-zA-Z0-9\s'-]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return /[a-zA-Z]/.test(cleaned) ? cleaned : '';
+}
+
+/**
  * 评测跟读转写文本与目标单词/词组的相似度得分 (0..100)
  * 得分 >= 80 判定为准确
  */

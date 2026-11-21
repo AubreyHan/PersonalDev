@@ -1,5 +1,8 @@
 import { Hono } from 'hono';
-import { evaluatePronunciationSimilarity } from '../../../shared/phonetics';
+import {
+  evaluatePronunciationSimilarity,
+  extractEnglishSpeechText,
+} from '../../../shared/phonetics';
 import { authMiddleware } from '../middleware/auth';
 import type { Env, HonoVariables } from '../types';
 
@@ -46,9 +49,18 @@ speechRouter.get('/tts', async (c) => {
 
 const WHISPER_TIMEOUT_MS = 5500;
 
-async function runWhisperWithTimeout(
+function decodeBase64ToBytes(audioBase64: string): number[] {
+  const binaryString = atob(audioBase64);
+  const bytes = new Array<number>(binaryString.length);
+  for (let i = 0; i < binaryString.length; i++) {
+    bytes[i] = binaryString.charCodeAt(i);
+  }
+  return bytes;
+}
+
+async function runEnglishWhisperWithTimeout(
   ai: any,
-  audioBytes: number[],
+  audioBase64: string,
   timeoutMs: number = WHISPER_TIMEOUT_MS
 ): Promise<{ executed: boolean; timedOut: boolean; text: string }> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -58,11 +70,20 @@ async function runWhisperWithTimeout(
 
   const runModel = async () => {
     try {
-      // 优先使用英文专用轻量模型 @cf/openai/whisper-tiny-en，推理显著快于全语种模型
-      return await ai.run('@cf/openai/whisper-tiny-en', { audio: audioBytes });
+      // 首选 @cf/openai/whisper-large-v3-turbo：强制 language='en' + task='transcribe' + vad_filter，
+      // 直接接收 base64 无需巨型字节数组序列化，彻底杜绝中文/多语种误识别干扰
+      return await ai.run('@cf/openai/whisper-large-v3-turbo', {
+        audio: audioBase64,
+        language: 'en',
+        task: 'transcribe',
+        vad_filter: true,
+        condition_on_previous_text: false,
+        initial_prompt: 'English vocabulary pronunciation practice.',
+      });
     } catch {
-      // 若轻量模型不可用则回退标准 Whisper
-      return await ai.run('@cf/openai/whisper', { audio: audioBytes });
+      // 回退到纯英文专用轻量模型 @cf/openai/whisper-tiny-en（绝不回退到无语言锁定的多语种模型）
+      const bytes = decodeBase64ToBytes(audioBase64);
+      return await ai.run('@cf/openai/whisper-tiny-en', { audio: bytes });
     }
   };
 
@@ -81,8 +102,8 @@ async function runWhisperWithTimeout(
 }
 
 /**
- * 跟读发音评测接口 (Cloudflare Workers AI Whisper-tiny-en + 音素评分，需要登录鉴权以防止 AI 额度被未授权滥用)
- * 严格区分“Whisper 执行后未识别到语音(返回 0 分)”与“超时/无 AI 绑定时显式传入文本转写”
+ * 跟读发音评测接口 (强制英文 Whisper + 音素评分，需要登录鉴权以防止 AI 额度被未授权滥用)
+ * 严格区分“Whisper 执行后未识别到英文语音(返回 0 分)”与“超时/无 AI 绑定时显式传入文本转写”
  */
 speechRouter.post('/evaluate', authMiddleware, async (c) => {
   const body = await c.req.json().catch(() => ({}));
@@ -92,32 +113,25 @@ speechRouter.post('/evaluate', authMiddleware, async (c) => {
     return c.json({ error: 'BAD_REQUEST', message: 'targetText is required' }, 400);
   }
 
-  let recognized = '';
+  let rawRecognized = '';
   let whisperExecuted = false;
   let whisperTimedOut = false;
 
-  // 若提供了音频且绑定了 Workers AI，调用带超时保护的 Whisper 转写
+  // 若提供了音频且绑定了 Workers AI，调用强制英文 + 超时保护的 Whisper 转写
   if (audioBase64 && typeof audioBase64 === 'string' && c.env.AI && typeof c.env.AI.run === 'function') {
-    try {
-      const binaryString = atob(audioBase64);
-      const bytes = new Array<number>(binaryString.length);
-      for (let i = 0; i < binaryString.length; i++) {
-        bytes[i] = binaryString.charCodeAt(i);
-      }
-
-      const whisperRes = await runWhisperWithTimeout(c.env.AI, bytes);
-      whisperExecuted = whisperRes.executed;
-      whisperTimedOut = whisperRes.timedOut;
-      recognized = whisperRes.text;
-    } catch {
-      whisperExecuted = false;
-    }
+    const whisperRes = await runEnglishWhisperWithTimeout(c.env.AI, audioBase64);
+    whisperExecuted = whisperRes.executed;
+    whisperTimedOut = whisperRes.timedOut;
+    rawRecognized = whisperRes.text;
   }
 
   // 仅当 Whisper 未执行（如超时、离线无 AI 绑定或浏览器本地 SpeechRecognition 兜底）时使用显式传回的转写文本
   if (!whisperExecuted && typeof recognizedTextFallback === 'string') {
-    recognized = recognizedTextFallback.trim();
+    rawRecognized = recognizedTextFallback.trim();
   }
+
+  // 强制提取纯英文识别结果，过滤任何中文或非拉丁字符干扰
+  const recognized = extractEnglishSpeechText(rawRecognized);
 
   if (!recognized) {
     return c.json({
@@ -127,7 +141,9 @@ speechRouter.post('/evaluate', authMiddleware, async (c) => {
       timedOut: whisperTimedOut,
       feedback: whisperTimedOut
         ? '云端 Whisper 服务响应超时，请重试或开启右上角「静音模式」继续学习'
-        : '未检测到清晰语音，请靠近麦克风清晰朗读后再试',
+        : rawRecognized
+        ? '未检测到清晰英文发音（已忽略非英文干扰），请用英语清晰朗读目标词条'
+        : '未检测到清晰英文语音，请靠近麦克风清晰朗读后再试',
     });
   }
 

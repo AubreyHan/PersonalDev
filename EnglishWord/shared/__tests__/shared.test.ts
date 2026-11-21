@@ -22,6 +22,7 @@ import {
   isHomophonePrefix,
   levenshteinDistance,
   evaluatePronunciationSimilarity,
+  extractEnglishSpeechText,
 } from '../phonetics';
 import {
   extractCoreWordFromPhrase,
@@ -295,6 +296,11 @@ describe('shared/phonetics', () => {
     const hyphenAndPhrase = evaluatePronunciationSimilarity('well-known', 'well known');
     expect(hyphenAndPhrase.score).toBe(100);
     expect(hyphenAndPhrase.isAccurate).toBe(true);
+
+    // 强制提取英文并过滤非英文干扰
+    expect(extractEnglishSpeechText('谢谢 hello 哈喽')).toBe('hello');
+    expect(extractEnglishSpeechText('谢谢观看！')).toBe('');
+    expect(extractEnglishSpeechText('be related to。')).toBe('be related to');
   });
 });
 
