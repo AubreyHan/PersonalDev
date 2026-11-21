@@ -32,7 +32,8 @@
 
 ## 线上部署信息 (Live Deployment)
 
-- **公网 HTTPS 访问入口**：[https://english-word.aubreyhan.workers.dev](https://english-word.aubreyhan.workers.dev)
+- **自定义域名入口**：[https://english.aubreyhan.net](https://english.aubreyhan.net)
+- **默认 Workers 入口**：[https://english-word.aubreyhan.workers.dev](https://english-word.aubreyhan.workers.dev)
 - **部署架构**：Cloudflare Workers 单一边缘全栈架构 (内置静态资源路由 + Hono API + Service Worker)
 - **云端 D1 数据库**：`english_word_d1` (`75fd4e87-82eb-416f-81e1-7dcd4777682a`)
 - **Workers AI 绑定**：`AI` (支持 `@cf/meta/llama-3.1-8b-instruct` 智能补全与 `@cf/openai/whisper` 跟读语音评测)
