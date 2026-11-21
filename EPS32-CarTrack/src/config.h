@@ -77,24 +77,31 @@ struct UartPinPair {
 };
 
 namespace GnssConfig {
-    // Verified real-hardware M135 DIP switch routing: M5-Bus Pin 26 (GPIO 51) & Pin 15 (GPIO 7),
-    // with automatic fallback probing for Port C (7/6), Pin 22/23 (48/47), and UART0 (38/37).
-    constexpr int8_t  PIN_RX_PRIMARY   = 51; // ESP32-P4 RX <- M9N TXD (M5-Bus Pin 26, verified real hardware)
-    constexpr int8_t  PIN_TX_PRIMARY   = 7;  // ESP32-P4 TX -> M9N RXD (M5-Bus Pin 15, verified real hardware)
-    constexpr int8_t  PIN_RX_ALT_1     = 7;  // Alternate Port C DIP: M5-Bus Pin 15 (PC_RX)
-    constexpr int8_t  PIN_TX_ALT_1     = 6;  // Alternate Port C DIP: M5-Bus Pin 16 (PC_TX)
-    constexpr int8_t  PIN_RX_ALT_2     = 48; // Alternate DIP: M5-Bus Pin 22
-    constexpr int8_t  PIN_TX_ALT_2     = 47; // Alternate DIP: M5-Bus Pin 23
+    // Verified M5Stack Tab5 M5-Bus <-> M135 Module GNSS DIP switch matrix:
+    //   Host RX (M9N TXD -> Tab5): Pin 26 / G51 (Core G34), Pin 15 / G7 (Core G16), Pin 22 / G48 (Core G13), Pin 2 / G16 (Core G35)
+    //   Host TX (Tab5 -> M9N RXD): Pin 16 / G6  (Core G17), Pin 23 / G47 (Core G15), Pin 21 / G2  (Core G12), Pin 24 / G35 (Core G0)
+    constexpr int8_t  PIN_RX_PRIMARY   = 51; // ESP32-P4 RX <- M9N TXD (M5-Bus Pin 26 / Core G34)
+    constexpr int8_t  PIN_TX_PRIMARY   = 6;  // ESP32-P4 TX -> M9N RXD (M5-Bus Pin 16 / Core G17 / PC_TX)
+    constexpr int8_t  PIN_RX_ALT_1     = 7;  // Alternate M135 DIP: M5-Bus Pin 15 (PC_RX / Core G16)
+    constexpr int8_t  PIN_TX_ALT_1     = 6;  // Alternate M135 DIP: M5-Bus Pin 16 (PC_TX / Core G17)
+    constexpr int8_t  PIN_RX_ALT_2     = 48; // Alternate M135 DIP: M5-Bus Pin 22 (Core G13)
+    constexpr int8_t  PIN_TX_ALT_2     = 47; // Alternate M135 DIP: M5-Bus Pin 23 (Core G15)
     constexpr int8_t  PIN_RX_ALT_3     = 38; // Fallback probe: M5-Bus Pin 13 (RX0)
     constexpr int8_t  PIN_TX_ALT_3     = 37; // Fallback probe: M5-Bus Pin 14 (TX0)
-    // Shared with PIN_RX_PRIMARY when using {51, 7}; firmware does not attach GPIO 51 as PPS IRQ in that mode.
+    // Shared with PIN_RX_PRIMARY when using RX=51; firmware does not attach GPIO 51 as PPS IRQ in that mode.
     constexpr int8_t  PIN_PPS          = 51; // M5-Bus Pin 26 (available for PPS only when UART uses 7/6 or alt pins)
 
     constexpr UartPinPair UART_CANDIDATES[] = {
-        { PIN_RX_PRIMARY, PIN_TX_PRIMARY },
-        { PIN_RX_ALT_1,   PIN_TX_ALT_1   },
-        { PIN_RX_ALT_2,   PIN_TX_ALT_2   },
-        { PIN_RX_ALT_3,   PIN_TX_ALT_3   }
+        { 51, 6  }, // Verified RX=51 (Pin 26 / Core G34) + M135 TX option Pin 16 (Core G17 / PC_TX)
+        { 51, 47 }, // RX=51 + M135 TX option Pin 23 (Core G15)
+        { 51, 2  }, // RX=51 + M135 TX option Pin 21 (Core G12)
+        { 51, 35 }, // RX=51 + M135 TX option Pin 24 (Core G0)
+        { 7,  6  }, // Factory default M135 pair: Pin 15 (Core G16) / Pin 16 (Core G17)
+        { 48, 47 }, // Alt M135 pair: Pin 22 (Core G13) / Pin 23 (Core G15)
+        { 16, 2  }, // Alt M135 pair: Pin 2  (Core G35) / Pin 21 (Core G12)
+        { 16, 35 }, // Alt M135 pair: Pin 2  (Core G35) / Pin 24 (Core G0)
+        { 51, 7  }, // Legacy fallback
+        { 38, 37 }  // UART0 fallback: Pin 13 / Pin 14
     };
     constexpr size_t   UART_CANDIDATE_COUNT = sizeof(UART_CANDIDATES) / sizeof(UART_CANDIDATES[0]);
 

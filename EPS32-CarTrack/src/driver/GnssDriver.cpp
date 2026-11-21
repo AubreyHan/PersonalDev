@@ -210,16 +210,38 @@ bool GnssDriver::probeUartAndHandshake() {
     // Pre-allocate sufficient payload buffer for large UBX-NAV-SAT & CFG-VALSET frames
     _gnss.setPacketCfgPayloadSize(768);
 
-    // Pass 1: Require strict 2-way UBX ACK (assumeSuccess=false) so RX noise never masks a dead TX line
-    for (size_t i = 0; i < GnssConfig::UART_CANDIDATE_COUNT; ++i) {
-        const int8_t rxPin = GnssConfig::UART_CANDIDATES[i].rxPin;
-        const int8_t txPin = GnssConfig::UART_CANDIDATES[i].txPin;
+    bool firstBind = true;
+    auto tryStrictPair = [&](int8_t rxPin, int8_t txPin, uint32_t baud, uint16_t maxWait) -> bool {
+        _serial.end();
+        _serial.setRxBufferSize(2048);
+        _serial.begin(baud, SERIAL_8N1, rxPin, txPin);
+        delay(20);
+        while (_serial.available() > 0) {
+            (void)_serial.read();
+        }
+        if (firstBind) {
+            firstBind = false;
+            return _gnss.begin(_serial, maxWait, false);
+        }
+        return _gnss.isConnected(maxWait);
+    };
 
-        // 1. Probe operational baudrate 115200 bps first (fast path on warm reboot)
+    auto upgrade38400OrFallback = [&](int8_t rxPin, int8_t txPin) -> bool {
+        // Quiet NMEA first to minimize TX traffic noise before baudrate switch
+        (void)_gnss.setVal8(GnssConfig::KEY_UART1OUTPROT_NMEA, 0, VAL_LAYER_RAM, 250);
+
+        bool baudSent = (_gnss.setVal32(
+            GnssConfig::KEY_UART1_BAUDRATE,
+            GnssConfig::BAUD_OPERATIONAL,
+            VAL_LAYER_RAM | VAL_LAYER_BBR,
+            180) != 0);
+        _serial.flush();
+        delay(80);
+
         _serial.end();
         _serial.setRxBufferSize(2048);
         _serial.begin(GnssConfig::BAUD_OPERATIONAL, SERIAL_8N1, rxPin, txPin);
-        delay(25);
+        delay(35);
         while (_serial.available() > 0) {
             (void)_serial.read();
         }
@@ -228,13 +250,14 @@ bool GnssDriver::probeUartAndHandshake() {
             _activeTxPin = txPin;
             _activeBaud  = GnssConfig::BAUD_OPERATIONAL;
             _twoWayAcked = true;
-            Serial.printf("[GNSS] Handshake OK (2-way UBX ACK): RX=%d, TX=%d @ %lu bps\n",
+            Serial.printf("[GNSS] Handshake OK (2-way UBX ACK): RX=%d, TX=%d @ %lu bps (upgraded from 38400, baudCmdAck=%d)\n",
                           static_cast<int>(rxPin), static_cast<int>(txPin),
-                          static_cast<unsigned long>(_activeBaud));
+                          static_cast<unsigned long>(_activeBaud),
+                          baudSent ? 1 : 0);
             return true;
         }
 
-        // 2. Probe NEO-M9N factory baudrate 38400 bps and upgrade UART1 to 115200 bps cleanly
+        // Retry baudrate switch via RAM-only setVal32 + legacy CFG-PRT setSerialRate
         _serial.end();
         _serial.setRxBufferSize(2048);
         _serial.begin(GnssConfig::BAUD_INIT, SERIAL_8N1, rxPin, txPin);
@@ -242,36 +265,26 @@ bool GnssDriver::probeUartAndHandshake() {
         while (_serial.available() > 0) {
             (void)_serial.read();
         }
-        if (_gnss.begin(_serial, 350, false)) {
-            // Quiet NMEA first to minimize TX traffic noise before baudrate switch
-            (void)_gnss.setVal8(GnssConfig::KEY_UART1OUTPROT_NMEA, 0, VAL_LAYER_RAM, 300);
-
-            bool baudSent = (_gnss.setVal32(
+        if (_gnss.isConnected(200)) {
+            baudSent = (_gnss.setVal32(
                 GnssConfig::KEY_UART1_BAUDRATE,
                 GnssConfig::BAUD_OPERATIONAL,
-                VAL_LAYER_RAM | VAL_LAYER_BBR,
-                300) != 0);
+                VAL_LAYER_RAM,
+                180) != 0);
             if (!baudSent) {
-                baudSent = (_gnss.setVal32(
-                    GnssConfig::KEY_UART1_BAUDRATE,
-                    GnssConfig::BAUD_OPERATIONAL,
-                    VAL_LAYER_RAM,
-                    250) != 0);
-            }
-            if (!baudSent) {
-                _gnss.setSerialRate(GnssConfig::BAUD_OPERATIONAL, COM_PORT_UART1, 250);
+                _gnss.setSerialRate(GnssConfig::BAUD_OPERATIONAL, COM_PORT_UART1, 180);
             }
             _serial.flush();
-            delay(100);
+            delay(80);
 
             _serial.end();
             _serial.setRxBufferSize(2048);
             _serial.begin(GnssConfig::BAUD_OPERATIONAL, SERIAL_8N1, rxPin, txPin);
-            delay(40);
+            delay(35);
             while (_serial.available() > 0) {
                 (void)_serial.read();
             }
-            if (_gnss.begin(_serial, 350, false)) {
+            if (_gnss.begin(_serial, 250, false)) {
                 _activeRxPin = rxPin;
                 _activeTxPin = txPin;
                 _activeBaud  = GnssConfig::BAUD_OPERATIONAL;
@@ -282,51 +295,106 @@ bool GnssDriver::probeUartAndHandshake() {
                               baudSent ? 1 : 0);
                 return true;
             }
+        }
 
-            // Fallback cleanly to confirmed working 38400 bps without abandoning this verified pin pair
-            _serial.end();
-            _serial.setRxBufferSize(2048);
-            _serial.begin(GnssConfig::BAUD_INIT, SERIAL_8N1, rxPin, txPin);
-            delay(30);
-            while (_serial.available() > 0) {
-                (void)_serial.read();
-            }
-            const bool fbAck = _gnss.begin(_serial, 350, false) || _gnss.begin(_serial, 250, true);
-            if (fbAck) {
-                _activeRxPin = rxPin;
-                _activeTxPin = txPin;
-                _activeBaud  = GnssConfig::BAUD_INIT;
-                _twoWayAcked = true;
-                Serial.printf("[GNSS] Handshake OK (2-way UBX ACK): RX=%d, TX=%d @ %lu bps (fallback, baudCmdAck=%d)\n",
-                              static_cast<int>(rxPin), static_cast<int>(txPin),
-                              static_cast<unsigned long>(_activeBaud),
-                              baudSent ? 1 : 0);
+        // Fallback cleanly to confirmed working 38400 bps without abandoning this verified pin pair
+        _serial.end();
+        _serial.setRxBufferSize(2048);
+        _serial.begin(GnssConfig::BAUD_INIT, SERIAL_8N1, rxPin, txPin);
+        delay(25);
+        while (_serial.available() > 0) {
+            (void)_serial.read();
+        }
+        if (_gnss.begin(_serial, 250, false) || _gnss.begin(_serial, 200, true)) {
+            _activeRxPin = rxPin;
+            _activeTxPin = txPin;
+            _activeBaud  = GnssConfig::BAUD_INIT;
+            _twoWayAcked = true;
+            Serial.printf("[GNSS] Handshake OK (2-way UBX ACK): RX=%d, TX=%d @ %lu bps (fallback, baudCmdAck=%d)\n",
+                          static_cast<int>(rxPin), static_cast<int>(txPin),
+                          static_cast<unsigned long>(_activeBaud),
+                          baudSent ? 1 : 0);
+            return true;
+        }
+        return false;
+    };
+
+    // Pass 1A: Primary verified RX=51 paired with all 4 M135 TX DIP options {6, 47, 2, 35} at 115200 then 38400 (plus legacy 7 at 38400)
+    for (size_t i = 0; i < GnssConfig::UART_CANDIDATE_COUNT; ++i) {
+        const int8_t rxPin = GnssConfig::UART_CANDIDATES[i].rxPin;
+        const int8_t txPin = GnssConfig::UART_CANDIDATES[i].txPin;
+        if (rxPin != GnssConfig::PIN_RX_PRIMARY || txPin == 7) {
+            continue;
+        }
+        if (tryStrictPair(rxPin, txPin, GnssConfig::BAUD_OPERATIONAL, firstBind ? 100U : 120U)) {
+            _activeRxPin = rxPin;
+            _activeTxPin = txPin;
+            _activeBaud  = GnssConfig::BAUD_OPERATIONAL;
+            _twoWayAcked = true;
+            Serial.printf("[GNSS] Handshake OK (2-way UBX ACK): RX=%d, TX=%d @ %lu bps\n",
+                          static_cast<int>(rxPin), static_cast<int>(txPin),
+                          static_cast<unsigned long>(_activeBaud));
+            return true;
+        }
+    }
+    for (size_t i = 0; i < GnssConfig::UART_CANDIDATE_COUNT; ++i) {
+        const int8_t rxPin = GnssConfig::UART_CANDIDATES[i].rxPin;
+        const int8_t txPin = GnssConfig::UART_CANDIDATES[i].txPin;
+        if (rxPin != GnssConfig::PIN_RX_PRIMARY) {
+            continue;
+        }
+        if (tryStrictPair(rxPin, txPin, GnssConfig::BAUD_INIT, 200U)) {
+            if (upgrade38400OrFallback(rxPin, txPin)) {
                 return true;
             }
         }
     }
 
-    // Pass 2: RX-only fallback if no candidate answered 2-way UBX ACKs
+    // Pass 1B: Remaining M135 alternate & UART0 candidates with strict 2-way UBX ACK
     for (size_t i = 0; i < GnssConfig::UART_CANDIDATE_COUNT; ++i) {
         const int8_t rxPin = GnssConfig::UART_CANDIDATES[i].rxPin;
         const int8_t txPin = GnssConfig::UART_CANDIDATES[i].txPin;
-        const uint32_t bauds[2] = { GnssConfig::BAUD_INIT, GnssConfig::BAUD_OPERATIONAL };
+        if (rxPin == GnssConfig::PIN_RX_PRIMARY) {
+            continue;
+        }
+        if (tryStrictPair(rxPin, txPin, GnssConfig::BAUD_OPERATIONAL, 120U)) {
+            _activeRxPin = rxPin;
+            _activeTxPin = txPin;
+            _activeBaud  = GnssConfig::BAUD_OPERATIONAL;
+            _twoWayAcked = true;
+            Serial.printf("[GNSS] Handshake OK (2-way UBX ACK): RX=%d, TX=%d @ %lu bps\n",
+                          static_cast<int>(rxPin), static_cast<int>(txPin),
+                          static_cast<unsigned long>(_activeBaud));
+            return true;
+        }
+        if (tryStrictPair(rxPin, txPin, GnssConfig::BAUD_INIT, 200U)) {
+            if (upgrade38400OrFallback(rxPin, txPin)) {
+                return true;
+            }
+        }
+    }
 
+    // Pass 2: Fast RX-only fallback across representative pairs if no TX pin answered 2-way UBX ACKs
+    static constexpr UartPinPair kRxFallbackPairs[] = {
+        { 51, 6 }, { 7, 6 }, { 48, 47 }, { 16, 2 }
+    };
+    const uint32_t bauds[2] = { GnssConfig::BAUD_INIT, GnssConfig::BAUD_OPERATIONAL };
+    for (const auto& pair : kRxFallbackPairs) {
         for (uint32_t baud : bauds) {
             _serial.end();
             _serial.setRxBufferSize(2048);
-            _serial.begin(baud, SERIAL_8N1, rxPin, txPin);
+            _serial.begin(baud, SERIAL_8N1, pair.rxPin, pair.txPin);
             delay(25);
             while (_serial.available() > 0) {
                 (void)_serial.read();
             }
-            if (_gnss.begin(_serial, 250, true)) {
-                _activeRxPin = rxPin;
-                _activeTxPin = txPin;
+            if (_gnss.begin(_serial, 150, true)) {
+                _activeRxPin = pair.rxPin;
+                _activeTxPin = pair.txPin;
                 _activeBaud  = baud;
                 _twoWayAcked = false;
-                Serial.printf("[GNSS][WARN] RX-only fallback (no 2-way UBX ACK!): RX=%d, TX=%d @ %lu bps - check TX pin / M135 DIP switches!\n",
-                              static_cast<int>(rxPin), static_cast<int>(txPin),
+                Serial.printf("[GNSS][WARN] RX-only fallback (no 2-way UBX ACK on ANY M135 TX pin 6/47/2/35/7!): RX=%d, TX=%d @ %lu bps - check M135 TX DIP switch!\n",
+                              static_cast<int>(pair.rxPin), static_cast<int>(pair.txPin),
                               static_cast<unsigned long>(_activeBaud));
                 return true;
             }
@@ -338,6 +406,15 @@ bool GnssDriver::probeUartAndHandshake() {
 }
 
 bool GnssDriver::applyM9nConfiguration(uint16_t measRateMs) {
+    if (!_twoWayAcked) {
+        _gnss.assumeAutoPVT(true, true);
+        _gnss.assumeAutoDOP(true, true);
+        _gnss.assumeAutoNAVSAT(true, true);
+        _stage2Active = false;
+        Serial.println("[GNSS] Config skipped (RX-only mode, no TX ACK); auto UBX parsers enabled");
+        return false;
+    }
+
     if (measRateMs < 50U)   measRateMs = 100U;  // Max 20Hz guard; 100ms = 10Hz, 200ms = 5Hz
     if (measRateMs > 1000U) measRateMs = 1000U;
     if (_activeBaud < GnssConfig::BAUD_OPERATIONAL && measRateMs < 200U) {
