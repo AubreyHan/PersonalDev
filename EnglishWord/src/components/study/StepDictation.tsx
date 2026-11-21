@@ -35,7 +35,7 @@ export const StepDictation: React.FC<StepDictationProps> = ({
   const [homophoneWarning, setHomophoneWarning] = useState<string | null>(null);
 
   useEffect(() => {
-    const list = mergeWordInflections(word.text, word.inflections);
+    const list = mergeWordInflections(word.text, word.inflections, word.meanings);
     setMergedInflections(list);
     setCurrentTargetIndex(initialTargetIndex);
     setCurrentReps(initialRepCount);

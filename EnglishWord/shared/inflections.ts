@@ -1,4 +1,4 @@
-import { MergedInflectionItem, WordInflections } from './types';
+import { MergedInflectionItem, WordInflections, WordMeaning } from './types';
 
 export function normalizeText(text: string): string {
   return text.trim().replace(/\s+/g, ' ').toLowerCase();
@@ -22,20 +22,217 @@ export const INFLECTION_LABEL_MAP: Record<string, string> = Object.fromEntries(
   INFLECTION_META.map((m) => [m.key, m.label])
 );
 
+const VERB_POS_TOKENS = new Set(['v', 'vt', 'vi', 'verb', 'aux', 'aux.v', 'v.aux', 'modal']);
+const NOUN_POS_TOKENS = new Set(['n', 'noun', 'cn', 'un']);
+const ADJ_POS_TOKENS = new Set(['adj', 'a', 'adjective']);
+const ADV_POS_TOKENS = new Set(['adv', 'ad', 'adverb']);
+const PHRASE_POS_TOKENS = new Set(['phr', 'phrase', 'idiom']);
+const OTHER_POS_TOKENS = new Set([
+  'prep', 'conj', 'pron', 'int', 'interj', 'art', 'num', 'det', 'abbr', 'pref', 'suf',
+]);
+
+export const NON_VERB_PHRASE_PREFIXES = new Set([
+  'a', 'an', 'the', 'in', 'on', 'at', 'of', 'by', 'for', 'to', 'with', 'from', 'as', 'into',
+  'out', 'off', 'up', 'down', 'over', 'under', 'about', 'after', 'before', 'between', 'through',
+  'without', 'within', 'more', 'most', 'very', 'too', 'so', 'such', 'no', 'not', 'all', 'every',
+  'each', 'some', 'any', 'good', 'bad', 'high', 'low', 'new', 'old', 'big', 'small', 'long',
+  'short', 'first', 'last', 'next', 'other', 'same', 'one', 'two', 'this', 'that', 'these',
+  'those', 'my', 'your', 'his', 'her', 'its', 'our', 'their',
+]);
+
+export const COMMON_VERB_PHRASE_LEADS = new Set([
+  'be', 'have', 'do', 'go', 'run', 'give', 'take', 'write', 'see', 'eat', 'make', 'come', 'get',
+  'know', 'think', 'buy', 'bring', 'catch', 'teach', 'speak', 'break', 'choose', 'keep', 'leave',
+  'feel', 'find', 'lose', 'pay', 'say', 'sell', 'send', 'spend', 'stand', 'tell', 'understand',
+  'win', 'put', 'cut', 'read', 'hear', 'meet', 'sit', 'sleep', 'wear', 'fly', 'draw', 'grow',
+  'throw', 'begin', 'drink', 'sing', 'swim', 'look', 'turn', 'set', 'call', 'carry', 'check',
+  'clean', 'clear', 'close', 'count', 'deal', 'depend', 'die', 'dress', 'drop', 'end', 'fall',
+  'figure', 'fill', 'focus', 'follow', 'hand', 'hang', 'head', 'help', 'hold', 'hurry', 'join',
+  'jump', 'knock', 'laugh', 'lay', 'lead', 'let', 'lie', 'listen', 'live', 'lock', 'log', 'mix',
+  'move', 'open', 'pass', 'pick', 'play', 'point', 'pull', 'push', 'reach', 'refer', 'relate',
+  'rely', 'reply', 'respond', 'result', 'ring', 'rise', 'save', 'search', 'share', 'show',
+  'shut', 'sign', 'slow', 'sort', 'start', 'stay', 'step', 'stick', 'stop', 'suffer', 'switch',
+  'talk', 'tear', 'try', 'use', 'wait', 'wake', 'walk', 'wash', 'watch', 'wipe', 'work', 'worry',
+  'agree', 'adapt', 'adjust', 'apply', 'belong', 'care', 'consist', 'contribute', 'devote',
+  'insist', 'lead', 'object', 'prefer', 'prepare', 'prevent', 'protect', 'provide', 'remind',
+]);
+
+export interface PosFlags {
+  hasVerb: boolean;
+  hasNoun: boolean;
+  hasUncountableOnly: boolean;
+  hasAdj: boolean;
+  hasAdv: boolean;
+  hasPhrase: boolean;
+  hasKnownPos: boolean;
+}
+
 /**
- * 自动合并相同拼写的词形变化，过滤与原词拼写完全一致的无意义重复项
+ * 从词条释义列表中提取精确词性标记（避免将 adv. 误判为 v.，忽略占位符释义的兜底词性）
+ */
+export function extractPosFlags(meanings?: WordMeaning[]): PosFlags {
+  const flags: PosFlags = {
+    hasVerb: false,
+    hasNoun: false,
+    hasUncountableOnly: false,
+    hasAdj: false,
+    hasAdv: false,
+    hasPhrase: false,
+    hasKnownPos: false,
+  };
+
+  if (!Array.isArray(meanings) || meanings.length === 0) {
+    return flags;
+  }
+
+  let hasCountableOrGenericNoun = false;
+  let hasUncountableNoun = false;
+  let hasOther = false;
+
+  for (const m of meanings) {
+    if (!m || typeof m.pos !== 'string') continue;
+    const zh = typeof m.zh === 'string' ? m.zh : '';
+    if (zh.includes('暂无中文') || zh.includes('请手动输入') || zh.includes('请编辑')) {
+      continue;
+    }
+
+    const tokens = m.pos
+      .toLowerCase()
+      .split(/[/,&\s;；]+/)
+      .map((t) => t.replace(/\.+$/, '').trim())
+      .filter(Boolean);
+
+    for (const token of tokens) {
+      if (VERB_POS_TOKENS.has(token)) {
+        flags.hasVerb = true;
+      } else if (NOUN_POS_TOKENS.has(token)) {
+        flags.hasNoun = true;
+        if (token === 'un') {
+          hasUncountableNoun = true;
+        } else {
+          hasCountableOrGenericNoun = true;
+        }
+      } else if (ADJ_POS_TOKENS.has(token)) {
+        flags.hasAdj = true;
+      } else if (ADV_POS_TOKENS.has(token)) {
+        flags.hasAdv = true;
+      } else if (PHRASE_POS_TOKENS.has(token)) {
+        flags.hasPhrase = true;
+      } else if (OTHER_POS_TOKENS.has(token)) {
+        hasOther = true;
+      }
+    }
+  }
+
+  flags.hasUncountableOnly = hasUncountableNoun && !hasCountableOrGenericNoun;
+  flags.hasKnownPos =
+    flags.hasVerb || flags.hasNoun || flags.hasAdj || flags.hasAdv || flags.hasPhrase || hasOther;
+
+  return flags;
+}
+
+/**
+ * 判断多词短语是否属于动词短语（仅动词短语才应包含第三人称单数/分词/过去式变形）
+ */
+export function isVerbPhrase(phrase: string, meanings?: WordMeaning[]): boolean {
+  const norm = normalizeText(phrase);
+  if (!norm.includes(' ')) return false;
+  const firstWord = norm.split(/\s+/)[0];
+  if (!firstWord || NON_VERB_PHRASE_PREFIXES.has(firstWord)) {
+    return false;
+  }
+  const posFlags = extractPosFlags(meanings);
+  if (posFlags.hasVerb) return true;
+  return COMMON_VERB_PHRASE_LEADS.has(firstWord);
+}
+
+function cleanInflectionValue(raw?: string): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim().replace(/\s+/g, ' ');
+  if (!trimmed) return undefined;
+  const lower = trimmed.toLowerCase();
+  if (lower === 'none' || lower === 'n/a' || lower === 'null' || lower === '-' || lower === '无') {
+    return undefined;
+  }
+  if (!/[a-zA-Z]/.test(trimmed)) return undefined;
+  return trimmed;
+}
+
+/**
+ * 严格按单词词性与短语类型过滤词形变化：
+ * - 动词 (v./vt./vi.)：第三人称单数、现在分词、过去式、过去分词
+ * - 名词 (n.)：复数
+ * - 形容词/副词 (adj./adv.)：比较级、最高级
+ * - 介词/连词/代词/非动词短语：不包含无意义的词形变化
+ */
+export function filterInflectionsByPos(
+  baseText: string,
+  inflections?: WordInflections,
+  meanings?: WordMeaning[]
+): WordInflections {
+  if (!inflections) return {};
+
+  const normBase = normalizeText(baseText);
+  const isPhrase = normBase.includes(' ');
+  const posFlags = extractPosFlags(meanings);
+
+  const allowedKeys = new Set<keyof WordInflections>();
+
+  if (isPhrase) {
+    if (isVerbPhrase(normBase, meanings)) {
+      allowedKeys.add('thirdPerson');
+      allowedKeys.add('presentParticiple');
+      allowedKeys.add('pastTense');
+      allowedKeys.add('pastParticiple');
+    }
+  } else if (posFlags.hasKnownPos) {
+    if (posFlags.hasNoun && !posFlags.hasUncountableOnly) {
+      allowedKeys.add('plural');
+    }
+    if (posFlags.hasVerb) {
+      allowedKeys.add('thirdPerson');
+      allowedKeys.add('presentParticiple');
+      allowedKeys.add('pastTense');
+      allowedKeys.add('pastParticiple');
+    }
+    if (posFlags.hasAdj || posFlags.hasAdv) {
+      allowedKeys.add('comparative');
+      allowedKeys.add('superlative');
+    }
+  } else {
+    // 若未提供有效词性，保留传入的合法非空词形以兼容旧数据或直接调用
+    for (const { key } of INFLECTION_META) {
+      allowedKeys.add(key);
+    }
+  }
+
+  const filtered: WordInflections = {};
+  for (const { key } of INFLECTION_META) {
+    if (!allowedKeys.has(key)) continue;
+    const cleaned = cleanInflectionValue(inflections[key]);
+    if (cleaned) {
+      filtered[key] = cleaned;
+    }
+  }
+  return filtered;
+}
+
+/**
+ * 自动合并相同拼写的词形变化，过滤与原词拼写完全一致或不符合词性的无意义重复项
  */
 export function mergeWordInflections(
   baseText: string,
-  inflections?: WordInflections
+  inflections?: WordInflections,
+  meanings?: WordMeaning[]
 ): MergedInflectionItem[] {
   if (!inflections) return [];
 
+  const validInflections = meanings ? filterInflectionsByPos(baseText, inflections, meanings) : inflections;
   const normalizedBase = normalizeText(baseText);
   const map = new Map<string, { labels: string[]; originalForm: string }>();
 
   for (const { key, label } of INFLECTION_META) {
-    const rawVal = inflections[key];
+    const rawVal = validInflections[key];
     if (!rawVal) continue;
 
     const trimmed = rawVal.trim();

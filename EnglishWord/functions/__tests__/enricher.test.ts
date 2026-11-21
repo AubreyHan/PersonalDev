@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
   parseMeaningString,
+  parseYoudaoWfs,
   enrichWord,
   isPlaceholderMeaning,
   isPlaceholderExample,
@@ -69,6 +70,50 @@ function buildYoudaoOfflineFetchMock() {
                     { word: 'relative', tran: '相对的；亲戚' },
                   ],
                 },
+              },
+            ],
+          },
+        });
+      }
+
+      if (q === 'apple') {
+        return createMockJsonResponse({
+          ec: {
+            word: [
+              {
+                usphone: 'ˈæpl',
+                trs: [{ tr: [{ l: { i: ['n. 苹果'] } }] }],
+                wfs: [{ wf: { name: '复数', value: 'apples' } }],
+              },
+            ],
+          },
+        });
+      }
+
+      if (q === 'beautiful') {
+        return createMockJsonResponse({
+          ec: {
+            word: [
+              {
+                usphone: 'ˈbjuːtɪfl',
+                trs: [{ tr: [{ l: { i: ['adj. 美丽的，漂亮的'] } }] }],
+                wfs: [
+                  { wf: { name: '比较级', value: 'more beautiful' } },
+                  { wf: { name: '最高级', value: 'most beautiful' } },
+                ],
+              },
+            ],
+          },
+        });
+      }
+
+      if (q === 'information') {
+        return createMockJsonResponse({
+          ec: {
+            word: [
+              {
+                usphone: 'ˌɪnfərˈmeɪʃn',
+                trs: [{ tr: [{ l: { i: ['n. 信息，资料'] } }] }],
               },
             ],
           },
@@ -205,7 +250,7 @@ describe('enrichWord & phrase translation tests (offline mocked)', () => {
     expect(isPlaceholderExample('它被认为与食物消费有关。')).toBe(false);
   });
 
-  it('deriveInflections handles irregular verbs, verb phrases, and non-verb phrases accurately', () => {
+  it('deriveInflections differentiates verbs, nouns, adjectives, adverbs, and phrases by POS', () => {
     const beInf = deriveInflections('be related to');
     expect(beInf.thirdPerson).toBe('is related to');
     expect(beInf.presentParticiple).toBe('being related to');
@@ -224,6 +269,62 @@ describe('enrichWord & phrase translation tests (offline mocked)', () => {
 
     const nounPhraseInf = deriveInflections('a sense of humour');
     expect(nounPhraseInf).toEqual({});
+
+    // Countable noun -> plural only, NO pastTense / presentParticiple
+    expect(deriveInflections('child', [{ pos: 'n.', zh: '孩子' }])).toEqual({ plural: 'children' });
+    expect(deriveInflections('apple', [{ pos: 'n.', zh: '苹果' }])).toEqual({ plural: 'apples' });
+
+    // Uncountable noun -> empty
+    expect(deriveInflections('information', [{ pos: 'n.', zh: '信息' }])).toEqual({});
+
+    // Verb only -> thirdPerson / presentParticiple / pastTense / pastParticiple, NO plural
+    const verbInf = deriveInflections('predict', [{ pos: 'v.', zh: '预测' }]);
+    expect(verbInf).toEqual({
+      thirdPerson: 'predicts',
+      presentParticiple: 'predicting',
+      pastTense: 'predicted',
+      pastParticiple: 'predicted',
+    });
+    expect(verbInf.plural).toBeUndefined();
+
+    // Adjective / adverb -> comparative & superlative only, NO verb tenses or plural
+    expect(deriveInflections('happy', [{ pos: 'adj.', zh: '快乐的' }])).toEqual({
+      comparative: 'happier',
+      superlative: 'happiest',
+    });
+    expect(deriveInflections('good', [{ pos: 'adj.', zh: '好的' }])).toEqual({
+      comparative: 'better',
+      superlative: 'best',
+    });
+    expect(deriveInflections('fast', [{ pos: 'adv.', zh: '快速地' }])).toEqual({
+      comparative: 'faster',
+      superlative: 'fastest',
+    });
+
+    // Preposition -> empty
+    expect(deriveInflections('about', [{ pos: 'prep.', zh: '关于' }])).toEqual({});
+
+    // Youdao wfs parser
+    expect(
+      parseYoudaoWfs([
+        { wf: { name: '过去式', value: 'was或were' } },
+        { wf: { name: '比较级', value: 'more beautiful' } },
+      ])
+    ).toEqual({ pastTense: 'was', comparative: 'more beautiful' });
+  });
+
+  it('enrichWord produces POS-accurate inflections for nouns, adjectives, and uncountable nouns', async () => {
+    const apple = await enrichWord('apple');
+    expect(apple.inflections).toEqual({ plural: 'apples' });
+
+    const beautiful = await enrichWord('beautiful');
+    expect(beautiful.inflections).toEqual({
+      comparative: 'more beautiful',
+      superlative: 'most beautiful',
+    });
+
+    const info = await enrichWord('information');
+    expect(info.inflections).toEqual({});
   });
 
   it('enrichWord enriches phrases like "be related to" with genuine Chinese, core-word etymology, and examples', async () => {
@@ -297,10 +398,16 @@ describe('enrichWord & phrase translation tests (offline mocked)', () => {
 
     const res = await enrichWord('predict');
     expect(res.normalizedText).toBe('predict');
-    expect(res.inflections.pastTense).toBe('predicted');
+    // 无词性且离线时，不再盲目给未知词性套用无意义的动词变形
+    expect(res.inflections).toEqual({});
     expect(res.etymology).toContain('pre-');
     expect(res.etymology).toContain('dict/dic');
     expect(res.meanings.length).toBe(1);
     expect(res.examples.length).toBe(1);
+
+    // 离线已知不规则动词仍可准确推导
+    const goRes = await enrichWord('go');
+    expect(goRes.inflections.pastTense).toBe('went');
+    expect(goRes.inflections.pastParticiple).toBe('gone');
   });
 });

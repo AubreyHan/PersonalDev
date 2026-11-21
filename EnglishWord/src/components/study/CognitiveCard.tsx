@@ -1,7 +1,11 @@
 import React, { useEffect } from 'react';
 import { Volume2, ArrowRight, Sparkles, BookOpen, GitBranch } from 'lucide-react';
 import { playWordAudio } from '../../db/audioCache';
-import { highlightTargetSegments, INFLECTION_LABEL_MAP } from '@shared/inflections';
+import {
+  highlightTargetSegments,
+  INFLECTION_LABEL_MAP,
+  filterInflectionsByPos,
+} from '@shared/inflections';
 import { analyzeWordMorphology } from '@shared/etymology';
 import type { WordItem } from '@shared/types';
 
@@ -34,7 +38,8 @@ export const CognitiveCard: React.FC<CognitiveCardProps> = ({
     badgeLabel || (isPhrase ? '步骤 1：词组认知与构词感知' : '步骤 1：单词认知与发音感知');
   const etymologyText = (word.etymology && word.etymology.trim()) || analyzeWordMorphology(word.text);
 
-  const inflectionEntries = Object.entries(word.inflections || {}).filter(
+  const validInflections = filterInflectionsByPos(word.text, word.inflections, word.meanings);
+  const inflectionEntries = Object.entries(validInflections).filter(
     ([, v]) => typeof v === 'string' && v.trim().length > 0
   );
 

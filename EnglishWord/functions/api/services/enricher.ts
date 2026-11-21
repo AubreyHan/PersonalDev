@@ -1,5 +1,10 @@
 import { WordItem, WordExample, WordInflections, WordMeaning } from '../../../shared/types';
-import { normalizeText } from '../../../shared/inflections';
+import {
+  normalizeText,
+  extractPosFlags,
+  filterInflectionsByPos,
+  isVerbPhrase,
+} from '../../../shared/inflections';
 import {
   analyzeWordMorphology,
   extractCoreWordFromPhrase,
@@ -178,82 +183,274 @@ function heuristicSyllableSplit(word: string): string {
     });
 }
 
-const NON_VERB_PHRASE_PREFIXES = new Set([
-  'a', 'an', 'the', 'in', 'on', 'at', 'of', 'by', 'for', 'to', 'with', 'from', 'as', 'into', 'out', 'off', 'up', 'down',
+const IRREGULAR_PLURALS: Record<string, string> = {
+  child: 'children',
+  man: 'men',
+  woman: 'women',
+  person: 'people',
+  foot: 'feet',
+  tooth: 'teeth',
+  mouse: 'mice',
+  goose: 'geese',
+  ox: 'oxen',
+  leaf: 'leaves',
+  knife: 'knives',
+  life: 'lives',
+  wife: 'wives',
+  wolf: 'wolves',
+  shelf: 'shelves',
+  half: 'halves',
+  calf: 'calves',
+  loaf: 'loaves',
+  thief: 'thieves',
+  tomato: 'tomatoes',
+  potato: 'potatoes',
+  hero: 'heroes',
+  deer: 'deer',
+  sheep: 'sheep',
+  fish: 'fish',
+  analysis: 'analyses',
+  basis: 'bases',
+  crisis: 'crises',
+  phenomenon: 'phenomena',
+  criterion: 'criteria',
+};
+
+const UNCOUNTABLE_NOUNS = new Set([
+  'information', 'advice', 'news', 'furniture', 'equipment', 'knowledge', 'weather', 'homework',
+  'housework', 'luggage', 'baggage', 'music', 'water', 'milk', 'money', 'bread', 'rice', 'sugar',
+  'salt', 'air', 'traffic', 'software', 'hardware', 'evidence', 'research', 'progress', 'health',
+  'wealth', 'fun', 'luck', 'humour', 'humor', 'happiness', 'sadness', 'patience', 'courage',
+  'energy', 'electricity', 'pollution', 'garbage', 'rubbish', 'trash', 'clothing', 'jewelry',
+  'machinery', 'scenery', 'poetry', 'vocabulary', 'fun', 'work',
 ]);
 
-/**
- * 规则推导常见动词/名词词形变化
- */
-export function deriveInflections(word: string): WordInflections {
-  const norm = normalizeText(word);
-  if (IRREGULAR_VERBS[norm]) {
-    return { ...IRREGULAR_VERBS[norm] };
+const IRREGULAR_ADJ_ADV: Record<string, { comparative: string; superlative: string }> = {
+  good: { comparative: 'better', superlative: 'best' },
+  well: { comparative: 'better', superlative: 'best' },
+  bad: { comparative: 'worse', superlative: 'worst' },
+  badly: { comparative: 'worse', superlative: 'worst' },
+  ill: { comparative: 'worse', superlative: 'worst' },
+  many: { comparative: 'more', superlative: 'most' },
+  much: { comparative: 'more', superlative: 'most' },
+  little: { comparative: 'less', superlative: 'least' },
+  far: { comparative: 'farther', superlative: 'farthest' },
+  old: { comparative: 'older', superlative: 'oldest' },
+};
+
+const NON_GRADABLE_ADJ_ADV = new Set([
+  'dead', 'alive', 'daily', 'weekly', 'monthly', 'yearly', 'annual', 'main', 'only', 'wooden',
+  'golden', 'national', 'international', 'local', 'global', 'digital', 'electronic', 'public',
+  'private', 'single', 'double', 'married', 'pregnant', 'unique', 'perfect', 'entire', 'whole',
+  'here', 'there', 'now', 'then', 'today', 'tomorrow', 'yesterday', 'always', 'never', 'often',
+  'sometimes', 'usually', 'already', 'still', 'yet', 'too', 'also', 'very', 'quite', 'almost',
+  'just', 'only', 'even', 'really', 'actually', 'however', 'therefore', 'instead', 'perhaps',
+  'maybe', 'probably', 'especially', 'particularly', 'finally', 'suddenly',
+]);
+
+function countHeuristicSyllables(word: string): number {
+  const clean = word.toLowerCase().replace(/[^a-z]/g, '');
+  if (clean.length <= 3) return 1;
+  const trimmed = clean.replace(/(?:[^laeiouy]es|ed|[^laeiouy]e)$/, '').replace(/^y/, '');
+  const groups = trimmed.match(/[aeiouy]{1,2}/g);
+  return Math.max(1, groups ? groups.length : 1);
+}
+
+function deriveNounPlural(norm: string): string | undefined {
+  if (UNCOUNTABLE_NOUNS.has(norm)) return undefined;
+  if (IRREGULAR_PLURALS[norm]) return IRREGULAR_PLURALS[norm];
+  if (norm.endsWith('y') && !/[aeiou]y$/.test(norm)) {
+    return norm.slice(0, -1) + 'ies';
   }
-  if (norm.includes(' ')) {
-    const parts = norm.split(/\s+/);
-    const first = parts[0];
-    if (NON_VERB_PHRASE_PREFIXES.has(first)) {
-      return {};
-    }
-    const rest = parts.slice(1).join(' ');
-    const firstInf = deriveInflections(first);
+  if (/(s|sh|ch|x|z)$/.test(norm)) {
+    return norm + 'es';
+  }
+  return norm + 's';
+}
+
+function deriveVerbForms(norm: string): Pick<
+  WordInflections,
+  'thirdPerson' | 'presentParticiple' | 'pastTense' | 'pastParticiple'
+> {
+  if (IRREGULAR_VERBS[norm]) {
+    const irr = IRREGULAR_VERBS[norm];
     return {
-      thirdPerson: firstInf.thirdPerson ? `${firstInf.thirdPerson} ${rest}` : undefined,
-      presentParticiple: firstInf.presentParticiple ? `${firstInf.presentParticiple} ${rest}` : undefined,
-      pastTense: firstInf.pastTense ? `${firstInf.pastTense} ${rest}` : undefined,
-      pastParticiple: firstInf.pastParticiple ? `${firstInf.pastParticiple} ${rest}` : undefined,
+      thirdPerson: irr.thirdPerson,
+      presentParticiple: irr.presentParticiple,
+      pastTense: irr.pastTense,
+      pastParticiple: irr.pastParticiple,
     };
   }
 
-  let plural: string | undefined;
-  let thirdPerson: string | undefined;
-  let presentParticiple: string | undefined;
-  let pastTense: string | undefined;
-  let pastParticiple: string | undefined;
-
+  let thirdPerson: string;
   if (norm.endsWith('y') && !/[aeiou]y$/.test(norm)) {
-    plural = norm.slice(0, -1) + 'ies';
-    thirdPerson = plural;
-  } else if (/(s|sh|ch|x|z)$/.test(norm)) {
-    plural = norm + 'es';
-    thirdPerson = plural;
+    thirdPerson = norm.slice(0, -1) + 'ies';
+  } else if (/(s|sh|ch|x|z|o)$/.test(norm)) {
+    thirdPerson = norm + 'es';
   } else {
-    plural = norm + 's';
-    thirdPerson = plural;
+    thirdPerson = norm + 's';
   }
 
+  let presentParticiple: string;
   if (norm.endsWith('ie')) {
     presentParticiple = norm.slice(0, -2) + 'ying';
   } else if (norm.endsWith('e') && !/(ee|oe|ye)$/.test(norm)) {
     presentParticiple = norm.slice(0, -1) + 'ing';
-  } else if (/[^aeiou][aeiou][^aeiouwxy]$/.test(norm) && norm.length <= 4) {
+  } else if (/^[^aeiou]*[aeiou][^aeiouwxy]$/.test(norm) && norm.length <= 4) {
     presentParticiple = norm + norm.slice(-1) + 'ing';
   } else {
     presentParticiple = norm + 'ing';
   }
 
+  let pastTense: string;
   if (norm.endsWith('e')) {
     pastTense = norm + 'd';
-    pastParticiple = norm + 'd';
   } else if (norm.endsWith('y') && !/[aeiou]y$/.test(norm)) {
     pastTense = norm.slice(0, -1) + 'ied';
-    pastParticiple = pastTense;
-  } else if (/[^aeiou][aeiou][^aeiouwxy]$/.test(norm) && norm.length <= 4) {
+  } else if (/^[^aeiou]*[aeiou][^aeiouwxy]$/.test(norm) && norm.length <= 4) {
     pastTense = norm + norm.slice(-1) + 'ed';
-    pastParticiple = pastTense;
   } else {
     pastTense = norm + 'ed';
-    pastParticiple = pastTense;
   }
 
   return {
-    plural,
     thirdPerson,
     presentParticiple,
     pastTense,
-    pastParticiple,
+    pastParticiple: pastTense,
   };
+}
+
+function deriveAdjAdvForms(
+  norm: string
+): Pick<WordInflections, 'comparative' | 'superlative'> {
+  if (NON_GRADABLE_ADJ_ADV.has(norm)) return {};
+  if (IRREGULAR_ADJ_ADV[norm]) {
+    return { ...IRREGULAR_ADJ_ADV[norm] };
+  }
+
+  const syllables = countHeuristicSyllables(norm);
+  // 仅对单音节词及以 -y / -ow / -le / -er 结尾的双音节形容词/副词推导 -er/-est 形态
+  const isSyntheticTwoSyllable =
+    syllables === 2 &&
+    ((norm.endsWith('y') && !norm.endsWith('ly')) ||
+      norm === 'early' ||
+      norm.endsWith('ow') ||
+      norm.endsWith('le') ||
+      norm.endsWith('er'));
+
+  if (syllables > 1 && !isSyntheticTwoSyllable) {
+    return {};
+  }
+
+  if (norm.endsWith('e')) {
+    return { comparative: `${norm}r`, superlative: `${norm}st` };
+  }
+  if (norm.endsWith('y') && !/[aeiou]y$/.test(norm)) {
+    const stem = norm.slice(0, -1);
+    return { comparative: `${stem}ier`, superlative: `${stem}iest` };
+  }
+  if (/^[^aeiou]*[aeiou][^aeiouwxy]$/.test(norm) && norm.length <= 4) {
+    const doubled = norm + norm.slice(-1);
+    return { comparative: `${doubled}er`, superlative: `${doubled}est` };
+  }
+  return { comparative: `${norm}er`, superlative: `${norm}est` };
+}
+
+/**
+ * 解析有道词典权威词形变化字段 (ec.word[0].wfs)
+ */
+export function parseYoudaoWfs(wfs: any): WordInflections {
+  if (!Array.isArray(wfs)) return {};
+
+  const NAME_TO_KEY: Record<string, keyof WordInflections> = {
+    复数: 'plural',
+    第三人称单数: 'thirdPerson',
+    现在分词: 'presentParticiple',
+    过去式: 'pastTense',
+    过去分词: 'pastParticiple',
+    比较级: 'comparative',
+    最高级: 'superlative',
+  };
+
+  const result: WordInflections = {};
+  for (const item of wfs) {
+    const name = item?.wf?.name?.trim();
+    const rawVal = item?.wf?.value?.trim();
+    if (!name || !rawVal) continue;
+    const key = NAME_TO_KEY[name];
+    if (!key) continue;
+
+    // 若存在多变体如 "was或were" / "got/gotten"，取首个标准英文形式
+    const primary = rawVal
+      .split(/[或/,，;；]/)[0]
+      .replace(/[^a-zA-Z\s'-]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    if (primary) {
+      result[key] = primary;
+    }
+  }
+  return result;
+}
+
+/**
+ * 严格按词性推导词形变化：
+ * - 动词：第三人称单数、现在分词、过去式、过去分词
+ * - 可数名词：复数
+ * - 形容词/副词：比较级、最高级
+ * - 介词/连词/代词/非动词短语：返回空对象 {}
+ */
+export function deriveInflections(word: string, meanings?: WordMeaning[]): WordInflections {
+  const norm = normalizeText(word);
+  if (!norm) return {};
+
+  if (norm.includes(' ')) {
+    if (!isVerbPhrase(norm, meanings)) {
+      return {};
+    }
+    const parts = norm.split(/\s+/);
+    const first = parts[0];
+    const rest = parts.slice(1).join(' ');
+    const firstVerb = deriveVerbForms(first);
+    return {
+      thirdPerson: firstVerb.thirdPerson ? `${firstVerb.thirdPerson} ${rest}` : undefined,
+      presentParticiple: firstVerb.presentParticiple ? `${firstVerb.presentParticiple} ${rest}` : undefined,
+      pastTense: firstVerb.pastTense ? `${firstVerb.pastTense} ${rest}` : undefined,
+      pastParticiple: firstVerb.pastParticiple ? `${firstVerb.pastParticiple} ${rest}` : undefined,
+    };
+  }
+
+  const posFlags = extractPosFlags(meanings);
+
+  // 有明确词性时，严格按词性按需生成对应变形
+  if (posFlags.hasKnownPos) {
+    const result: WordInflections = {};
+    if (posFlags.hasNoun && !posFlags.hasUncountableOnly) {
+      const plural = deriveNounPlural(norm);
+      if (plural) result.plural = plural;
+    }
+    if (posFlags.hasVerb) {
+      Object.assign(result, deriveVerbForms(norm));
+    }
+    if (posFlags.hasAdj || posFlags.hasAdv) {
+      Object.assign(result, deriveAdjAdvForms(norm));
+    }
+    return result;
+  }
+
+  // 无词性输入时（如离线无词典兜底）：仅匹配已知不规则表，不盲目给非动词套用过去式/分词
+  if (IRREGULAR_VERBS[norm]) {
+    return { ...IRREGULAR_VERBS[norm] };
+  }
+  if (IRREGULAR_ADJ_ADV[norm]) {
+    return { ...IRREGULAR_ADJ_ADV[norm] };
+  }
+  if (IRREGULAR_PLURALS[norm]) {
+    return { plural: IRREGULAR_PLURALS[norm] };
+  }
+  return {};
 }
 
 export type EnrichedWordResult = Omit<
@@ -300,12 +497,15 @@ export async function enrichWord(rawText: string, aiBinding?: any): Promise<Enri
   let audioUkUrl = `/api/speech/tts?text=${encodeURIComponent(text)}&accent=uk`;
   let meanings: WordMeaning[] = [];
   let etymology = '';
-  let inflections: WordInflections = deriveInflections(text);
+  let youdaoInflections: WordInflections = {};
+  let hasYoudaoEcEntry = false;
+  let aiInflections: WordInflections = {};
+  let rawExamples: Array<{ en: string; zh: string }> = [];
   let homophones: string[] = COMMON_HOMOPHONE_MAP[normalizedText] || [];
   let examples: WordExample[] = [];
   let tags: string[] = [];
 
-  // 1. 首选：从有道中英权威词典接口拉取地道中文释义、词源词根、真声音标及双语例句
+  // 1. 首选：从有道中英权威词典接口拉取地道中文释义、权威词形变化(wfs)、词源词根、真声音标及双语例句
   try {
     const youdaoUrl = `https://dict.youdao.com/jsonapi?q=${encodeURIComponent(normalizedText)}`;
     const ydResp = await fetch(youdaoUrl, {
@@ -323,12 +523,15 @@ export async function enrichWord(rawText: string, aiBinding?: any): Promise<Enri
       const ydRels = data?.rel_word?.rels;
       etymology = formatYoudaoEtymology(ydEtym, ydRels);
 
-      // 提取音标
+      // 提取音标、词性与权威词形变化 (wfs)
       const ec = data?.ec;
       if (ec?.word && ec.word[0]) {
+        hasYoudaoEcEntry = true;
         const w = ec.word[0];
         if (w.usphone) phoneticUs = `/${w.usphone}/`;
         if (w.ukphone) phoneticUk = `/${w.ukphone}/`;
+
+        youdaoInflections = parseYoudaoWfs(w.wfs);
 
         // 提取中文释义 (支持 n. 词性与短语冒号释义拆分)
         if (Array.isArray(w.trs)) {
@@ -374,19 +577,14 @@ export async function enrichWord(rawText: string, aiBinding?: any): Promise<Enri
         tags = ec.exam_type.filter((t: string) => typeof t === 'string');
       }
 
-      // 提取高质量双语中英例句 (支持单词及词组)
+      // 暂存高质量双语中英例句，待词形变化确定后精准匹配句中变形
       const blngPairs = data?.blng_sents_part?.['sentence-pair'];
       if (Array.isArray(blngPairs)) {
         for (const pair of blngPairs.slice(0, 3)) {
           const en = pair.sentence || pair['sentence-eng']?.replace(/<[^>]+>/g, '');
           const zh = pair['sentence-translation'];
           if (en && zh && hasChinese(zh) && !isPlaceholderExample(zh)) {
-            const matchedTarget = findTargetInSentence(en, text, inflections);
-            examples.push({
-              en: en.trim(),
-              zh: zh.trim(),
-              targetInSentence: matchedTarget,
-            });
+            rawExamples.push({ en: en.trim(), zh: zh.trim() });
           }
         }
       }
@@ -458,7 +656,12 @@ Output valid JSON only with keys:
 - phoneticUs: string like "/.../"
 - meanings: array of { pos: string, zh: string } where zh MUST be Simplified Chinese
 - etymology: string in Simplified Chinese explaining word roots/affixes (or phrase core word root & structure)
-- inflections: { plural, thirdPerson, presentParticiple, pastTense, pastParticiple, comparative, superlative }
+- inflections: ONLY include forms valid for the word's actual part of speech!
+  * Verb (v./vt./vi.): thirdPerson, presentParticiple, pastTense, pastParticiple ONLY.
+  * Countable noun (n.): plural ONLY (omit if uncountable such as "information").
+  * Gradable adjective/adverb (adj./adv.): comparative, superlative ONLY.
+  * Prepositions, conjunctions, pronouns, non-verb phrases: return {}.
+  * NEVER invent verb tenses for nouns/adjectives/adverbs, and omit inapplicable keys.
 - homophones: array of strings of valid homophones (e.g. right -> ["write"])
 - examples: array of { en: string, zh: string, targetInSentence: string } where zh MUST be fluent Chinese translation of the sentence, targetInSentence is the exact form in 'en'.
 DO NOT return any markdown formatting.`;
@@ -477,20 +680,22 @@ DO NOT return any markdown formatting.`;
           const validAiMeanings = parsed.meanings.filter(
             (m: any) => m && hasChinese(m.zh) && !isPlaceholderMeaning(m.zh)
           );
-          if (validAiMeanings.length > 0) {
+          if (validAiMeanings.length > 0 && meanings.length === 0) {
             meanings = validAiMeanings;
           }
         }
         if (!etymology && typeof parsed.etymology === 'string' && hasChinese(parsed.etymology)) {
           etymology = parsed.etymology.trim();
         }
-        if (parsed.inflections) inflections = { ...inflections, ...parsed.inflections };
+        if (parsed.inflections && typeof parsed.inflections === 'object') {
+          aiInflections = parsed.inflections;
+        }
         if (Array.isArray(parsed.homophones)) homophones = parsed.homophones;
         if (Array.isArray(parsed.examples)) {
           const validAiExamples = parsed.examples.filter(
             (e: any) => e && e.en && hasChinese(e.zh) && !isPlaceholderExample(e.zh)
           );
-          if (validAiExamples.length > 0) {
+          if (validAiExamples.length > 0 && rawExamples.length === 0) {
             examples = validAiExamples;
           }
         }
@@ -504,6 +709,31 @@ DO NOT return any markdown formatting.`;
   meanings = meanings.filter((m) => hasChinese(m.zh) && !isPlaceholderMeaning(m.zh));
   if (meanings.length === 0) {
     meanings = [{ pos: isPhrase ? 'phr.' : 'n./v.', zh: '（暂无中文释义，请手动输入）' }];
+  }
+
+  // 按词性精准合成词形变化：有道权威 wfs > AI 补全 > 按词性规则推导，最后统一经 POS 守卫过滤
+  const hasYoudaoWfs = Object.keys(youdaoInflections).length > 0;
+  const hasAiInflections = Object.keys(aiInflections).length > 0;
+  let inflections: WordInflections;
+
+  if (hasYoudaoWfs) {
+    inflections = { ...aiInflections, ...youdaoInflections };
+  } else if (hasAiInflections) {
+    inflections = { ...aiInflections };
+  } else if (isPhrase || !hasYoudaoEcEntry || Object.keys(deriveInflections(text, meanings)).length > 0) {
+    inflections = deriveInflections(text, meanings);
+  } else {
+    inflections = {};
+  }
+  inflections = filterInflectionsByPos(text, inflections, meanings);
+
+  // 使用最终确定的词形变化为有道例句精准匹配挖空目标词
+  if (rawExamples.length > 0) {
+    examples = rawExamples.map((pair) => ({
+      en: pair.en,
+      zh: pair.zh,
+      targetInSentence: findTargetInSentence(pair.en, text, inflections),
+    }));
   }
 
   if (!etymology || !hasChinese(etymology)) {

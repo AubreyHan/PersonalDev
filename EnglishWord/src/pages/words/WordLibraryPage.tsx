@@ -13,6 +13,7 @@ import { useStudyStore } from '../../stores/useStudyStore';
 import { useReviewStore } from '../../stores/useReviewStore';
 import { playWordAudio } from '../../db/audioCache';
 import { isWordDueForReview, getTodayDateStr, addDays } from '@shared/ebbinghaus';
+import { filterInflectionsByPos } from '@shared/inflections';
 import {
   Library,
   Plus,
@@ -209,7 +210,7 @@ export const WordLibraryPage: React.FC = () => {
     setFormAudioUkUrl(word.audioUkUrl || '');
     setFormMeanings(word.meanings.length > 0 ? word.meanings.map((m) => ({ ...m })) : [{ pos: 'n.', zh: '' }]);
     setFormEtymology(word.etymology || '');
-    setFormInflections({ ...(word.inflections || {}) });
+    setFormInflections(filterInflectionsByPos(word.text, word.inflections, word.meanings));
     setFormHomophonesInput((word.homophones || []).join(', '));
     setFormTagsInput((word.tags || []).join(', '));
     setFormExamples(
@@ -696,22 +697,26 @@ export const WordLibraryPage: React.FC = () => {
                   </div>
                 )}
 
-                {/* 词形变化预览 */}
-                {Object.values(w.inflections || {}).some((v) => typeof v === 'string' && v.trim()) && (
-                  <div className="mt-3 flex flex-wrap gap-1">
-                    {Object.entries(w.inflections).map(
-                      ([k, v]) =>
-                        typeof v === 'string' && v.trim() ? (
-                          <span
-                            key={k}
-                            className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-mono"
-                          >
-                            {v}
-                          </span>
-                        ) : null
-                    )}
-                  </div>
-                )}
+                {/* 词形变化预览（按词性过滤） */}
+                {(() => {
+                  const posInflections = filterInflectionsByPos(w.text, w.inflections, w.meanings);
+                  const entries = Object.entries(posInflections).filter(
+                    ([, v]) => typeof v === 'string' && v.trim()
+                  );
+                  if (entries.length === 0) return null;
+                  return (
+                    <div className="mt-3 flex flex-wrap gap-1">
+                      {entries.map(([k, v]) => (
+                        <span
+                          key={k}
+                          className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-mono"
+                        >
+                          {v}
+                        </span>
+                      ))}
+                    </div>
+                  );
+                })()}
 
                 {/* 双语例句展示 */}
                 {w.examples.length > 0 && (

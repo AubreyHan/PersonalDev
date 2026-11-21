@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import {
   mergeWordInflections,
+  filterInflectionsByPos,
+  extractPosFlags,
   tokenizeIntoSlots,
   groupTokensByWord,
   normalizeText,
@@ -58,6 +60,71 @@ describe('shared/inflections', () => {
       { labels: ['第三人称单数'], form: 'cuts' },
       { labels: ['现在分词'], form: 'cutting' },
     ]);
+  });
+
+  it('should strictly filter inflections by part of speech (and never misclassify adv. as v.)', () => {
+    const advFlags = extractPosFlags([{ pos: 'adv.', zh: '迅速地' }]);
+    expect(advFlags.hasAdv).toBe(true);
+    expect(advFlags.hasVerb).toBe(false);
+
+    // Noun should keep only plural and strip bogus verb/adj forms
+    const nounFiltered = filterInflectionsByPos(
+      'apple',
+      {
+        plural: 'apples',
+        thirdPerson: 'apples',
+        presentParticiple: 'appling',
+        pastTense: 'appled',
+        pastParticiple: 'appled',
+        comparative: 'appler',
+      },
+      [{ pos: 'n.', zh: '苹果' }]
+    );
+    expect(nounFiltered).toEqual({ plural: 'apples' });
+
+    // Adjective should keep only comparative/superlative and strip verb/plural forms
+    const adjMerged = mergeWordInflections(
+      'happy',
+      {
+        plural: 'happies',
+        presentParticiple: 'happying',
+        pastTense: 'happied',
+        comparative: 'happier',
+        superlative: 'happiest',
+      },
+      [{ pos: 'adj.', zh: '快乐的' }]
+    );
+    expect(adjMerged).toEqual([
+      { labels: ['比较级'], form: 'happier' },
+      { labels: ['最高级'], form: 'happiest' },
+    ]);
+
+    // Preposition/conjunction should have no inflections
+    expect(
+      filterInflectionsByPos(
+        'because',
+        { plural: 'becauses', pastTense: 'becaused', presentParticiple: 'becausing' },
+        [{ pos: 'conj.', zh: '因为' }]
+      )
+    ).toEqual({});
+
+    // Verb-only word should strip plural and comparative
+    expect(
+      filterInflectionsByPos(
+        'predict',
+        { plural: 'predicts', thirdPerson: 'predicts', pastTense: 'predicted', comparative: 'more predict' },
+        [{ pos: 'vt.', zh: '预测' }]
+      )
+    ).toEqual({ thirdPerson: 'predicts', pastTense: 'predicted' });
+
+    // Non-verb phrase should strip all inflections
+    expect(
+      filterInflectionsByPos(
+        'high school',
+        { pastTense: 'highed school', presentParticiple: 'highing school' },
+        [{ pos: 'phr.', zh: '高中' }]
+      )
+    ).toEqual({});
   });
 
   it('should tokenize word and phrases into slots', () => {

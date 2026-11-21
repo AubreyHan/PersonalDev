@@ -2948,6 +2948,362 @@ var INFLECTION_META = [
 var INFLECTION_LABEL_MAP = Object.fromEntries(
   INFLECTION_META.map((m) => [m.key, m.label])
 );
+var VERB_POS_TOKENS = /* @__PURE__ */ new Set(["v", "vt", "vi", "verb", "aux", "aux.v", "v.aux", "modal"]);
+var NOUN_POS_TOKENS = /* @__PURE__ */ new Set(["n", "noun", "cn", "un"]);
+var ADJ_POS_TOKENS = /* @__PURE__ */ new Set(["adj", "a", "adjective"]);
+var ADV_POS_TOKENS = /* @__PURE__ */ new Set(["adv", "ad", "adverb"]);
+var PHRASE_POS_TOKENS = /* @__PURE__ */ new Set(["phr", "phrase", "idiom"]);
+var OTHER_POS_TOKENS = /* @__PURE__ */ new Set([
+  "prep",
+  "conj",
+  "pron",
+  "int",
+  "interj",
+  "art",
+  "num",
+  "det",
+  "abbr",
+  "pref",
+  "suf"
+]);
+var NON_VERB_PHRASE_PREFIXES = /* @__PURE__ */ new Set([
+  "a",
+  "an",
+  "the",
+  "in",
+  "on",
+  "at",
+  "of",
+  "by",
+  "for",
+  "to",
+  "with",
+  "from",
+  "as",
+  "into",
+  "out",
+  "off",
+  "up",
+  "down",
+  "over",
+  "under",
+  "about",
+  "after",
+  "before",
+  "between",
+  "through",
+  "without",
+  "within",
+  "more",
+  "most",
+  "very",
+  "too",
+  "so",
+  "such",
+  "no",
+  "not",
+  "all",
+  "every",
+  "each",
+  "some",
+  "any",
+  "good",
+  "bad",
+  "high",
+  "low",
+  "new",
+  "old",
+  "big",
+  "small",
+  "long",
+  "short",
+  "first",
+  "last",
+  "next",
+  "other",
+  "same",
+  "one",
+  "two",
+  "this",
+  "that",
+  "these",
+  "those",
+  "my",
+  "your",
+  "his",
+  "her",
+  "its",
+  "our",
+  "their"
+]);
+var COMMON_VERB_PHRASE_LEADS = /* @__PURE__ */ new Set([
+  "be",
+  "have",
+  "do",
+  "go",
+  "run",
+  "give",
+  "take",
+  "write",
+  "see",
+  "eat",
+  "make",
+  "come",
+  "get",
+  "know",
+  "think",
+  "buy",
+  "bring",
+  "catch",
+  "teach",
+  "speak",
+  "break",
+  "choose",
+  "keep",
+  "leave",
+  "feel",
+  "find",
+  "lose",
+  "pay",
+  "say",
+  "sell",
+  "send",
+  "spend",
+  "stand",
+  "tell",
+  "understand",
+  "win",
+  "put",
+  "cut",
+  "read",
+  "hear",
+  "meet",
+  "sit",
+  "sleep",
+  "wear",
+  "fly",
+  "draw",
+  "grow",
+  "throw",
+  "begin",
+  "drink",
+  "sing",
+  "swim",
+  "look",
+  "turn",
+  "set",
+  "call",
+  "carry",
+  "check",
+  "clean",
+  "clear",
+  "close",
+  "count",
+  "deal",
+  "depend",
+  "die",
+  "dress",
+  "drop",
+  "end",
+  "fall",
+  "figure",
+  "fill",
+  "focus",
+  "follow",
+  "hand",
+  "hang",
+  "head",
+  "help",
+  "hold",
+  "hurry",
+  "join",
+  "jump",
+  "knock",
+  "laugh",
+  "lay",
+  "lead",
+  "let",
+  "lie",
+  "listen",
+  "live",
+  "lock",
+  "log",
+  "mix",
+  "move",
+  "open",
+  "pass",
+  "pick",
+  "play",
+  "point",
+  "pull",
+  "push",
+  "reach",
+  "refer",
+  "relate",
+  "rely",
+  "reply",
+  "respond",
+  "result",
+  "ring",
+  "rise",
+  "save",
+  "search",
+  "share",
+  "show",
+  "shut",
+  "sign",
+  "slow",
+  "sort",
+  "start",
+  "stay",
+  "step",
+  "stick",
+  "stop",
+  "suffer",
+  "switch",
+  "talk",
+  "tear",
+  "try",
+  "use",
+  "wait",
+  "wake",
+  "walk",
+  "wash",
+  "watch",
+  "wipe",
+  "work",
+  "worry",
+  "agree",
+  "adapt",
+  "adjust",
+  "apply",
+  "belong",
+  "care",
+  "consist",
+  "contribute",
+  "devote",
+  "insist",
+  "lead",
+  "object",
+  "prefer",
+  "prepare",
+  "prevent",
+  "protect",
+  "provide",
+  "remind"
+]);
+function extractPosFlags(meanings) {
+  const flags = {
+    hasVerb: false,
+    hasNoun: false,
+    hasUncountableOnly: false,
+    hasAdj: false,
+    hasAdv: false,
+    hasPhrase: false,
+    hasKnownPos: false
+  };
+  if (!Array.isArray(meanings) || meanings.length === 0) {
+    return flags;
+  }
+  let hasCountableOrGenericNoun = false;
+  let hasUncountableNoun = false;
+  let hasOther = false;
+  for (const m of meanings) {
+    if (!m || typeof m.pos !== "string") continue;
+    const zh = typeof m.zh === "string" ? m.zh : "";
+    if (zh.includes("\u6682\u65E0\u4E2D\u6587") || zh.includes("\u8BF7\u624B\u52A8\u8F93\u5165") || zh.includes("\u8BF7\u7F16\u8F91")) {
+      continue;
+    }
+    const tokens = m.pos.toLowerCase().split(/[/,&\s;；]+/).map((t) => t.replace(/\.+$/, "").trim()).filter(Boolean);
+    for (const token of tokens) {
+      if (VERB_POS_TOKENS.has(token)) {
+        flags.hasVerb = true;
+      } else if (NOUN_POS_TOKENS.has(token)) {
+        flags.hasNoun = true;
+        if (token === "un") {
+          hasUncountableNoun = true;
+        } else {
+          hasCountableOrGenericNoun = true;
+        }
+      } else if (ADJ_POS_TOKENS.has(token)) {
+        flags.hasAdj = true;
+      } else if (ADV_POS_TOKENS.has(token)) {
+        flags.hasAdv = true;
+      } else if (PHRASE_POS_TOKENS.has(token)) {
+        flags.hasPhrase = true;
+      } else if (OTHER_POS_TOKENS.has(token)) {
+        hasOther = true;
+      }
+    }
+  }
+  flags.hasUncountableOnly = hasUncountableNoun && !hasCountableOrGenericNoun;
+  flags.hasKnownPos = flags.hasVerb || flags.hasNoun || flags.hasAdj || flags.hasAdv || flags.hasPhrase || hasOther;
+  return flags;
+}
+function isVerbPhrase(phrase, meanings) {
+  const norm = normalizeText(phrase);
+  if (!norm.includes(" ")) return false;
+  const firstWord = norm.split(/\s+/)[0];
+  if (!firstWord || NON_VERB_PHRASE_PREFIXES.has(firstWord)) {
+    return false;
+  }
+  const posFlags = extractPosFlags(meanings);
+  if (posFlags.hasVerb) return true;
+  return COMMON_VERB_PHRASE_LEADS.has(firstWord);
+}
+function cleanInflectionValue(raw2) {
+  if (typeof raw2 !== "string") return void 0;
+  const trimmed = raw2.trim().replace(/\s+/g, " ");
+  if (!trimmed) return void 0;
+  const lower = trimmed.toLowerCase();
+  if (lower === "none" || lower === "n/a" || lower === "null" || lower === "-" || lower === "\u65E0") {
+    return void 0;
+  }
+  if (!/[a-zA-Z]/.test(trimmed)) return void 0;
+  return trimmed;
+}
+function filterInflectionsByPos(baseText, inflections, meanings) {
+  if (!inflections) return {};
+  const normBase = normalizeText(baseText);
+  const isPhrase = normBase.includes(" ");
+  const posFlags = extractPosFlags(meanings);
+  const allowedKeys = /* @__PURE__ */ new Set();
+  if (isPhrase) {
+    if (isVerbPhrase(normBase, meanings)) {
+      allowedKeys.add("thirdPerson");
+      allowedKeys.add("presentParticiple");
+      allowedKeys.add("pastTense");
+      allowedKeys.add("pastParticiple");
+    }
+  } else if (posFlags.hasKnownPos) {
+    if (posFlags.hasNoun && !posFlags.hasUncountableOnly) {
+      allowedKeys.add("plural");
+    }
+    if (posFlags.hasVerb) {
+      allowedKeys.add("thirdPerson");
+      allowedKeys.add("presentParticiple");
+      allowedKeys.add("pastTense");
+      allowedKeys.add("pastParticiple");
+    }
+    if (posFlags.hasAdj || posFlags.hasAdv) {
+      allowedKeys.add("comparative");
+      allowedKeys.add("superlative");
+    }
+  } else {
+    for (const { key } of INFLECTION_META) {
+      allowedKeys.add(key);
+    }
+  }
+  const filtered = {};
+  for (const { key } of INFLECTION_META) {
+    if (!allowedKeys.has(key)) continue;
+    const cleaned = cleanInflectionValue(inflections[key]);
+    if (cleaned) {
+      filtered[key] = cleaned;
+    }
+  }
+  return filtered;
+}
 
 // shared/etymology.ts
 var PHRASE_FUNCTION_WORDS = /* @__PURE__ */ new Set([
@@ -3422,90 +3778,320 @@ function heuristicSyllableSplit(word) {
     return `${p1}${p2}\xB7${p3}${p4}`;
   });
 }
-var NON_VERB_PHRASE_PREFIXES = /* @__PURE__ */ new Set([
-  "a",
-  "an",
-  "the",
-  "in",
-  "on",
-  "at",
-  "of",
-  "by",
-  "for",
-  "to",
-  "with",
-  "from",
-  "as",
-  "into",
-  "out",
-  "off",
-  "up",
-  "down"
+var IRREGULAR_PLURALS = {
+  child: "children",
+  man: "men",
+  woman: "women",
+  person: "people",
+  foot: "feet",
+  tooth: "teeth",
+  mouse: "mice",
+  goose: "geese",
+  ox: "oxen",
+  leaf: "leaves",
+  knife: "knives",
+  life: "lives",
+  wife: "wives",
+  wolf: "wolves",
+  shelf: "shelves",
+  half: "halves",
+  calf: "calves",
+  loaf: "loaves",
+  thief: "thieves",
+  tomato: "tomatoes",
+  potato: "potatoes",
+  hero: "heroes",
+  deer: "deer",
+  sheep: "sheep",
+  fish: "fish",
+  analysis: "analyses",
+  basis: "bases",
+  crisis: "crises",
+  phenomenon: "phenomena",
+  criterion: "criteria"
+};
+var UNCOUNTABLE_NOUNS = /* @__PURE__ */ new Set([
+  "information",
+  "advice",
+  "news",
+  "furniture",
+  "equipment",
+  "knowledge",
+  "weather",
+  "homework",
+  "housework",
+  "luggage",
+  "baggage",
+  "music",
+  "water",
+  "milk",
+  "money",
+  "bread",
+  "rice",
+  "sugar",
+  "salt",
+  "air",
+  "traffic",
+  "software",
+  "hardware",
+  "evidence",
+  "research",
+  "progress",
+  "health",
+  "wealth",
+  "fun",
+  "luck",
+  "humour",
+  "humor",
+  "happiness",
+  "sadness",
+  "patience",
+  "courage",
+  "energy",
+  "electricity",
+  "pollution",
+  "garbage",
+  "rubbish",
+  "trash",
+  "clothing",
+  "jewelry",
+  "machinery",
+  "scenery",
+  "poetry",
+  "vocabulary",
+  "fun",
+  "work"
 ]);
-function deriveInflections(word) {
-  const norm = normalizeText(word);
-  if (IRREGULAR_VERBS[norm]) {
-    return { ...IRREGULAR_VERBS[norm] };
+var IRREGULAR_ADJ_ADV = {
+  good: { comparative: "better", superlative: "best" },
+  well: { comparative: "better", superlative: "best" },
+  bad: { comparative: "worse", superlative: "worst" },
+  badly: { comparative: "worse", superlative: "worst" },
+  ill: { comparative: "worse", superlative: "worst" },
+  many: { comparative: "more", superlative: "most" },
+  much: { comparative: "more", superlative: "most" },
+  little: { comparative: "less", superlative: "least" },
+  far: { comparative: "farther", superlative: "farthest" },
+  old: { comparative: "older", superlative: "oldest" }
+};
+var NON_GRADABLE_ADJ_ADV = /* @__PURE__ */ new Set([
+  "dead",
+  "alive",
+  "daily",
+  "weekly",
+  "monthly",
+  "yearly",
+  "annual",
+  "main",
+  "only",
+  "wooden",
+  "golden",
+  "national",
+  "international",
+  "local",
+  "global",
+  "digital",
+  "electronic",
+  "public",
+  "private",
+  "single",
+  "double",
+  "married",
+  "pregnant",
+  "unique",
+  "perfect",
+  "entire",
+  "whole",
+  "here",
+  "there",
+  "now",
+  "then",
+  "today",
+  "tomorrow",
+  "yesterday",
+  "always",
+  "never",
+  "often",
+  "sometimes",
+  "usually",
+  "already",
+  "still",
+  "yet",
+  "too",
+  "also",
+  "very",
+  "quite",
+  "almost",
+  "just",
+  "only",
+  "even",
+  "really",
+  "actually",
+  "however",
+  "therefore",
+  "instead",
+  "perhaps",
+  "maybe",
+  "probably",
+  "especially",
+  "particularly",
+  "finally",
+  "suddenly"
+]);
+function countHeuristicSyllables(word) {
+  const clean = word.toLowerCase().replace(/[^a-z]/g, "");
+  if (clean.length <= 3) return 1;
+  const trimmed = clean.replace(/(?:[^laeiouy]es|ed|[^laeiouy]e)$/, "").replace(/^y/, "");
+  const groups = trimmed.match(/[aeiouy]{1,2}/g);
+  return Math.max(1, groups ? groups.length : 1);
+}
+function deriveNounPlural(norm) {
+  if (UNCOUNTABLE_NOUNS.has(norm)) return void 0;
+  if (IRREGULAR_PLURALS[norm]) return IRREGULAR_PLURALS[norm];
+  if (norm.endsWith("y") && !/[aeiou]y$/.test(norm)) {
+    return norm.slice(0, -1) + "ies";
   }
-  if (norm.includes(" ")) {
-    const parts = norm.split(/\s+/);
-    const first = parts[0];
-    if (NON_VERB_PHRASE_PREFIXES.has(first)) {
-      return {};
-    }
-    const rest = parts.slice(1).join(" ");
-    const firstInf = deriveInflections(first);
+  if (/(s|sh|ch|x|z)$/.test(norm)) {
+    return norm + "es";
+  }
+  return norm + "s";
+}
+function deriveVerbForms(norm) {
+  if (IRREGULAR_VERBS[norm]) {
+    const irr = IRREGULAR_VERBS[norm];
     return {
-      thirdPerson: firstInf.thirdPerson ? `${firstInf.thirdPerson} ${rest}` : void 0,
-      presentParticiple: firstInf.presentParticiple ? `${firstInf.presentParticiple} ${rest}` : void 0,
-      pastTense: firstInf.pastTense ? `${firstInf.pastTense} ${rest}` : void 0,
-      pastParticiple: firstInf.pastParticiple ? `${firstInf.pastParticiple} ${rest}` : void 0
+      thirdPerson: irr.thirdPerson,
+      presentParticiple: irr.presentParticiple,
+      pastTense: irr.pastTense,
+      pastParticiple: irr.pastParticiple
     };
   }
-  let plural;
   let thirdPerson;
-  let presentParticiple;
-  let pastTense;
-  let pastParticiple;
   if (norm.endsWith("y") && !/[aeiou]y$/.test(norm)) {
-    plural = norm.slice(0, -1) + "ies";
-    thirdPerson = plural;
-  } else if (/(s|sh|ch|x|z)$/.test(norm)) {
-    plural = norm + "es";
-    thirdPerson = plural;
+    thirdPerson = norm.slice(0, -1) + "ies";
+  } else if (/(s|sh|ch|x|z|o)$/.test(norm)) {
+    thirdPerson = norm + "es";
   } else {
-    plural = norm + "s";
-    thirdPerson = plural;
+    thirdPerson = norm + "s";
   }
+  let presentParticiple;
   if (norm.endsWith("ie")) {
     presentParticiple = norm.slice(0, -2) + "ying";
   } else if (norm.endsWith("e") && !/(ee|oe|ye)$/.test(norm)) {
     presentParticiple = norm.slice(0, -1) + "ing";
-  } else if (/[^aeiou][aeiou][^aeiouwxy]$/.test(norm) && norm.length <= 4) {
+  } else if (/^[^aeiou]*[aeiou][^aeiouwxy]$/.test(norm) && norm.length <= 4) {
     presentParticiple = norm + norm.slice(-1) + "ing";
   } else {
     presentParticiple = norm + "ing";
   }
+  let pastTense;
   if (norm.endsWith("e")) {
     pastTense = norm + "d";
-    pastParticiple = norm + "d";
   } else if (norm.endsWith("y") && !/[aeiou]y$/.test(norm)) {
     pastTense = norm.slice(0, -1) + "ied";
-    pastParticiple = pastTense;
-  } else if (/[^aeiou][aeiou][^aeiouwxy]$/.test(norm) && norm.length <= 4) {
+  } else if (/^[^aeiou]*[aeiou][^aeiouwxy]$/.test(norm) && norm.length <= 4) {
     pastTense = norm + norm.slice(-1) + "ed";
-    pastParticiple = pastTense;
   } else {
     pastTense = norm + "ed";
-    pastParticiple = pastTense;
   }
   return {
-    plural,
     thirdPerson,
     presentParticiple,
     pastTense,
-    pastParticiple
+    pastParticiple: pastTense
   };
+}
+function deriveAdjAdvForms(norm) {
+  if (NON_GRADABLE_ADJ_ADV.has(norm)) return {};
+  if (IRREGULAR_ADJ_ADV[norm]) {
+    return { ...IRREGULAR_ADJ_ADV[norm] };
+  }
+  const syllables = countHeuristicSyllables(norm);
+  const isSyntheticTwoSyllable = syllables === 2 && (norm.endsWith("y") && !norm.endsWith("ly") || norm === "early" || norm.endsWith("ow") || norm.endsWith("le") || norm.endsWith("er"));
+  if (syllables > 1 && !isSyntheticTwoSyllable) {
+    return {};
+  }
+  if (norm.endsWith("e")) {
+    return { comparative: `${norm}r`, superlative: `${norm}st` };
+  }
+  if (norm.endsWith("y") && !/[aeiou]y$/.test(norm)) {
+    const stem = norm.slice(0, -1);
+    return { comparative: `${stem}ier`, superlative: `${stem}iest` };
+  }
+  if (/^[^aeiou]*[aeiou][^aeiouwxy]$/.test(norm) && norm.length <= 4) {
+    const doubled = norm + norm.slice(-1);
+    return { comparative: `${doubled}er`, superlative: `${doubled}est` };
+  }
+  return { comparative: `${norm}er`, superlative: `${norm}est` };
+}
+function parseYoudaoWfs(wfs) {
+  if (!Array.isArray(wfs)) return {};
+  const NAME_TO_KEY = {
+    \u590D\u6570: "plural",
+    \u7B2C\u4E09\u4EBA\u79F0\u5355\u6570: "thirdPerson",
+    \u73B0\u5728\u5206\u8BCD: "presentParticiple",
+    \u8FC7\u53BB\u5F0F: "pastTense",
+    \u8FC7\u53BB\u5206\u8BCD: "pastParticiple",
+    \u6BD4\u8F83\u7EA7: "comparative",
+    \u6700\u9AD8\u7EA7: "superlative"
+  };
+  const result = {};
+  for (const item of wfs) {
+    const name = item?.wf?.name?.trim();
+    const rawVal = item?.wf?.value?.trim();
+    if (!name || !rawVal) continue;
+    const key = NAME_TO_KEY[name];
+    if (!key) continue;
+    const primary = rawVal.split(/[或/,，;；]/)[0].replace(/[^a-zA-Z\s'-]/g, "").replace(/\s+/g, " ").trim();
+    if (primary) {
+      result[key] = primary;
+    }
+  }
+  return result;
+}
+function deriveInflections(word, meanings) {
+  const norm = normalizeText(word);
+  if (!norm) return {};
+  if (norm.includes(" ")) {
+    if (!isVerbPhrase(norm, meanings)) {
+      return {};
+    }
+    const parts = norm.split(/\s+/);
+    const first = parts[0];
+    const rest = parts.slice(1).join(" ");
+    const firstVerb = deriveVerbForms(first);
+    return {
+      thirdPerson: firstVerb.thirdPerson ? `${firstVerb.thirdPerson} ${rest}` : void 0,
+      presentParticiple: firstVerb.presentParticiple ? `${firstVerb.presentParticiple} ${rest}` : void 0,
+      pastTense: firstVerb.pastTense ? `${firstVerb.pastTense} ${rest}` : void 0,
+      pastParticiple: firstVerb.pastParticiple ? `${firstVerb.pastParticiple} ${rest}` : void 0
+    };
+  }
+  const posFlags = extractPosFlags(meanings);
+  if (posFlags.hasKnownPos) {
+    const result = {};
+    if (posFlags.hasNoun && !posFlags.hasUncountableOnly) {
+      const plural = deriveNounPlural(norm);
+      if (plural) result.plural = plural;
+    }
+    if (posFlags.hasVerb) {
+      Object.assign(result, deriveVerbForms(norm));
+    }
+    if (posFlags.hasAdj || posFlags.hasAdv) {
+      Object.assign(result, deriveAdjAdvForms(norm));
+    }
+    return result;
+  }
+  if (IRREGULAR_VERBS[norm]) {
+    return { ...IRREGULAR_VERBS[norm] };
+  }
+  if (IRREGULAR_ADJ_ADV[norm]) {
+    return { ...IRREGULAR_ADJ_ADV[norm] };
+  }
+  if (IRREGULAR_PLURALS[norm]) {
+    return { plural: IRREGULAR_PLURALS[norm] };
+  }
+  return {};
 }
 function findTargetInSentence(sentence, targetText, inflections) {
   const candidates = [
@@ -3539,7 +4125,10 @@ async function enrichWord(rawText, aiBinding) {
   let audioUkUrl = `/api/speech/tts?text=${encodeURIComponent(text)}&accent=uk`;
   let meanings = [];
   let etymology = "";
-  let inflections = deriveInflections(text);
+  let youdaoInflections = {};
+  let hasYoudaoEcEntry = false;
+  let aiInflections = {};
+  let rawExamples = [];
   let homophones = COMMON_HOMOPHONE_MAP[normalizedText] || [];
   let examples = [];
   let tags = [];
@@ -3558,9 +4147,11 @@ async function enrichWord(rawText, aiBinding) {
       etymology = formatYoudaoEtymology(ydEtym, ydRels);
       const ec = data?.ec;
       if (ec?.word && ec.word[0]) {
+        hasYoudaoEcEntry = true;
         const w = ec.word[0];
         if (w.usphone) phoneticUs = `/${w.usphone}/`;
         if (w.ukphone) phoneticUk = `/${w.ukphone}/`;
+        youdaoInflections = parseYoudaoWfs(w.wfs);
         if (Array.isArray(w.trs)) {
           for (const trGroup of w.trs) {
             for (const tr of trGroup.tr || []) {
@@ -3605,12 +4196,7 @@ async function enrichWord(rawText, aiBinding) {
           const en = pair.sentence || pair["sentence-eng"]?.replace(/<[^>]+>/g, "");
           const zh = pair["sentence-translation"];
           if (en && zh && hasChinese(zh) && !isPlaceholderExample(zh)) {
-            const matchedTarget = findTargetInSentence(en, text, inflections);
-            examples.push({
-              en: en.trim(),
-              zh: zh.trim(),
-              targetInSentence: matchedTarget
-            });
+            rawExamples.push({ en: en.trim(), zh: zh.trim() });
           }
         }
       }
@@ -3673,7 +4259,12 @@ Output valid JSON only with keys:
 - phoneticUs: string like "/.../"
 - meanings: array of { pos: string, zh: string } where zh MUST be Simplified Chinese
 - etymology: string in Simplified Chinese explaining word roots/affixes (or phrase core word root & structure)
-- inflections: { plural, thirdPerson, presentParticiple, pastTense, pastParticiple, comparative, superlative }
+- inflections: ONLY include forms valid for the word's actual part of speech!
+  * Verb (v./vt./vi.): thirdPerson, presentParticiple, pastTense, pastParticiple ONLY.
+  * Countable noun (n.): plural ONLY (omit if uncountable such as "information").
+  * Gradable adjective/adverb (adj./adv.): comparative, superlative ONLY.
+  * Prepositions, conjunctions, pronouns, non-verb phrases: return {}.
+  * NEVER invent verb tenses for nouns/adjectives/adverbs, and omit inapplicable keys.
 - homophones: array of strings of valid homophones (e.g. right -> ["write"])
 - examples: array of { en: string, zh: string, targetInSentence: string } where zh MUST be fluent Chinese translation of the sentence, targetInSentence is the exact form in 'en'.
 DO NOT return any markdown formatting.`;
@@ -3690,20 +4281,22 @@ DO NOT return any markdown formatting.`;
           const validAiMeanings = parsed.meanings.filter(
             (m) => m && hasChinese(m.zh) && !isPlaceholderMeaning(m.zh)
           );
-          if (validAiMeanings.length > 0) {
+          if (validAiMeanings.length > 0 && meanings.length === 0) {
             meanings = validAiMeanings;
           }
         }
         if (!etymology && typeof parsed.etymology === "string" && hasChinese(parsed.etymology)) {
           etymology = parsed.etymology.trim();
         }
-        if (parsed.inflections) inflections = { ...inflections, ...parsed.inflections };
+        if (parsed.inflections && typeof parsed.inflections === "object") {
+          aiInflections = parsed.inflections;
+        }
         if (Array.isArray(parsed.homophones)) homophones = parsed.homophones;
         if (Array.isArray(parsed.examples)) {
           const validAiExamples = parsed.examples.filter(
             (e) => e && e.en && hasChinese(e.zh) && !isPlaceholderExample(e.zh)
           );
-          if (validAiExamples.length > 0) {
+          if (validAiExamples.length > 0 && rawExamples.length === 0) {
             examples = validAiExamples;
           }
         }
@@ -3714,6 +4307,26 @@ DO NOT return any markdown formatting.`;
   meanings = meanings.filter((m) => hasChinese(m.zh) && !isPlaceholderMeaning(m.zh));
   if (meanings.length === 0) {
     meanings = [{ pos: isPhrase ? "phr." : "n./v.", zh: "\uFF08\u6682\u65E0\u4E2D\u6587\u91CA\u4E49\uFF0C\u8BF7\u624B\u52A8\u8F93\u5165\uFF09" }];
+  }
+  const hasYoudaoWfs = Object.keys(youdaoInflections).length > 0;
+  const hasAiInflections = Object.keys(aiInflections).length > 0;
+  let inflections;
+  if (hasYoudaoWfs) {
+    inflections = { ...aiInflections, ...youdaoInflections };
+  } else if (hasAiInflections) {
+    inflections = { ...aiInflections };
+  } else if (isPhrase || !hasYoudaoEcEntry || Object.keys(deriveInflections(text, meanings)).length > 0) {
+    inflections = deriveInflections(text, meanings);
+  } else {
+    inflections = {};
+  }
+  inflections = filterInflectionsByPos(text, inflections, meanings);
+  if (rawExamples.length > 0) {
+    examples = rawExamples.map((pair) => ({
+      en: pair.en,
+      zh: pair.zh,
+      targetInSentence: findTargetInSentence(pair.en, text, inflections)
+    }));
   }
   if (!etymology || !hasChinese(etymology)) {
     etymology = analyzeWordMorphology(text);
