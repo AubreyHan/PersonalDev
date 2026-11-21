@@ -23,6 +23,35 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
   return (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition || null;
 }
 
+/**
+ * 判断是否为 Safari / iOS WebKit 内核：
+ * 在 Safari / iOS 上同时启动 MediaRecorder 与 webkitSpeechRecognition 会抢占麦克风音频会话，
+ * 导致 MediaRecorder 被迫中断或采集 0 字节（误报录音时长太短）。
+ */
+function isSafariOrIOS(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  const isIOS = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const isSafari = /Safari/i.test(ua) && !/Chrome|Chromium|CriOS|Edg|OPR|Firefox|FxiOS/i.test(ua);
+  return isIOS || isSafari;
+}
+
+function createCompatibleMediaRecorder(stream: MediaStream): MediaRecorder {
+  if (typeof MediaRecorder !== 'undefined' && typeof MediaRecorder.isTypeSupported === 'function') {
+    if (MediaRecorder.isTypeSupported('audio/webm;codecs=opus')) {
+      try {
+        return new MediaRecorder(stream, {
+          mimeType: 'audio/webm;codecs=opus',
+          audioBitsPerSecond: 32000,
+        });
+      } catch {
+        // 降级默认构造
+      }
+    }
+  }
+  return new MediaRecorder(stream);
+}
+
 interface StepPronunciationProps {
   word: WordItem;
   mode: 'study' | 'review';
