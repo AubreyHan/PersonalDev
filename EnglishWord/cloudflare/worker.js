@@ -4913,6 +4913,11 @@ function levenshteinDistance(s1, s2) {
   }
   return dp[m][n];
 }
+function extractEnglishSpeechText(rawText) {
+  if (!rawText || typeof rawText !== "string") return "";
+  const cleaned = rawText.replace(/[^a-zA-Z0-9\s'-]/g, " ").replace(/\s+/g, " ").trim();
+  return /[a-zA-Z]/.test(cleaned) ? cleaned : "";
+}
 function evaluatePronunciationSimilarity(targetText, recognizedText) {
   const cleanTarget = normalizeText(targetText).replace(/[-']/g, " ").replace(/[^a-z0-9\s]/g, "").replace(/\s+/g, " ").trim();
   const cleanRecognized = normalizeText(recognizedText).replace(/[-']/g, " ").replace(/[^a-z0-9\s]/g, "").replace(/\s+/g, " ").trim();
@@ -4970,16 +4975,32 @@ speechRouter.get("/tts", async (c) => {
   }
 });
 var WHISPER_TIMEOUT_MS = 5500;
-async function runWhisperWithTimeout(ai, audioBytes, timeoutMs = WHISPER_TIMEOUT_MS) {
+function decodeBase64ToBytes(audioBase64) {
+  const binaryString = atob(audioBase64);
+  const bytes = new Array(binaryString.length);
+  for (let i = 0; i < binaryString.length; i++) {
+    bytes[i] = binaryString.charCodeAt(i);
+  }
+  return bytes;
+}
+async function runEnglishWhisperWithTimeout(ai, audioBase64, timeoutMs = WHISPER_TIMEOUT_MS) {
   let timer;
   const timeoutPromise = new Promise((resolve) => {
     timer = setTimeout(() => resolve("TIMEOUT"), timeoutMs);
   });
   const runModel = async () => {
     try {
-      return await ai.run("@cf/openai/whisper-tiny-en", { audio: audioBytes });
+      return await ai.run("@cf/openai/whisper-large-v3-turbo", {
+        audio: audioBase64,
+        language: "en",
+        task: "transcribe",
+        vad_filter: true,
+        condition_on_previous_text: false,
+        initial_prompt: "English vocabulary pronunciation practice."
+      });
     } catch {
-      return await ai.run("@cf/openai/whisper", { audio: audioBytes });
+      const bytes = decodeBase64ToBytes(audioBase64);
+      return await ai.run("@cf/openai/whisper-tiny-en", { audio: bytes });
     }
   };
   try {
@@ -5001,34 +5022,26 @@ speechRouter.post("/evaluate", authMiddleware, async (c) => {
   if (!targetText || typeof targetText !== "string") {
     return c.json({ error: "BAD_REQUEST", message: "targetText is required" }, 400);
   }
-  let recognized = "";
+  let rawRecognized = "";
   let whisperExecuted = false;
   let whisperTimedOut = false;
   if (audioBase64 && typeof audioBase64 === "string" && c.env.AI && typeof c.env.AI.run === "function") {
-    try {
-      const binaryString = atob(audioBase64);
-      const bytes = new Array(binaryString.length);
-      for (let i = 0; i < binaryString.length; i++) {
-        bytes[i] = binaryString.charCodeAt(i);
-      }
-      const whisperRes = await runWhisperWithTimeout(c.env.AI, bytes);
-      whisperExecuted = whisperRes.executed;
-      whisperTimedOut = whisperRes.timedOut;
-      recognized = whisperRes.text;
-    } catch {
-      whisperExecuted = false;
-    }
+    const whisperRes = await runEnglishWhisperWithTimeout(c.env.AI, audioBase64);
+    whisperExecuted = whisperRes.executed;
+    whisperTimedOut = whisperRes.timedOut;
+    rawRecognized = whisperRes.text;
   }
   if (!whisperExecuted && typeof recognizedTextFallback === "string") {
-    recognized = recognizedTextFallback.trim();
+    rawRecognized = recognizedTextFallback.trim();
   }
+  const recognized = extractEnglishSpeechText(rawRecognized);
   if (!recognized) {
     return c.json({
       recognizedText: "",
       score: 0,
       isAccurate: false,
       timedOut: whisperTimedOut,
-      feedback: whisperTimedOut ? "\u4E91\u7AEF Whisper \u670D\u52A1\u54CD\u5E94\u8D85\u65F6\uFF0C\u8BF7\u91CD\u8BD5\u6216\u5F00\u542F\u53F3\u4E0A\u89D2\u300C\u9759\u97F3\u6A21\u5F0F\u300D\u7EE7\u7EED\u5B66\u4E60" : "\u672A\u68C0\u6D4B\u5230\u6E05\u6670\u8BED\u97F3\uFF0C\u8BF7\u9760\u8FD1\u9EA6\u514B\u98CE\u6E05\u6670\u6717\u8BFB\u540E\u518D\u8BD5"
+      feedback: whisperTimedOut ? "\u4E91\u7AEF Whisper \u670D\u52A1\u54CD\u5E94\u8D85\u65F6\uFF0C\u8BF7\u91CD\u8BD5\u6216\u5F00\u542F\u53F3\u4E0A\u89D2\u300C\u9759\u97F3\u6A21\u5F0F\u300D\u7EE7\u7EED\u5B66\u4E60" : rawRecognized ? "\u672A\u68C0\u6D4B\u5230\u6E05\u6670\u82F1\u6587\u53D1\u97F3\uFF08\u5DF2\u5FFD\u7565\u975E\u82F1\u6587\u5E72\u6270\uFF09\uFF0C\u8BF7\u7528\u82F1\u8BED\u6E05\u6670\u6717\u8BFB\u76EE\u6807\u8BCD\u6761" : "\u672A\u68C0\u6D4B\u5230\u6E05\u6670\u82F1\u6587\u8BED\u97F3\uFF0C\u8BF7\u9760\u8FD1\u9EA6\u514B\u98CE\u6E05\u6670\u6717\u8BFB\u540E\u518D\u8BD5"
     });
   }
   const result = evaluatePronunciationSimilarity(targetText, recognized);
