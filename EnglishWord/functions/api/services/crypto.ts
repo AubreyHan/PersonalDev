@@ -59,6 +59,18 @@ export async function hashPassword(password: string): Promise<string> {
 }
 
 /**
+ * 常量时间字符串比较，降低时序侧信道风险
+ */
+function timingSafeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+/**
  * 校验明文密码是否与存储的 salt:hash 匹配
  */
 export async function verifyPassword(password: string, storedHash: string): Promise<boolean> {
@@ -66,6 +78,8 @@ export async function verifyPassword(password: string, storedHash: string): Prom
   if (parts.length !== 2) return false;
 
   const [saltHex, expectedHashHex] = parts;
+  if (!saltHex || saltHex.length % 2 !== 0 || !expectedHashHex) return false;
+
   const salt = hexToBuffer(saltHex);
   const enc = new TextEncoder();
 
@@ -89,20 +103,60 @@ export async function verifyPassword(password: string, storedHash: string): Prom
   );
 
   const actualHashHex = bufferToHex(derivedBits);
-  return actualHashHex === expectedHashHex;
+  return timingSafeEqual(actualHashHex, expectedHashHex);
 }
 
-const DEFAULT_JWT_SECRET = 'english-word-dev-secret-key-32chars-min!!';
+const DEFAULT_DEV_JWT_SECRET = 'english-word-dev-secret-key-32chars-min!!';
+let hasWarnedMissingJwtSecret = false;
+
+/**
+ * 判断请求是否来自本地开发环境
+ */
+export function isLocalRequestUrl(requestUrl?: string): boolean {
+  if (!requestUrl) return true;
+  try {
+    const { hostname } = new URL(requestUrl);
+    return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1' || hostname === '[::1]';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 解析并校验 JWT 密钥：生产环境必须配置 JWT_SECRET，禁止静默回退到开发密钥
+ */
+export function resolveJwtSecret(
+  secret?: string,
+  options: { allowDevFallback?: boolean } = {}
+): string {
+  const trimmed = typeof secret === 'string' ? secret.trim() : '';
+  if (trimmed) {
+    return trimmed;
+  }
+
+  const allowDevFallback = options.allowDevFallback ?? true;
+  if (!allowDevFallback) {
+    throw new Error('JWT_SECRET environment variable is required in production');
+  }
+
+  if (!hasWarnedMissingJwtSecret) {
+    hasWarnedMissingJwtSecret = true;
+    console.warn('[Security] JWT_SECRET is not set; using development fallback secret for localhost only.');
+  }
+  return DEFAULT_DEV_JWT_SECRET;
+}
 
 /**
  * 签发 JWT
  */
 export async function signJwt(
   payload: Record<string, unknown>,
-  secret: string = DEFAULT_JWT_SECRET,
-  expiresIn: string = '7d'
+  secret?: string,
+  expiresIn: string = '7d',
+  options?: { allowDevFallback?: boolean }
 ): Promise<string> {
-  const secretKey = new TextEncoder().encode(secret || DEFAULT_JWT_SECRET);
+  const resolvedSecret = resolveJwtSecret(secret, options);
+  const secretKey = new TextEncoder().encode(resolvedSecret);
   return new SignJWT(payload)
     .setProtectedHeader({ alg: 'HS256' })
     .setIssuedAt()
@@ -115,10 +169,12 @@ export async function signJwt(
  */
 export async function verifyJwt<T = Record<string, unknown>>(
   token: string,
-  secret: string = DEFAULT_JWT_SECRET
+  secret?: string,
+  options?: { allowDevFallback?: boolean }
 ): Promise<T | null> {
+  const resolvedSecret = resolveJwtSecret(secret, options);
   try {
-    const secretKey = new TextEncoder().encode(secret || DEFAULT_JWT_SECRET);
+    const secretKey = new TextEncoder().encode(resolvedSecret);
     const { payload } = await jwtVerify(token, secretKey);
     return payload as unknown as T;
   } catch {

@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { hashPassword, verifyPassword, signJwt } from '../services/crypto';
+import { hashPassword, verifyPassword, signJwt, isLocalRequestUrl } from '../services/crypto';
 import { authMiddleware } from '../middleware/auth';
 import type { Env, HonoVariables } from '../types';
 
@@ -72,7 +72,17 @@ authRouter.post('/login', async (c) => {
     role: (user.role === 'admin' ? 'admin' : 'user') as 'admin' | 'user',
   };
 
-  const token = await signJwt(authUser, c.env.JWT_SECRET);
+  let token: string;
+  try {
+    token = await signJwt(authUser, c.env.JWT_SECRET, '7d', {
+      allowDevFallback: isLocalRequestUrl(c.req.url),
+    });
+  } catch {
+    return c.json(
+      { error: 'SERVER_CONFIG_ERROR', message: '服务端未正确配置 JWT_SECRET，请联系管理员' },
+      500
+    );
+  }
 
   return c.json({
     token,

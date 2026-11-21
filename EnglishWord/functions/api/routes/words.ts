@@ -92,13 +92,14 @@ wordsRouter.post('/enrich', async (c) => {
 });
 
 /**
- * 获取当前用户的个人词库列表
+ * 获取当前用户的个人词库列表（支持关键词、标签及添加日期 YYYY-MM-DD 筛选）
  */
 wordsRouter.get('/', async (c) => {
   const db = c.env.DB;
   const user = c.get('user')!;
   const query = c.req.query('q')?.trim().toLowerCase();
   const tag = c.req.query('tag')?.trim();
+  const dateFilter = c.req.query('date')?.trim();
 
   let sql = 'SELECT * FROM user_words WHERE user_id = ?';
   const params: any[] = [user.id];
@@ -116,7 +117,11 @@ wordsRouter.get('/', async (c) => {
   sql += ' ORDER BY created_at DESC';
 
   const rows = await db.prepare(sql).bind(...params).all<any>();
-  const words: WordItem[] = rows.results.map(mapRowToWordItem);
+  let words: WordItem[] = rows.results.map(mapRowToWordItem);
+
+  if (dateFilter && /^\d{4}-\d{2}-\d{2}$/.test(dateFilter)) {
+    words = words.filter((w) => getTodayDateStr(new Date(w.createdAt)) === dateFilter);
+  }
 
   return c.json({ words });
 });

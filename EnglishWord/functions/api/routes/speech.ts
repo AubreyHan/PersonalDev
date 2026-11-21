@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import { evaluatePronunciationSimilarity } from '../../../shared/phonetics';
+import { authMiddleware } from '../middleware/auth';
 import type { Env, HonoVariables } from '../types';
 
 export const speechRouter = new Hono<{ Bindings: Env; Variables: HonoVariables }>();
@@ -44,10 +45,10 @@ speechRouter.get('/tts', async (c) => {
 });
 
 /**
- * 跟读发音评测接口 (Cloudflare Workers AI Whisper + 音素评分)
+ * 跟读发音评测接口 (Cloudflare Workers AI Whisper + 音素评分，需要登录鉴权以防止 AI 额度被未授权滥用)
  * 严格区分“Whisper 执行后未识别到语音(返回 0 分)”与“本地无 AI 绑定时显式传入文本转写”
  */
-speechRouter.post('/evaluate', async (c) => {
+speechRouter.post('/evaluate', authMiddleware, async (c) => {
   const body = await c.req.json().catch(() => ({}));
   const { targetText, recognizedTextFallback, audioBase64 } = body;
 
