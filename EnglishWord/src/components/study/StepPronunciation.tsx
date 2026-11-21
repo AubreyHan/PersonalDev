@@ -50,20 +50,32 @@ export const StepPronunciation: React.FC<StepPronunciationProps> = ({
   const [evaluating, setEvaluating] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [lastScore, setLastScore] = useState<number | null>(null);
+  const [showSilentFallbackCta, setShowSilentFallbackCta] = useState(false);
   const [studentAudioUrl, setStudentAudioUrl] = useState<string | null>(null);
   const [isSilentMode, setIsSilentMode] = useState(false);
 
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const speechRecognitionRef = useRef<BrowserSpeechRecognition | null>(null);
   const localTranscriptRef = useRef<string>('');
+  const localBestScoreRef = useRef<number>(-1);
   const audioChunksRef = useRef<Blob[]>([]);
   const recordStartTimeRef = useRef<number>(0);
   const maxDurationTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const studentAudioUrlRef = useRef<string | null>(null);
+  const evalAbortControllerRef = useRef<AbortController | null>(null);
 
   const hasLocalSpeechRecognition = Boolean(getSpeechRecognitionCtor());
 
+  const cancelInFlightEvaluation = () => {
+    if (evalAbortControllerRef.current) {
+      evalAbortControllerRef.current.abort();
+      evalAbortControllerRef.current = null;
+    }
+    setEvaluating(false);
+  };
+
   useEffect(() => {
+    cancelInFlightEvaluation();
     setPassCount(initialPassCount);
     setUpgradedToThree(forceThreePasses);
     if (studentAudioUrlRef.current) {
@@ -71,9 +83,11 @@ export const StepPronunciation: React.FC<StepPronunciationProps> = ({
       studentAudioUrlRef.current = null;
     }
     localTranscriptRef.current = '';
+    localBestScoreRef.current = -1;
     setStudentAudioUrl(null);
     setFeedback(null);
     setLastScore(null);
+    setShowSilentFallbackCta(false);
     playWordAudio(word.audioUsUrl, word.text);
   }, [word, initialPassCount]);
 
@@ -85,6 +99,7 @@ export const StepPronunciation: React.FC<StepPronunciationProps> = ({
 
   useEffect(() => {
     return () => {
+      cancelInFlightEvaluation();
       if (maxDurationTimerRef.current) clearTimeout(maxDurationTimerRef.current);
       if (studentAudioUrlRef.current) {
         URL.revokeObjectURL(studentAudioUrlRef.current);
@@ -116,6 +131,7 @@ export const StepPronunciation: React.FC<StepPronunciationProps> = ({
 
   const startLocalRecognition = () => {
     localTranscriptRef.current = '';
+    localBestScoreRef.current = -1;
     const Ctor = getSpeechRecognitionCtor();
     if (!Ctor) return;
 
@@ -124,19 +140,36 @@ export const StepPronunciation: React.FC<StepPronunciationProps> = ({
       recognition.lang = 'en-US';
       recognition.continuous = false;
       recognition.interimResults = true;
-      recognition.maxAlternatives = 3;
+      recognition.maxAlternatives = 5;
 
       recognition.onresult = (event: any) => {
-        const transcripts: string[] = [];
+        // 遍历所有候选转写结果，择优匹配目标词（显著提升单词/同音词识别率）
+        const candidates: string[] = [];
         for (let i = 0; i < event.results.length; i++) {
           const result = event.results[i];
-          if (result?.[0]?.transcript) {
-            transcripts.push(result[0].transcript);
+          if (!result) continue;
+          for (let altIdx = 0; altIdx < result.length; altIdx++) {
+            const altText = result[altIdx]?.transcript?.trim();
+            if (altText) candidates.push(altText);
           }
         }
-        const combined = transcripts.join(' ').trim();
-        if (combined) {
-          localTranscriptRef.current = combined;
+
+        // 同时拼接最新完整句用于多词词组匹配
+        const combinedPrimary: string[] = [];
+        for (let i = 0; i < event.results.length; i++) {
+          const first = event.results[i]?.[0]?.transcript?.trim();
+          if (first) combinedPrimary.push(first);
+        }
+        if (combinedPrimary.length > 1) {
+          candidates.push(combinedPrimary.join(' '));
+        }
+
+        for (const cand of candidates) {
+          const sim = evaluatePronunciationSimilarity(word.text, cand);
+          if (sim.score > localBestScoreRef.current) {
+            localBestScoreRef.current = sim.score;
+            localTranscriptRef.current = cand;
+          }
         }
       };
 
@@ -166,12 +199,28 @@ export const StepPronunciation: React.FC<StepPronunciationProps> = ({
   const startRecording = async () => {
     if (evaluating) return;
     setFeedback(null);
+    setShowSilentFallbackCta(false);
     audioChunksRef.current = [];
     localTranscriptRef.current = '';
+    localBestScoreRef.current = -1;
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const recorder = new MediaRecorder(stream);
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          channelCount: 1,
+          echoCancellation: true,
+          noiseSuppression: true,
+        },
+      });
+
+      let recorder: MediaRecorder;
+      try {
+        // 使用低码率语音编码（24kbps），将音频体积缩小 4 倍以上，显著加快云端上传与 Whisper 解码速度
+        recorder = new MediaRecorder(stream, { audioBitsPerSecond: 24000 });
+      } catch {
+        recorder = new MediaRecorder(stream);
+      }
+
       mediaRecorderRef.current = recorder;
       recordStartTimeRef.current = Date.now();
 
@@ -197,8 +246,11 @@ export const StepPronunciation: React.FC<StepPronunciationProps> = ({
         studentAudioUrlRef.current = objUrl;
         setStudentAudioUrl(objUrl);
 
-        // 等待 120ms 让浏览器 SpeechRecognition 完成尾音转写回调
-        await new Promise((resolve) => setTimeout(resolve, 120));
+        // 等待最多 220ms 让浏览器本地 SpeechRecognition 完成尾音转写；若已命中直接跳过等待
+        if (hasLocalSpeechRecognition && localBestScoreRef.current < 80) {
+          await new Promise((resolve) => setTimeout(resolve, 220));
+        }
+
         await evaluateAudio(audioBlob, localTranscriptRef.current.trim());
       };
 
@@ -212,6 +264,7 @@ export const StepPronunciation: React.FC<StepPronunciationProps> = ({
       }, 8000);
     } catch {
       stopLocalRecognition();
+      setShowSilentFallbackCta(true);
       setFeedback('未能获取麦克风权限，您可开启右上角「静音模式」完成学习');
     }
   };
@@ -227,6 +280,7 @@ export const StepPronunciation: React.FC<StepPronunciationProps> = ({
   const handleScoreResult = (score: number, msg: string) => {
     setLastScore(score);
     setFeedback(msg);
+    setShowSilentFallbackCta(false);
 
     if (score >= 80) {
       const nextCount = passCount + 1;
@@ -248,10 +302,12 @@ export const StepPronunciation: React.FC<StepPronunciationProps> = ({
   const evaluateLocally = (localTranscript: string, sourceLabel: string) => {
     if (!localTranscript) {
       if (hasLocalSpeechRecognition) {
+        setShowSilentFallbackCta(true);
         handleScoreResult(0, `${sourceLabel}未检测到清晰语音，请靠近麦克风清晰朗读或开启「静音模式」`);
       } else {
         setLastScore(0);
-        setFeedback('当前浏览器离线不支持本地语音识别，请联网使用 Whisper 评测或开启右上角「静音模式」');
+        setShowSilentFallbackCta(true);
+        setFeedback('当前浏览器离线不支持本地语音识别，请联网使用云端评测或开启「静音模式」继续');
       }
       return;
     }
@@ -264,14 +320,25 @@ export const StepPronunciation: React.FC<StepPronunciationProps> = ({
   };
 
   const evaluateAudio = async (blob: Blob, localTranscript: string) => {
-    setEvaluating(true);
+    // 极速通道：若浏览器本地语音识别已清晰命中 (>= 80 分)，立即通过，无需苦等云端 Whisper
+    if (localTranscript) {
+      const localSim = evaluatePronunciationSimilarity(word.text, localTranscript);
+      if (localSim.isAccurate) {
+        handleScoreResult(localSim.score, `发音非常标准！（识别为 "${localTranscript}"）`);
+        return;
+      }
+    }
 
-    // 离线双模兜底：优先使用浏览器本地 SpeechRecognition + 音素相似度评分
+    // 离线双模兜底：使用浏览器本地 SpeechRecognition + 音素相似度评分
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      setEvaluating(false);
       evaluateLocally(localTranscript, '离线语音评测：');
       return;
     }
+
+    setEvaluating(true);
+    const controller = new AbortController();
+    evalAbortControllerRef.current = controller;
+    const timeoutId = setTimeout(() => controller.abort(), 6500);
 
     const reader = new FileReader();
     reader.onloadend = async () => {
@@ -279,28 +346,55 @@ export const StepPronunciation: React.FC<StepPronunciationProps> = ({
         const base64Audio = (reader.result as string)?.split(',')[1] || '';
         const res = await apiRequest('/api/speech/evaluate', {
           method: 'POST',
+          signal: controller.signal,
           body: JSON.stringify({
             targetText: word.text,
             audioBase64: base64Audio,
             recognizedTextFallback: localTranscript || undefined,
           }),
         });
+
+        if (res.timedOut) {
+          if (localTranscript) {
+            evaluateLocally(localTranscript, '本地语音降级评测：');
+          } else {
+            setLastScore(0);
+            setShowSilentFallbackCta(true);
+            setFeedback('云端 Whisper 服务响应较慢已超时，您可重试或切换「静音模式」直接继续');
+          }
+          return;
+        }
+
         const recognizedSuffix =
           res.recognizedText && !res.isAccurate ? `（识别为 "${res.recognizedText}"）` : '';
         handleScoreResult(res.score ?? 0, `${res.feedback || '评测完成'}${recognizedSuffix}`);
-      } catch {
-        // 云端评测请求失败时，若本地语音识别已有结果则无缝降级本地评测
+      } catch (err: any) {
+        const isAbort = err?.name === 'AbortError' || controller.signal.aborted;
+        // 云端评测超时或请求失败时，若本地语音识别已有结果则无缝降级本地评测
         if (localTranscript) {
           evaluateLocally(localTranscript, '本地语音降级评测：');
         } else {
           setLastScore(0);
-          setFeedback('云端语音评测暂时不可用，请重试或开启右上角「静音模式」');
+          setShowSilentFallbackCta(true);
+          setFeedback(
+            isAbort
+              ? '云端 Whisper 服务响应超时（超过 6.5 秒），请重试或切换「静音模式」继续学习'
+              : '云端语音评测暂时不可用，请重试或开启「静音模式」继续学习'
+          );
         }
       } finally {
+        clearTimeout(timeoutId);
+        if (evalAbortControllerRef.current === controller) {
+          evalAbortControllerRef.current = null;
+        }
         setEvaluating(false);
       }
     };
     reader.onerror = () => {
+      clearTimeout(timeoutId);
+      if (evalAbortControllerRef.current === controller) {
+        evalAbortControllerRef.current = null;
+      }
       setEvaluating(false);
       setLastScore(0);
       setFeedback('读取录音失败，请重试');
@@ -332,7 +426,13 @@ export const StepPronunciation: React.FC<StepPronunciationProps> = ({
         {/* 静音兜底开关 */}
         <button
           type="button"
-          onClick={() => setIsSilentMode(!isSilentMode)}
+          onClick={() => {
+            if (!isSilentMode) {
+              cancelInFlightEvaluation();
+              stopRecording();
+            }
+            setIsSilentMode(!isSilentMode);
+          }}
           className={`text-xs px-2.5 py-1 rounded-full border flex items-center gap-1 font-medium transition-colors whitespace-nowrap shrink-0 ${
             isSilentMode
               ? 'bg-amber-50 text-amber-700 border-amber-200'
@@ -404,23 +504,63 @@ export const StepPronunciation: React.FC<StepPronunciationProps> = ({
             </div>
             <p className="text-xs text-slate-400 select-none">
               {evaluating
-                ? '正在通过 Whisper 评测发音...'
+                ? '正在通过 Whisper 评测发音（最长等待 6 秒）...'
                 : isRecording
                 ? '正在录音...朗读完毕后再次点击结束评测'
                 : '点击麦克风开始跟读'}
             </p>
 
+            {/* 评测中允许随时取消或一键切换静音模式，杜绝卡死 */}
+            {evaluating && (
+              <div className="flex items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    cancelInFlightEvaluation();
+                    setFeedback('已取消等待，您可重新跟读或切换静音模式继续');
+                    setShowSilentFallbackCta(true);
+                  }}
+                  className="px-3 py-1 rounded-xl text-xs font-medium text-slate-500 bg-slate-100 hover:bg-slate-200 transition-colors"
+                >
+                  取消等待
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    cancelInFlightEvaluation();
+                    setIsSilentMode(true);
+                  }}
+                  className="px-3 py-1 rounded-xl text-xs font-semibold text-amber-700 bg-amber-50 hover:bg-amber-100 border border-amber-200 transition-colors"
+                >
+                  改用静音模式继续
+                </button>
+              </div>
+            )}
+
             {/* 反馈信息 */}
             {feedback && (
-              <div
-                className={`max-w-full break-words text-xs font-semibold py-1.5 px-3.5 rounded-2xl inline-block ${
-                  (lastScore ?? 0) >= 80
-                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                    : 'bg-amber-50 text-amber-700 border border-amber-200'
-                }`}
-              >
-                {feedback}
-                {lastScore !== null && lastScore > 0 ? ` (${lastScore}分)` : ''}
+              <div className="space-y-2">
+                <div
+                  className={`max-w-full break-words text-xs font-semibold py-1.5 px-3.5 rounded-2xl inline-block ${
+                    (lastScore ?? 0) >= 80
+                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                      : 'bg-amber-50 text-amber-700 border border-amber-200'
+                  }`}
+                >
+                  {feedback}
+                  {lastScore !== null && lastScore > 0 ? ` (${lastScore}分)` : ''}
+                </div>
+                {showSilentFallbackCta && (
+                  <div>
+                    <button
+                      type="button"
+                      onClick={() => setIsSilentMode(true)}
+                      className="px-4 py-1.5 rounded-xl text-xs font-semibold text-amber-800 bg-amber-100 hover:bg-amber-200 transition-colors"
+                    >
+                      一键切换静音模式继续下一步
+                    </button>
+                  </div>
+                )}
               </div>
             )}
 
