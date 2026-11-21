@@ -4356,6 +4356,32 @@ speechRouter.get("/tts", async (c) => {
     return c.text("Audio proxy error", 500);
   }
 });
+var WHISPER_TIMEOUT_MS = 5500;
+async function runWhisperWithTimeout(ai, audioBytes, timeoutMs = WHISPER_TIMEOUT_MS) {
+  let timer;
+  const timeoutPromise = new Promise((resolve) => {
+    timer = setTimeout(() => resolve("TIMEOUT"), timeoutMs);
+  });
+  const runModel = async () => {
+    try {
+      return await ai.run("@cf/openai/whisper-tiny-en", { audio: audioBytes });
+    } catch {
+      return await ai.run("@cf/openai/whisper", { audio: audioBytes });
+    }
+  };
+  try {
+    const raced = await Promise.race([runModel(), timeoutPromise]);
+    if (raced === "TIMEOUT") {
+      return { executed: false, timedOut: true, text: "" };
+    }
+    const text = typeof raced?.text === "string" ? raced.text.trim() : "";
+    return { executed: true, timedOut: false, text };
+  } catch {
+    return { executed: false, timedOut: false, text: "" };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
 speechRouter.post("/evaluate", authMiddleware, async (c) => {
   const body = await c.req.json().catch(() => ({}));
   const { targetText, recognizedTextFallback, audioBase64 } = body;
@@ -4364,18 +4390,18 @@ speechRouter.post("/evaluate", authMiddleware, async (c) => {
   }
   let recognized = "";
   let whisperExecuted = false;
+  let whisperTimedOut = false;
   if (audioBase64 && typeof audioBase64 === "string" && c.env.AI && typeof c.env.AI.run === "function") {
     try {
       const binaryString = atob(audioBase64);
-      const bytes = new Uint8Array(binaryString.length);
+      const bytes = new Array(binaryString.length);
       for (let i = 0; i < binaryString.length; i++) {
         bytes[i] = binaryString.charCodeAt(i);
       }
-      const whisperResp = await c.env.AI.run("@cf/openai/whisper", {
-        audio: [...bytes]
-      });
-      whisperExecuted = true;
-      recognized = typeof whisperResp?.text === "string" ? whisperResp.text.trim() : "";
+      const whisperRes = await runWhisperWithTimeout(c.env.AI, bytes);
+      whisperExecuted = whisperRes.executed;
+      whisperTimedOut = whisperRes.timedOut;
+      recognized = whisperRes.text;
     } catch {
       whisperExecuted = false;
     }
@@ -4388,7 +4414,8 @@ speechRouter.post("/evaluate", authMiddleware, async (c) => {
       recognizedText: "",
       score: 0,
       isAccurate: false,
-      feedback: "\u672A\u68C0\u6D4B\u5230\u6E05\u6670\u8BED\u97F3\uFF0C\u8BF7\u9760\u8FD1\u9EA6\u514B\u98CE\u6E05\u6670\u6717\u8BFB\u540E\u518D\u8BD5"
+      timedOut: whisperTimedOut,
+      feedback: whisperTimedOut ? "\u4E91\u7AEF Whisper \u670D\u52A1\u54CD\u5E94\u8D85\u65F6\uFF0C\u8BF7\u91CD\u8BD5\u6216\u5F00\u542F\u53F3\u4E0A\u89D2\u300C\u9759\u97F3\u6A21\u5F0F\u300D\u7EE7\u7EED\u5B66\u4E60" : "\u672A\u68C0\u6D4B\u5230\u6E05\u6670\u8BED\u97F3\uFF0C\u8BF7\u9760\u8FD1\u9EA6\u514B\u98CE\u6E05\u6670\u6717\u8BFB\u540E\u518D\u8BD5"
     });
   }
   const result = evaluatePronunciationSimilarity(targetText, recognized);
@@ -4396,6 +4423,7 @@ speechRouter.post("/evaluate", authMiddleware, async (c) => {
     recognizedText: recognized,
     score: result.score,
     isAccurate: result.isAccurate,
+    timedOut: false,
     feedback: result.isAccurate ? "\u53D1\u97F3\u975E\u5E38\u6807\u51C6\uFF01" : "\u8BFB\u97F3\u4E0E\u76EE\u6807\u7565\u6709\u504F\u5DEE\uFF0C\u8BF7\u91CD\u542C\u6807\u51C6\u97F3\u5BF9\u6BD4\u540E\u518D\u8BD5"
   });
 });
