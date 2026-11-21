@@ -14,6 +14,8 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 
+import type { WordMeaning, StudyStatus } from '@shared/types';
+
 interface UserRow {
   id: string;
   username: string;
@@ -24,6 +26,21 @@ interface UserRow {
   reviewingCount: number;
   masteredCount: number;
   lastActiveAt: number | null;
+}
+
+interface AdminUserWordRow {
+  id: string;
+  userId: string;
+  text: string;
+  normalizedText: string;
+  phoneticUs: string;
+  meanings: WordMeaning[];
+  tags: string[];
+  createdAt: number;
+  updatedAt: number;
+  status: StudyStatus;
+  ebbinghausStage: number;
+  errorCount: number;
 }
 
 export const AdminDashboard: React.FC = () => {
@@ -45,6 +62,15 @@ export const AdminDashboard: React.FC = () => {
     userId: string;
     username: string;
   }>({ isOpen: false, userId: '', username: '' });
+
+  // 管理指定用户词库弹窗
+  const [wordModalUser, setWordModalUser] = useState<UserRow | null>(null);
+  const [userWords, setUserWords] = useState<AdminUserWordRow[]>([]);
+  const [wordsLoading, setWordsLoading] = useState(false);
+  const [wordSearch, setWordSearch] = useState('');
+  const [confirmDeleteWordId, setConfirmDeleteWordId] = useState<string | null>(null);
+  const [deletingWordId, setDeletingWordId] = useState<string | null>(null);
+  const [wordModalError, setWordModalError] = useState('');
 
   const fetchUsers = async () => {
     setLoading(true);
@@ -116,6 +142,81 @@ export const AdminDashboard: React.FC = () => {
     } catch (err: any) {
       setError(err.message || '删除用户失败');
     }
+  };
+
+  const handleOpenUserWords = async (targetUser: UserRow) => {
+    setWordModalUser(targetUser);
+    setWordSearch('');
+    setConfirmDeleteWordId(null);
+    setWordModalError('');
+    setWordsLoading(true);
+    try {
+      const data = await apiRequest(`/api/admin/users/${targetUser.id}/words`);
+      setUserWords(data.words || []);
+    } catch (err: any) {
+      setWordModalError(err.data?.message || err.message || '加载用户词库失败');
+      setUserWords([]);
+    } finally {
+      setWordsLoading(false);
+    }
+  };
+
+  const handleDeleteUserWord = async (word: AdminUserWordRow) => {
+    if (!wordModalUser) return;
+    setWordModalError('');
+    setDeletingWordId(word.id);
+    try {
+      await apiRequest(`/api/admin/users/${wordModalUser.id}/words/${word.id}`, {
+        method: 'DELETE',
+      });
+      setUserWords((prev) => prev.filter((item) => item.id !== word.id));
+      setConfirmDeleteWordId(null);
+      setSuccess(`已删除用户 @${wordModalUser.username} 的词条 "${word.text}"`);
+      fetchUsers();
+    } catch (err: any) {
+      setWordModalError(err.data?.message || err.message || '删除词条失败');
+    } finally {
+      setDeletingWordId(null);
+    }
+  };
+
+  const filteredModalWords = userWords.filter((w) => {
+    const q = wordSearch.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      w.normalizedText.includes(q) ||
+      w.text.toLowerCase().includes(q) ||
+      w.meanings.some((m) => m.zh.toLowerCase().includes(q))
+    );
+  });
+
+  const renderWordStatusBadge = (w: AdminUserWordRow) => {
+    if (w.status === 'mastered') {
+      return (
+        <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 whitespace-nowrap">
+          已掌握
+        </span>
+      );
+    }
+    if (w.status === 'reviewing') {
+      return (
+        <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 whitespace-nowrap">
+          复习 Stage {w.ebbinghausStage}
+        </span>
+      );
+    }
+    if (w.status === 'learning') {
+      return (
+        <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-blue-50 text-blue-600 border border-blue-200 whitespace-nowrap">
+          学习中
+        </span>
+      );
+    }
+    return (
+      <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-slate-100 text-slate-500 whitespace-nowrap">
+        未学
+      </span>
+    );
   };
 
   const filteredUsers = users.filter(
@@ -217,6 +318,13 @@ export const AdminDashboard: React.FC = () => {
                     </div>
 
                     <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        onClick={() => handleOpenUserWords(u)}
+                        title="管理该用户词库"
+                        className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-colors"
+                      >
+                        <BookOpen className="w-4 h-4" />
+                      </button>
                       <button
                         onClick={() => handleResetPassword(u.id, u.username)}
                         title="重置密码为 passw0rd"
@@ -326,6 +434,14 @@ export const AdminDashboard: React.FC = () => {
                       <td className="py-4 px-4 sm:px-6 text-right whitespace-nowrap">
                         <div className="flex items-center justify-end gap-1.5">
                           <button
+                            onClick={() => handleOpenUserWords(u)}
+                            title="查看并管理该用户词库"
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-blue-600 bg-blue-50 hover:bg-blue-100 rounded-lg transition-colors"
+                          >
+                            <BookOpen className="w-3.5 h-3.5 shrink-0" />
+                            <span>管理词库</span>
+                          </button>
+                          <button
                             onClick={() => handleResetPassword(u.id, u.username)}
                             title="重置密码为 passw0rd"
                             className="p-1.5 text-slate-400 hover:text-amber-600 hover:bg-amber-50 rounded-lg transition-colors"
@@ -422,6 +538,137 @@ export const AdminDashboard: React.FC = () => {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* 管理用户词库弹窗 */}
+      {wordModalUser && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/50 backdrop-blur-sm animate-fade-in">
+          <div className="bg-white rounded-3xl max-w-2xl w-full p-4 sm:p-6 shadow-2xl border border-slate-100 max-h-[86dvh] flex flex-col">
+            <div className="flex items-center justify-between gap-2 pb-4 border-b border-slate-100">
+              <div className="min-w-0">
+                <h3 className="font-bold text-slate-900 flex items-center gap-2 text-base sm:text-lg">
+                  <BookOpen className="w-5 h-5 text-blue-600 shrink-0" />
+                  <span className="truncate">
+                    {wordModalUser.displayName}（@{wordModalUser.username}）的词库
+                  </span>
+                </h3>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  共 {userWords.length} 个词条 · 删除词条将同步清理其对应的学习与艾宾浩斯复习记录
+                </p>
+              </div>
+              <button
+                onClick={() => {
+                  setWordModalUser(null);
+                  setConfirmDeleteWordId(null);
+                }}
+                className="text-slate-400 hover:text-slate-600 p-1 rounded-lg shrink-0"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {wordModalError && (
+              <div className="mt-3 p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{wordModalError}</span>
+              </div>
+            )}
+
+            <div className="mt-3 relative">
+              <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+              <input
+                type="text"
+                value={wordSearch}
+                onChange={(e) => setWordSearch(e.target.value)}
+                placeholder="搜索该用户的英文单词、词组或中文释义..."
+                className="w-full pl-10 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+              />
+            </div>
+
+            <div className="mt-3 flex-1 overflow-y-auto divide-y divide-slate-100 border border-slate-100 rounded-2xl">
+              {wordsLoading ? (
+                <div className="p-10 text-center text-slate-400 text-sm">
+                  <div className="w-6 h-6 border-2 border-blue-600 border-t-transparent rounded-full animate-spin mx-auto mb-2" />
+                  正在加载用户词库...
+                </div>
+              ) : filteredModalWords.length === 0 ? (
+                <div className="p-10 text-center text-slate-400 text-sm">
+                  {userWords.length === 0 ? '该用户暂未添加任何单词或词组' : '无匹配的词条'}
+                </div>
+              ) : (
+                filteredModalWords.map((w) => (
+                  <div
+                    key={w.id}
+                    className="p-3.5 sm:px-4 flex items-center justify-between gap-3 hover:bg-slate-50/70 transition-colors"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-bold text-slate-900 text-sm sm:text-base break-words">
+                          {w.text}
+                        </span>
+                        {w.phoneticUs && (
+                          <span className="text-xs font-mono text-slate-400">{w.phoneticUs}</span>
+                        )}
+                        {renderWordStatusBadge(w)}
+                      </div>
+                      <div className="text-xs text-slate-500 mt-1 line-clamp-1">
+                        {w.meanings.map((m) => `${m.pos} ${m.zh}`).join('； ') || '（无中文释义）'}
+                      </div>
+                      <div className="text-[11px] text-slate-400 mt-0.5">
+                        添加于 {new Date(w.createdAt).toLocaleDateString()}
+                      </div>
+                    </div>
+
+                    <div className="shrink-0 flex items-center gap-1.5">
+                      {confirmDeleteWordId === w.id ? (
+                        <>
+                          <button
+                            type="button"
+                            disabled={deletingWordId === w.id}
+                            onClick={() => handleDeleteUserWord(w)}
+                            className="px-2.5 py-1.5 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 disabled:opacity-50 rounded-lg whitespace-nowrap"
+                          >
+                            {deletingWordId === w.id ? '删除中...' : '确认删除'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={deletingWordId === w.id}
+                            onClick={() => setConfirmDeleteWordId(null)}
+                            className="px-2 py-1.5 text-xs font-medium text-slate-500 hover:bg-slate-100 rounded-lg whitespace-nowrap"
+                          >
+                            取消
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteWordId(w.id)}
+                          title={`删除词条 ${w.text}`}
+                          className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+
+            <div className="pt-4 mt-2 border-t border-slate-100 flex justify-end">
+              <button
+                type="button"
+                onClick={() => {
+                  setWordModalUser(null);
+                  setConfirmDeleteWordId(null);
+                }}
+                className="px-4 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100 rounded-xl transition-colors"
+              >
+                关闭
+              </button>
+            </div>
           </div>
         </div>
       )}
