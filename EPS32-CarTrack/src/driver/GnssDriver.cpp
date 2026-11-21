@@ -636,6 +636,14 @@ bool GnssDriver::injectWarmStartAssistance() {
         }
         anySent = injectMgaPosLlh(_savedLatE7, _savedLonE7, _savedAltCm, posAccCm) || anySent;
     }
+
+    Serial.printf("[GNSS] Warm-start MGA-INI: timeValid=%d (%04u-%02u-%02u %02u:%02u:%02uZ) posValid=%d (lat=%ld lon=%ld) sent=%d\n",
+                  timeValid ? 1 : 0,
+                  static_cast<unsigned>(uYear), static_cast<unsigned>(uMon), static_cast<unsigned>(uDay),
+                  static_cast<unsigned>(uHour), static_cast<unsigned>(uMin), static_cast<unsigned>(uSec),
+                  _hasSavedWarmPos ? 1 : 0,
+                  static_cast<long>(_savedLatE7), static_cast<long>(_savedLonE7),
+                  anySent ? 1 : 0);
     return anySent;
 }
 
@@ -767,6 +775,11 @@ void GnssDriver::flushAssistNowStream() {
 }
 
 void GnssDriver::triggerHotStartReset(uint32_t nowMs) {
+    Serial.printf("[GNSS] Watchdog hot-start reset (hadFix=%d, sig=%u, maxCno=%u)\n",
+                  _hadValidFixEver ? 1 : 0,
+                  static_cast<unsigned>(_latestSatsInView),
+                  static_cast<unsigned>(_latestMaxCno));
+
     {
         UartLock lock(_uartMutex);
         if (lock && _uartOnline) {
@@ -805,14 +818,20 @@ void GnssDriver::triggerHotStartReset(uint32_t nowMs) {
 }
 
 void GnssDriver::processNavDop() {
-    if (_gnss.packetUBXNAVDOP == nullptr) {
-        return;
+    UBX_NAV_DOP_data_t dop = {};
+    {
+        UartLock lock(_uartMutex, pdMS_TO_TICKS(15));
+        if (!lock || _gnss.packetUBXNAVDOP == nullptr) {
+            return;
+        }
+        dop = _gnss.packetUBXNAVDOP->data;
+        _gnss.flushDOP();
     }
-    const UBX_NAV_DOP_data_t& dop = _gnss.packetUBXNAVDOP->data;
+
     if (dop.hDOP > 0) _latestHdop = static_cast<float>(dop.hDOP) * 0.01f;
     if (dop.vDOP > 0) _latestVdop = static_cast<float>(dop.vDOP) * 0.01f;
     if (dop.pDOP > 0) _latestPdop = static_cast<float>(dop.pDOP) * 0.01f;
-    _gnss.flushDOP();
+    _rxDopCount++;
 
     StateGuard guard(SystemState::instance());
     if (guard) {
@@ -824,79 +843,90 @@ void GnssDriver::processNavDop() {
 }
 
 void GnssDriver::processNavSat() {
-    if (_gnss.packetUBXNAVSAT == nullptr) {
-        return;
-    }
-    const UBX_NAV_SAT_data_t& navSat = _gnss.packetUBXNAVSAT->data;
-    const uint8_t totalSvs = navSat.header.numSvs;
-
+    uint8_t totalSvs = 0;
     uint8_t usedBds = 0, usedGps = 0, usedGlo = 0, usedGal = 0;
     uint8_t viewBds = 0, viewGps = 0, viewGlo = 0, viewGal = 0;
     uint8_t inViewTotal = 0;
-
-    // Collect and rank satellites (used in fix first, then highest C/N0) up to MAX_TRACKED_SATS (32)
+    uint8_t maxCno = 0;
     SatInfo topSats[GnssData::MAX_TRACKED_SATS] = {};
     uint8_t topCount = 0;
 
-    for (uint8_t i = 0; i < totalSvs; ++i) {
-        const UBX_NAV_SAT_block_t& b = navSat.blocks[i];
-        const bool svUsed  = (b.flags.bits.svUsed != 0);
-        const bool healthy = (b.flags.bits.health != 2U);
-        const bool visible = (b.cno > 0U) || (b.elev >= 0) || svUsed;
+    {
+        UartLock lock(_uartMutex, pdMS_TO_TICKS(15));
+        if (!lock || _gnss.packetUBXNAVSAT == nullptr) {
+            return;
+        }
+        const UBX_NAV_SAT_data_t& navSat = _gnss.packetUBXNAVSAT->data;
+        totalSvs = navSat.header.numSvs;
 
-        if (visible) {
-            if (inViewTotal < 255U) inViewTotal++;
-            switch (b.gnssId) {
-                case GNSS_CONST_GPS:     if (viewGps < 255U) viewGps++; break;
-                case GNSS_CONST_GALILEO: if (viewGal < 255U) viewGal++; break;
-                case GNSS_CONST_BEIDOU:  if (viewBds < 255U) viewBds++; break;
-                case GNSS_CONST_GLONASS: if (viewGlo < 255U) viewGlo++; break;
-                default: break;
+        // Collect and rank satellites (used in fix first, then highest C/N0) up to MAX_TRACKED_SATS (32)
+        for (uint16_t i = 0; i < totalSvs && i < UBX_NAV_SAT_MAX_BLOCKS; ++i) {
+            const UBX_NAV_SAT_block_t& b = navSat.blocks[i];
+            const bool svUsed  = (b.flags.bits.svUsed != 0);
+            const bool healthy = (b.flags.bits.health != 2U);
+            // Count only real RF signals (cno > 0) or satellites used in navigation, not 0-dBHz almanac entries
+            const bool visible = (b.cno > 0U) || svUsed;
+
+            if (b.cno > maxCno) {
+                maxCno = b.cno;
             }
-        }
 
-        if (svUsed) {
-            switch (b.gnssId) {
-                case GNSS_CONST_GPS:     if (usedGps < 255U) usedGps++; break;
-                case GNSS_CONST_GALILEO: if (usedGal < 255U) usedGal++; break;
-                case GNSS_CONST_BEIDOU:  if (usedBds < 255U) usedBds++; break;
-                case GNSS_CONST_GLONASS: if (usedGlo < 255U) usedGlo++; break;
-                default: break;
-            }
-        }
-
-        if (!visible) {
-            continue;
-        }
-
-        SatInfo item    = {};
-        item.gnssId     = b.gnssId;
-        item.svId       = b.svId;
-        item.cno        = b.cno;
-        item.elev       = b.elev;
-        item.azim       = b.azim;
-        item.qualityInd = static_cast<uint8_t>(b.flags.bits.qualityInd);
-        item.healthy    = healthy;
-        item.used       = svUsed;
-
-        const uint16_t score = static_cast<uint16_t>(item.cno) + (item.used ? 100U : 0U);
-        if (topCount < GnssData::MAX_TRACKED_SATS) {
-            topSats[topCount++] = item;
-        } else {
-            // Replace weakest entry if new satellite has stronger score
-            uint8_t  worstIdx   = 0;
-            uint16_t worstScore = 9999U;
-            for (uint8_t k = 0; k < topCount; ++k) {
-                const uint16_t ks = static_cast<uint16_t>(topSats[k].cno) + (topSats[k].used ? 100U : 0U);
-                if (ks < worstScore) {
-                    worstScore = ks;
-                    worstIdx   = k;
+            if (visible) {
+                if (inViewTotal < 255U) inViewTotal++;
+                switch (b.gnssId) {
+                    case GNSS_CONST_GPS:     if (viewGps < 255U) viewGps++; break;
+                    case GNSS_CONST_GALILEO: if (viewGal < 255U) viewGal++; break;
+                    case GNSS_CONST_BEIDOU:  if (viewBds < 255U) viewBds++; break;
+                    case GNSS_CONST_GLONASS: if (viewGlo < 255U) viewGlo++; break;
+                    default: break;
                 }
             }
-            if (score > worstScore) {
-                topSats[worstIdx] = item;
+
+            if (svUsed) {
+                switch (b.gnssId) {
+                    case GNSS_CONST_GPS:     if (usedGps < 255U) usedGps++; break;
+                    case GNSS_CONST_GALILEO: if (usedGal < 255U) usedGal++; break;
+                    case GNSS_CONST_BEIDOU:  if (usedBds < 255U) usedBds++; break;
+                    case GNSS_CONST_GLONASS: if (usedGlo < 255U) usedGlo++; break;
+                    default: break;
+                }
+            }
+
+            if (!visible) {
+                continue;
+            }
+
+            SatInfo item    = {};
+            item.gnssId     = b.gnssId;
+            item.svId       = b.svId;
+            item.cno        = b.cno;
+            item.elev       = b.elev;
+            item.azim       = b.azim;
+            item.qualityInd = static_cast<uint8_t>(b.flags.bits.qualityInd);
+            item.healthy    = healthy;
+            item.used       = svUsed;
+
+            const uint16_t score = static_cast<uint16_t>(item.cno) + (item.used ? 100U : 0U);
+            if (topCount < GnssData::MAX_TRACKED_SATS) {
+                topSats[topCount++] = item;
+            } else {
+                // Replace weakest entry if new satellite has stronger score
+                uint8_t  worstIdx   = 0;
+                uint16_t worstScore = 9999U;
+                for (uint8_t k = 0; k < topCount; ++k) {
+                    const uint16_t ks = static_cast<uint16_t>(topSats[k].cno) + (topSats[k].used ? 100U : 0U);
+                    if (ks < worstScore) {
+                        worstScore = ks;
+                        worstIdx   = k;
+                    }
+                }
+                if (score > worstScore) {
+                    topSats[worstIdx] = item;
+                }
             }
         }
+
+        _gnss.flushNAVSAT();
     }
 
     // Sort topSats descending by (used, cno) for clean C/N0 bar chart rendering
@@ -913,7 +943,9 @@ void GnssDriver::processNavSat() {
     }
 
     _latestSatsInView = inViewTotal;
-    _gnss.flushNAVSAT();
+    _latestRawSvs     = totalSvs;
+    _latestMaxCno     = maxCno;
+    _rxSatCount++;
 
     StateGuard guard(SystemState::instance());
     if (guard) {
@@ -933,11 +965,16 @@ void GnssDriver::processNavSat() {
 }
 
 void GnssDriver::processNavPvt(uint32_t nowMs) {
-    if (_gnss.packetUBXNAVPVT == nullptr) {
-        return;
+    UBX_NAV_PVT_data_t pvt = {};
+    {
+        UartLock lock(_uartMutex, pdMS_TO_TICKS(15));
+        if (!lock || _gnss.packetUBXNAVPVT == nullptr) {
+            return;
+        }
+        pvt = _gnss.packetUBXNAVPVT->data;
+        _gnss.flushPVT();
     }
-    const UBX_NAV_PVT_data_t pvt = _gnss.packetUBXNAVPVT->data;
-    _gnss.flushPVT();
+    _rxPvtCount++;
 
     const GnssFixType fixType = (pvt.fixType <= 5U)
                                     ? static_cast<GnssFixType>(pvt.fixType)
@@ -1011,6 +1048,7 @@ void GnssDriver::processNavPvt(uint32_t nowMs) {
             rawLat, rawLon, rawAltM, cleanSpdKmh, rawCourseDeg, nowMs,
             pubLat, pubLon, pubAltM, pubHeading
         );
+        _hadValidFixEver = true;
         _noFixWatchdogMs = nowMs;
     }
 
@@ -1098,13 +1136,14 @@ void GnssDriver::pollMonRf(uint32_t nowMs) {
     {
         UartLock lock(_uartMutex);
         if (lock && _uartOnline) {
-            rfOk = _gnss.getRFinformation(&rfData, 120);
+            rfOk = _gnss.getRFinformation(&rfData, 250);
         }
     }
 
     if (!rfOk || rfData.header.nBlocks == 0) {
         return;
     }
+    _monRfOkCount++;
 
     // Parse Block 0 (L1 GNSS RF Front-End) strictly per official u-blox M9 SPG 4.04 spec (#3)
     const UBX_MON_RF_block_t& b0 = rfData.blocks[0];
@@ -1502,17 +1541,66 @@ void GnssDriver::update(uint32_t nowMs) {
                 }
             }
 
-            // 45-Second No-Fix Hot-Start Watchdog (only when sky satellites are visible)
-            if (inView > 0 && (nowMs - _noFixWatchdogMs) >= GnssConfig::HOTSTART_WATCHDOG_MS) {
-                triggerHotStartReset(nowMs);
-            } else if (inView == 0) {
-                // Inside underground garage or deep tunnel: hold watchdog timer so it doesn't spam resets
+            // No-Fix Hot-Start Watchdog: allow 120s for cold-start ephemeris download before first fix,
+            // then 45s after losing an established fix; require real signal (inView >= 4 && maxCno >= threshold)
+            const uint32_t watchdogLimitMs = _hadValidFixEver ? GnssConfig::HOTSTART_WATCHDOG_MS : 120000UL;
+            const uint8_t  minCnoForReset  = _hadValidFixEver ? 22U : 24U;
+            const bool     signalStrong    = (inView >= 4U && _latestMaxCno >= minCnoForReset);
+            if (signalStrong) {
+                if ((nowMs - _noFixWatchdogMs) >= watchdogLimitMs) {
+                    triggerHotStartReset(nowMs);
+                }
+            } else {
+                // Inside underground garage, deep tunnel, or weak indoor signal: hold watchdog timer
                 _noFixWatchdogMs = nowMs;
             }
         }
 
         // Poll UBX-MON-RF (0x0A 0x38) every 2000ms
         pollMonRf(nowMs);
+
+        // Emit periodic 5-second GNSS diagnostic telemetry on USB Serial
+        if ((nowMs - _lastDiagLogMs) >= 5000UL) {
+            _lastDiagLogMs = nowMs;
+            GnssData diagSnap = {};
+            bool hasSnap = false;
+            {
+                StateGuard guard(SystemState::instance(), pdMS_TO_TICKS(5));
+                if (guard) {
+                    diagSnap = SystemState::instance().data().gnss;
+                    hasSnap  = true;
+                }
+            }
+            if (hasSnap) {
+                Serial.printf(
+                    "[GNSS] pvt=%lu sat=%lu dop=%lu | fix=%u ok=%u used=%u sig=%u(raw=%u) maxCno=%u | "
+                    "BDS=%u/%u GPS=%u/%u GLO=%u/%u GAL=%u/%u | rf=%lu ant=%u pwr=%u jam=%u noise=%u agc=%u\n",
+                    static_cast<unsigned long>(_rxPvtCount),
+                    static_cast<unsigned long>(_rxSatCount),
+                    static_cast<unsigned long>(_rxDopCount),
+                    static_cast<unsigned>(diagSnap.fixType),
+                    diagSnap.gnssFixOk ? 1U : 0U,
+                    static_cast<unsigned>(diagSnap.numSats),
+                    static_cast<unsigned>(diagSnap.satsInView),
+                    static_cast<unsigned>(_latestRawSvs),
+                    static_cast<unsigned>(_latestMaxCno),
+                    static_cast<unsigned>(diagSnap.numBdsSats),
+                    static_cast<unsigned>(diagSnap.viewBdsSats),
+                    static_cast<unsigned>(diagSnap.numGpsSats),
+                    static_cast<unsigned>(diagSnap.viewGpsSats),
+                    static_cast<unsigned>(diagSnap.numGloSats),
+                    static_cast<unsigned>(diagSnap.viewGloSats),
+                    static_cast<unsigned>(diagSnap.numGalSats),
+                    static_cast<unsigned>(diagSnap.viewGalSats),
+                    static_cast<unsigned long>(_monRfOkCount),
+                    static_cast<unsigned>(diagSnap.antennaStatus),
+                    static_cast<unsigned>(diagSnap.antennaPower),
+                    static_cast<unsigned>(diagSnap.jammingState),
+                    static_cast<unsigned>(diagSnap.rfNoiseLevel),
+                    static_cast<unsigned>(diagSnap.rfAgcCount)
+                );
+            }
+        }
     }
 
     // Run trip odometer, 1Hz duration buckets, 30s history charts & PSRAM trail updates
