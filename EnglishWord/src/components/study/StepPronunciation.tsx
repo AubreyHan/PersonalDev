@@ -76,6 +76,7 @@ export const StepPronunciation: React.FC<StepPronunciationProps> = ({
   const targetRequired = mode === 'study' || forceThreePasses || upgradedToThree ? 3 : 1;
 
   const [isRecording, setIsRecording] = useState(false);
+  const [recordingMs, setRecordingMs] = useState(0);
   const [evaluating, setEvaluating] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [lastScore, setLastScore] = useState<number | null>(null);
@@ -89,6 +90,8 @@ export const StepPronunciation: React.FC<StepPronunciationProps> = ({
   const localBestScoreRef = useRef<number>(-1);
   const audioChunksRef = useRef<Blob[]>([]);
   const recordStartTimeRef = useRef<number>(0);
+  const isStartingRef = useRef<boolean>(false);
+  const parallelRecognitionActiveRef = useRef<boolean>(false);
   const maxDurationTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const studentAudioUrlRef = useRef<string | null>(null);
   const evalAbortControllerRef = useRef<AbortController | null>(null);
@@ -102,6 +105,17 @@ export const StepPronunciation: React.FC<StepPronunciationProps> = ({
     }
     setEvaluating(false);
   };
+
+  useEffect(() => {
+    if (!isRecording) {
+      setRecordingMs(0);
+      return;
+    }
+    const interval = setInterval(() => {
+      setRecordingMs(Date.now() - recordStartTimeRef.current);
+    }, 100);
+    return () => clearInterval(interval);
+  }, [isRecording]);
 
   useEffect(() => {
     cancelInFlightEvaluation();
@@ -118,7 +132,7 @@ export const StepPronunciation: React.FC<StepPronunciationProps> = ({
     setLastScore(null);
     setShowSilentFallbackCta(false);
     playWordAudio(word.audioUsUrl, word.text);
-  }, [word, initialPassCount]);
+  }, [word.normalizedText]);
 
   useEffect(() => {
     if (forceThreePasses) {
@@ -226,48 +240,74 @@ export const StepPronunciation: React.FC<StepPronunciationProps> = ({
   };
 
   const startRecording = async () => {
-    if (evaluating) return;
+    if (evaluating || isStartingRef.current || isRecording) return;
+    isStartingRef.current = true;
     setFeedback(null);
     setShowSilentFallbackCta(false);
     audioChunksRef.current = [];
     localTranscriptRef.current = '';
     localBestScoreRef.current = -1;
+    parallelRecognitionActiveRef.current = false;
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          channelCount: 1,
-          echoCancellation: true,
-          noiseSuppression: true,
-        },
-      });
-
-      let recorder: MediaRecorder;
-      try {
-        // 使用低码率语音编码（24kbps），将音频体积缩小 4 倍以上，显著加快云端上传与 Whisper 解码速度
-        recorder = new MediaRecorder(stream, { audioBitsPerSecond: 24000 });
-      } catch {
-        recorder = new MediaRecorder(stream);
-      }
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const recorder = createCompatibleMediaRecorder(stream);
 
       mediaRecorderRef.current = recorder;
       recordStartTimeRef.current = Date.now();
 
       recorder.ondataavailable = (e) => {
-        if (e.data.size > 0) audioChunksRef.current.push(e.data);
+        if (e.data && e.data.size > 0) {
+          audioChunksRef.current.push(e.data);
+        }
       };
 
       recorder.onstop = async () => {
+        setIsRecording(false);
         stream.getTracks().forEach((track) => track.stop());
         const duration = Date.now() - recordStartTimeRef.current;
 
-        if (duration < 350 || audioChunksRef.current.length === 0) {
-          setFeedback('录音时长太短，请点击麦克风清晰读完后再点击结束');
+        // 若启用了并行本地识别，等待最多 220ms 接收尾音转写；否则若尚未收到音频块，稍候 60ms 待最后一次 ondataavailable 落地
+        if (parallelRecognitionActiveRef.current && localBestScoreRef.current < 80) {
+          await new Promise((resolve) => setTimeout(resolve, 220));
+        } else if (audioChunksRef.current.length === 0) {
+          await new Promise((resolve) => setTimeout(resolve, 60));
+        }
+
+        const localTranscript = localTranscriptRef.current.trim();
+        const hasAudioChunks = audioChunksRef.current.length > 0;
+
+        if (!hasAudioChunks) {
+          // 若本地语音识别已成功捕获读音，即使 MediaRecorder 音频块为空也直接完成评测
+          if (localTranscript) {
+            evaluateLocally(localTranscript, '本地语音评测：');
+            return;
+          }
           setLastScore(0);
+          setShowSilentFallbackCta(true);
+          setFeedback(
+            duration < 150
+              ? '点击过快（录音不足 0.2 秒），请点击麦克风完整读完后再点击结束'
+              : '未采集到麦克风音频数据，请检查系统麦克风权限/输入设备，或切换「静音模式」继续'
+          );
           return;
         }
 
-        const audioBlob = new Blob(audioChunksRef.current, { type: recorder.mimeType || 'audio/webm' });
+        const audioBlob = new Blob(audioChunksRef.current, {
+          type: recorder.mimeType || 'audio/webm',
+        });
+
+        if (audioBlob.size === 0) {
+          if (localTranscript) {
+            evaluateLocally(localTranscript, '本地语音评测：');
+            return;
+          }
+          setLastScore(0);
+          setShowSilentFallbackCta(true);
+          setFeedback('录音音频为空，请重试或开启「静音模式」继续学习');
+          return;
+        }
+
         if (studentAudioUrlRef.current) {
           URL.revokeObjectURL(studentAudioUrlRef.current);
         }
@@ -275,16 +315,29 @@ export const StepPronunciation: React.FC<StepPronunciationProps> = ({
         studentAudioUrlRef.current = objUrl;
         setStudentAudioUrl(objUrl);
 
-        // 等待最多 220ms 让浏览器本地 SpeechRecognition 完成尾音转写；若已命中直接跳过等待
-        if (hasLocalSpeechRecognition && localBestScoreRef.current < 80) {
-          await new Promise((resolve) => setTimeout(resolve, 220));
+        if (duration < 150 && !localTranscript) {
+          setFeedback('点击过快（录音不足 0.2 秒），请清晰读完单词后再点击结束');
+          setLastScore(0);
+          return;
         }
 
-        await evaluateAudio(audioBlob, localTranscriptRef.current.trim());
+        await evaluateAudio(audioBlob, localTranscript);
       };
 
-      recorder.start();
-      startLocalRecognition();
+      // 使用 250ms timeslice 持续吐出音频分片，避免仅在 stop 时单次刷盘失败导致空块
+      try {
+        recorder.start(250);
+      } catch {
+        recorder.start();
+      }
+
+      // 仅在非 Safari/iOS 浏览器中并行启动 SpeechRecognition，避免 WebKit 抢占 AVAudioSession 导致 MediaRecorder 提前中断/录空
+      const isOnline = typeof navigator === 'undefined' || navigator.onLine;
+      if (hasLocalSpeechRecognition && (!isSafariOrIOS() || !isOnline)) {
+        startLocalRecognition();
+        parallelRecognitionActiveRef.current = true;
+      }
+
       setIsRecording(true);
 
       // 8 秒最长自动停止保护
@@ -295,6 +348,8 @@ export const StepPronunciation: React.FC<StepPronunciationProps> = ({
       stopLocalRecognition();
       setShowSilentFallbackCta(true);
       setFeedback('未能获取麦克风权限，您可开启右上角「静音模式」完成学习');
+    } finally {
+      isStartingRef.current = false;
     }
   };
 
@@ -535,7 +590,7 @@ export const StepPronunciation: React.FC<StepPronunciationProps> = ({
               {evaluating
                 ? '正在通过 Whisper 评测发音（最长等待 6 秒）...'
                 : isRecording
-                ? '正在录音...朗读完毕后再次点击结束评测'
+                ? `正在录音 (${(recordingMs / 1000).toFixed(1)}s)... 朗读完毕后再次点击结束评测`
                 : '点击麦克风开始跟读'}
             </p>
 
