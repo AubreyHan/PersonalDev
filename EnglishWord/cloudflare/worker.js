@@ -2542,10 +2542,19 @@ async function hashPassword(password) {
   const hashHex = bufferToHex(derivedBits);
   return `${saltHex}:${hashHex}`;
 }
+function timingSafeEqual(a, b) {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
 async function verifyPassword(password, storedHash) {
   const parts = storedHash.split(":");
   if (parts.length !== 2) return false;
   const [saltHex, expectedHashHex] = parts;
+  if (!saltHex || saltHex.length % 2 !== 0 || !expectedHashHex) return false;
   const salt = hexToBuffer(saltHex);
   const enc = new TextEncoder();
   const keyMaterial = await crypto.subtle.importKey(
@@ -2566,16 +2575,43 @@ async function verifyPassword(password, storedHash) {
     KEY_LEN_BYTES * 8
   );
   const actualHashHex = bufferToHex(derivedBits);
-  return actualHashHex === expectedHashHex;
+  return timingSafeEqual(actualHashHex, expectedHashHex);
 }
-var DEFAULT_JWT_SECRET = "english-word-dev-secret-key-32chars-min!!";
-async function signJwt(payload, secret = DEFAULT_JWT_SECRET, expiresIn = "7d") {
-  const secretKey = new TextEncoder().encode(secret || DEFAULT_JWT_SECRET);
+var DEFAULT_DEV_JWT_SECRET = "english-word-dev-secret-key-32chars-min!!";
+var hasWarnedMissingJwtSecret = false;
+function isLocalRequestUrl(requestUrl) {
+  if (!requestUrl) return true;
+  try {
+    const { hostname } = new URL(requestUrl);
+    return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "::1" || hostname === "[::1]";
+  } catch {
+    return false;
+  }
+}
+function resolveJwtSecret(secret, options = {}) {
+  const trimmed = typeof secret === "string" ? secret.trim() : "";
+  if (trimmed) {
+    return trimmed;
+  }
+  const allowDevFallback = options.allowDevFallback ?? true;
+  if (!allowDevFallback) {
+    throw new Error("JWT_SECRET environment variable is required in production");
+  }
+  if (!hasWarnedMissingJwtSecret) {
+    hasWarnedMissingJwtSecret = true;
+    console.warn("[Security] JWT_SECRET is not set; using development fallback secret for localhost only.");
+  }
+  return DEFAULT_DEV_JWT_SECRET;
+}
+async function signJwt(payload, secret, expiresIn = "7d", options) {
+  const resolvedSecret = resolveJwtSecret(secret, options);
+  const secretKey = new TextEncoder().encode(resolvedSecret);
   return new SignJWT(payload).setProtectedHeader({ alg: "HS256" }).setIssuedAt().setExpirationTime(expiresIn).sign(secretKey);
 }
-async function verifyJwt(token, secret = DEFAULT_JWT_SECRET) {
+async function verifyJwt(token, secret, options) {
+  const resolvedSecret = resolveJwtSecret(secret, options);
   try {
-    const secretKey = new TextEncoder().encode(secret || DEFAULT_JWT_SECRET);
+    const secretKey = new TextEncoder().encode(resolvedSecret);
     const { payload } = await jwtVerify(token, secretKey);
     return payload;
   } catch {
@@ -2591,7 +2627,16 @@ async function authMiddleware(c, next) {
   }
   const token = authHeader.substring(7).trim();
   const secret = c.env.JWT_SECRET;
-  const user = await verifyJwt(token, secret);
+  const allowDevFallback = isLocalRequestUrl(c.req.url);
+  let user;
+  try {
+    user = await verifyJwt(token, secret, { allowDevFallback });
+  } catch {
+    return c.json(
+      { error: "SERVER_CONFIG_ERROR", message: "\u670D\u52A1\u7AEF\u672A\u6B63\u786E\u914D\u7F6E JWT_SECRET\uFF0C\u8BF7\u8054\u7CFB\u7BA1\u7406\u5458" },
+      500
+    );
+  }
   if (!user) {
     return c.json({ error: "INVALID_TOKEN", message: "\u767B\u5F55\u6001\u65E0\u6548\u6216\u5DF2\u8FC7\u671F" }, 401);
   }
@@ -2651,7 +2696,17 @@ authRouter.post("/login", async (c) => {
     displayName: user.display_name,
     role: user.role === "admin" ? "admin" : "user"
   };
-  const token = await signJwt(authUser, c.env.JWT_SECRET);
+  let token;
+  try {
+    token = await signJwt(authUser, c.env.JWT_SECRET, "7d", {
+      allowDevFallback: isLocalRequestUrl(c.req.url)
+    });
+  } catch {
+    return c.json(
+      { error: "SERVER_CONFIG_ERROR", message: "\u670D\u52A1\u7AEF\u672A\u6B63\u786E\u914D\u7F6E JWT_SECRET\uFF0C\u8BF7\u8054\u7CFB\u7BA1\u7406\u5458" },
+      500
+    );
+  }
   return c.json({
     token,
     user: authUser
@@ -3673,6 +3728,7 @@ wordsRouter.get("/", async (c) => {
   const user = c.get("user");
   const query = c.req.query("q")?.trim().toLowerCase();
   const tag2 = c.req.query("tag")?.trim();
+  const dateFilter = c.req.query("date")?.trim();
   let sql = "SELECT * FROM user_words WHERE user_id = ?";
   const params = [user.id];
   if (query) {
@@ -3685,7 +3741,10 @@ wordsRouter.get("/", async (c) => {
   }
   sql += " ORDER BY created_at DESC";
   const rows = await db.prepare(sql).bind(...params).all();
-  const words = rows.results.map(mapRowToWordItem);
+  let words = rows.results.map(mapRowToWordItem);
+  if (dateFilter && /^\d{4}-\d{2}-\d{2}$/.test(dateFilter)) {
+    words = words.filter((w) => getTodayDateStr(new Date(w.createdAt)) === dateFilter);
+  }
   return c.json({ words });
 });
 wordsRouter.post("/", async (c) => {
@@ -4195,7 +4254,7 @@ speechRouter.get("/tts", async (c) => {
     return c.text("Audio proxy error", 500);
   }
 });
-speechRouter.post("/evaluate", async (c) => {
+speechRouter.post("/evaluate", authMiddleware, async (c) => {
   const body = await c.req.json().catch(() => ({}));
   const { targetText, recognizedTextFallback, audioBase64 } = body;
   if (!targetText || typeof targetText !== "string") {
