@@ -112,6 +112,8 @@ private:
     SemaphoreHandle_t _uartMutex         = nullptr;
 
     bool              _uartOnline        = false;
+    bool              _twoWayAcked       = false;
+    bool              _hadValidFixEver   = false;
     int8_t            _activeRxPin       = GnssConfig::PIN_RX_PRIMARY;
     int8_t            _activeTxPin       = GnssConfig::PIN_TX_PRIMARY;
     uint32_t          _activeBaud        = GnssConfig::BAUD_INIT;
@@ -122,6 +124,13 @@ private:
     float             _latestVdop        = 99.9f;
     float             _latestPdop        = 99.9f;
     uint8_t           _latestSatsInView  = 0;
+    uint8_t           _latestRawSvs      = 0;
+    uint8_t           _latestMaxCno      = 0;
+    uint32_t          _rxPvtCount        = 0;
+    uint32_t          _rxSatCount        = 0;
+    uint32_t          _rxDopCount        = 0;
+    uint32_t          _monRfOkCount      = 0;
+    uint32_t          _lastDiagLogMs     = 0;
 
     // Kinematic Outlier Filter Anchor
     bool              _hasPrevKinFix     = false;

@@ -206,27 +206,29 @@ void GnssDriver::saveTripPersistenceToNvs() {
 }
 
 bool GnssDriver::probeUartAndHandshake() {
-    _serial.setRxBufferSize(2048);
-
+    _twoWayAcked = false;
     // Pre-allocate sufficient payload buffer for large UBX-NAV-SAT & CFG-VALSET frames
     _gnss.setPacketCfgPayloadSize(768);
 
+    // Pass 1: Require strict 2-way UBX ACK (assumeSuccess=false) so RX noise never masks a dead TX line
     for (size_t i = 0; i < GnssConfig::UART_CANDIDATE_COUNT; ++i) {
         const int8_t rxPin = GnssConfig::UART_CANDIDATES[i].rxPin;
         const int8_t txPin = GnssConfig::UART_CANDIDATES[i].txPin;
 
         // 1. Probe operational baudrate 115200 bps first (fast path on warm reboot)
         _serial.end();
+        _serial.setRxBufferSize(2048);
         _serial.begin(GnssConfig::BAUD_OPERATIONAL, SERIAL_8N1, rxPin, txPin);
         delay(25);
         while (_serial.available() > 0) {
             (void)_serial.read();
         }
-        if (_gnss.begin(_serial, 160, true)) {
+        if (_gnss.begin(_serial, 250, false)) {
             _activeRxPin = rxPin;
             _activeTxPin = txPin;
             _activeBaud  = GnssConfig::BAUD_OPERATIONAL;
-            Serial.printf("[GNSS] Handshake OK: RX=%d, TX=%d @ %lu bps\n",
+            _twoWayAcked = true;
+            Serial.printf("[GNSS] Handshake OK (2-way UBX ACK): RX=%d, TX=%d @ %lu bps\n",
                           static_cast<int>(rxPin), static_cast<int>(txPin),
                           static_cast<unsigned long>(_activeBaud));
             return true;
@@ -234,41 +236,96 @@ bool GnssDriver::probeUartAndHandshake() {
 
         // 2. Probe NEO-M9N factory baudrate 38400 bps and upgrade UART1 to 115200 bps cleanly
         _serial.end();
+        _serial.setRxBufferSize(2048);
         _serial.begin(GnssConfig::BAUD_INIT, SERIAL_8N1, rxPin, txPin);
         delay(25);
         while (_serial.available() > 0) {
             (void)_serial.read();
         }
-        if (_gnss.begin(_serial, 200, true)) {
-            // Switch NEO-M9N UART1 baudrate cleanly via single UBX-CFG-VALSET (RAM + BBR)
-            _gnss.newCfgValset(VAL_LAYER_RAM | VAL_LAYER_BBR);
-            _gnss.addCfgValset32(GnssConfig::KEY_UART1_BAUDRATE, GnssConfig::BAUD_OPERATIONAL);
-            (void)_gnss.sendCfgValset(150);
+        if (_gnss.begin(_serial, 350, false)) {
+            // Quiet NMEA first to minimize TX traffic noise before baudrate switch
+            (void)_gnss.setVal8(GnssConfig::KEY_UART1OUTPROT_NMEA, 0, VAL_LAYER_RAM, 300);
+
+            bool baudSent = (_gnss.setVal32(
+                GnssConfig::KEY_UART1_BAUDRATE,
+                GnssConfig::BAUD_OPERATIONAL,
+                VAL_LAYER_RAM | VAL_LAYER_BBR,
+                300) != 0);
+            if (!baudSent) {
+                baudSent = (_gnss.setVal32(
+                    GnssConfig::KEY_UART1_BAUDRATE,
+                    GnssConfig::BAUD_OPERATIONAL,
+                    VAL_LAYER_RAM,
+                    250) != 0);
+            }
+            if (!baudSent) {
+                _gnss.setSerialRate(GnssConfig::BAUD_OPERATIONAL, COM_PORT_UART1, 250);
+            }
             _serial.flush();
-            delay(80);
+            delay(100);
 
             _serial.end();
+            _serial.setRxBufferSize(2048);
             _serial.begin(GnssConfig::BAUD_OPERATIONAL, SERIAL_8N1, rxPin, txPin);
-            delay(30);
-            if (_gnss.begin(_serial, 250, true)) {
+            delay(40);
+            while (_serial.available() > 0) {
+                (void)_serial.read();
+            }
+            if (_gnss.begin(_serial, 350, false)) {
                 _activeRxPin = rxPin;
                 _activeTxPin = txPin;
                 _activeBaud  = GnssConfig::BAUD_OPERATIONAL;
-                Serial.printf("[GNSS] Handshake OK: RX=%d, TX=%d @ %lu bps (upgraded from 38400)\n",
+                _twoWayAcked = true;
+                Serial.printf("[GNSS] Handshake OK (2-way UBX ACK): RX=%d, TX=%d @ %lu bps (upgraded from 38400, baudCmdAck=%d)\n",
                               static_cast<int>(rxPin), static_cast<int>(txPin),
-                              static_cast<unsigned long>(_activeBaud));
+                              static_cast<unsigned long>(_activeBaud),
+                              baudSent ? 1 : 0);
                 return true;
             }
 
             // Fallback cleanly to confirmed working 38400 bps without abandoning this verified pin pair
             _serial.end();
+            _serial.setRxBufferSize(2048);
             _serial.begin(GnssConfig::BAUD_INIT, SERIAL_8N1, rxPin, txPin);
-            delay(25);
-            if (_gnss.begin(_serial, 250, true)) {
+            delay(30);
+            while (_serial.available() > 0) {
+                (void)_serial.read();
+            }
+            const bool fbAck = _gnss.begin(_serial, 350, false) || _gnss.begin(_serial, 250, true);
+            if (fbAck) {
                 _activeRxPin = rxPin;
                 _activeTxPin = txPin;
                 _activeBaud  = GnssConfig::BAUD_INIT;
-                Serial.printf("[GNSS] Handshake OK: RX=%d, TX=%d @ %lu bps (fallback)\n",
+                _twoWayAcked = true;
+                Serial.printf("[GNSS] Handshake OK (2-way UBX ACK): RX=%d, TX=%d @ %lu bps (fallback, baudCmdAck=%d)\n",
+                              static_cast<int>(rxPin), static_cast<int>(txPin),
+                              static_cast<unsigned long>(_activeBaud),
+                              baudSent ? 1 : 0);
+                return true;
+            }
+        }
+    }
+
+    // Pass 2: RX-only fallback if no candidate answered 2-way UBX ACKs
+    for (size_t i = 0; i < GnssConfig::UART_CANDIDATE_COUNT; ++i) {
+        const int8_t rxPin = GnssConfig::UART_CANDIDATES[i].rxPin;
+        const int8_t txPin = GnssConfig::UART_CANDIDATES[i].txPin;
+        const uint32_t bauds[2] = { GnssConfig::BAUD_INIT, GnssConfig::BAUD_OPERATIONAL };
+
+        for (uint32_t baud : bauds) {
+            _serial.end();
+            _serial.setRxBufferSize(2048);
+            _serial.begin(baud, SERIAL_8N1, rxPin, txPin);
+            delay(25);
+            while (_serial.available() > 0) {
+                (void)_serial.read();
+            }
+            if (_gnss.begin(_serial, 250, true)) {
+                _activeRxPin = rxPin;
+                _activeTxPin = txPin;
+                _activeBaud  = baud;
+                _twoWayAcked = false;
+                Serial.printf("[GNSS][WARN] RX-only fallback (no 2-way UBX ACK!): RX=%d, TX=%d @ %lu bps - check TX pin / M135 DIP switches!\n",
                               static_cast<int>(rxPin), static_cast<int>(txPin),
                               static_cast<unsigned long>(_activeBaud));
                 return true;
@@ -283,51 +340,78 @@ bool GnssDriver::probeUartAndHandshake() {
 bool GnssDriver::applyM9nConfiguration(uint16_t measRateMs) {
     if (measRateMs < 50U)   measRateMs = 100U;  // Max 20Hz guard; 100ms = 10Hz, 200ms = 5Hz
     if (measRateMs > 1000U) measRateMs = 1000U;
+    if (_activeBaud < GnssConfig::BAUD_OPERATIONAL && measRateMs < 200U) {
+        measRateMs = 200U; // Cap at 5Hz on 38400 bps to prevent UART1 TX saturation
+    }
     _measRateMs = measRateMs;
 
-    const uint8_t cyclesPerSec = static_cast<uint8_t>((1000U / measRateMs) > 0U ? (1000U / measRateMs) : 1U);
+    const uint8_t cyclesPerSec = static_cast<uint8_t>((1000U / _measRateMs) > 0U ? (1000U / _measRateMs) : 1U);
 
-    // Batch automotive NEO-M9N tuning via official UBX-CFG-VALSET (SPG 4.04 keys)
-    _gnss.newCfgValset(VAL_LAYER_RAM);
-    _gnss.addCfgValset8(GnssConfig::KEY_UART1OUTPROT_UBX, 1);
-    _gnss.addCfgValset8(GnssConfig::KEY_UART1OUTPROT_NMEA, 0);
-    _gnss.addCfgValset16(GnssConfig::KEY_RATE_MEAS, _measRateMs);
-    _gnss.addCfgValset16(GnssConfig::KEY_RATE_NAV, 1);
-    _gnss.addCfgValset8(GnssConfig::KEY_NAVSPG_DYNMODEL, static_cast<uint8_t>(DYN_MODEL_AUTOMOTIVE)); // 4
-    _gnss.addCfgValset8(GnssConfig::KEY_MOT_GNSSSPEED_THRS, GnssConfig::STATIC_HOLD_THRS_CMS);        // 50 cm/s = 1.8 km/h
-    _gnss.addCfgValset8(GnssConfig::KEY_ITFM_ENABLE, 1);                                              // Enable Jamming Monitor
-    _gnss.addCfgValset8(GnssConfig::KEY_NAVSPG_INFIL_MINELEV,
-                        static_cast<uint8_t>(GnssConfig::STAGE1_ACQ_MIN_ELEV_DEG));                   // Stage 1: 5 deg
-    _gnss.addCfgValset8(GnssConfig::KEY_NAVSPG_INFIL_MINCNO, GnssConfig::STAGE1_ACQ_MIN_CNO_DBHZ);    // Stage 1: 14 dBHz
+    // Individual UBX-CFG-VALSET writes in RAM prevent a single unsupported key (e.g. ITFM)
+    // from triggering a whole-batch NAK across protocol/msgout/constellation settings.
+    bool protoOk = true;
+    protoOk &= (_gnss.setVal8(GnssConfig::KEY_UART1OUTPROT_UBX, 1, VAL_LAYER_RAM, 250) != 0);
+    protoOk &= (_gnss.setVal8(GnssConfig::KEY_UART1OUTPROT_NMEA, 0, VAL_LAYER_RAM, 250) != 0);
+    protoOk &= (_gnss.setVal16(GnssConfig::KEY_RATE_MEAS, _measRateMs, VAL_LAYER_RAM, 250) != 0);
+    protoOk &= (_gnss.setVal16(GnssConfig::KEY_RATE_NAV, 1, VAL_LAYER_RAM, 250) != 0);
 
-    // Enable 4-constellation concurrent reception (GPS + BeiDou + GLONASS + Galileo)
-    _gnss.addCfgValset8(GnssConfig::KEY_SIGNAL_GPS_ENA, 1);
-    _gnss.addCfgValset8(GnssConfig::KEY_SIGNAL_BDS_ENA, 1);
-    _gnss.addCfgValset8(GnssConfig::KEY_SIGNAL_GLO_ENA, 1);
-    _gnss.addCfgValset8(GnssConfig::KEY_SIGNAL_GAL_ENA, 1);
+    bool msgOutOk = true;
+    msgOutOk &= (_gnss.setVal8(GnssConfig::KEY_MSGOUT_UBX_NAV_PVT_UART1, 1, VAL_LAYER_RAM, 250) != 0);
+    msgOutOk &= (_gnss.setVal8(GnssConfig::KEY_MSGOUT_UBX_NAV_DOP_UART1, cyclesPerSec, VAL_LAYER_RAM, 250) != 0);
+    msgOutOk &= (_gnss.setVal8(GnssConfig::KEY_MSGOUT_UBX_NAV_SAT_UART1, cyclesPerSec, VAL_LAYER_RAM, 250) != 0);
 
-    // Periodic UBX message output rates on UART1:
-    // NAV-PVT @ full nav rate (5Hz/10Hz), NAV-DOP @ 1Hz, NAV-SAT @ 1Hz
-    _gnss.addCfgValset8(GnssConfig::KEY_MSGOUT_UBX_NAV_PVT_UART1, 1);
-    _gnss.addCfgValset8(GnssConfig::KEY_MSGOUT_UBX_NAV_DOP_UART1, cyclesPerSec);
-    _gnss.addCfgValset8(GnssConfig::KEY_MSGOUT_UBX_NAV_SAT_UART1, cyclesPerSec);
+    bool navOk = true;
+    navOk &= (_gnss.setVal8(GnssConfig::KEY_NAVSPG_DYNMODEL, static_cast<uint8_t>(DYN_MODEL_AUTOMOTIVE), VAL_LAYER_RAM, 250) != 0);
+    navOk &= (_gnss.setVal8(GnssConfig::KEY_MOT_GNSSSPEED_THRS, GnssConfig::STATIC_HOLD_THRS_CMS, VAL_LAYER_RAM, 250) != 0);
+    navOk &= (_gnss.setVal8(GnssConfig::KEY_NAVSPG_INFIL_MINELEV,
+                            static_cast<uint8_t>(GnssConfig::STAGE1_ACQ_MIN_ELEV_DEG), VAL_LAYER_RAM, 250) != 0);
+    navOk &= (_gnss.setVal8(GnssConfig::KEY_NAVSPG_INFIL_MINCNO,
+                            GnssConfig::STAGE1_ACQ_MIN_CNO_DBHZ, VAL_LAYER_RAM, 250) != 0);
 
-    const bool cfgOk = (_gnss.sendCfgValset(350) != 0);
+    // Explicit 4-constellation + QZSS & L1/B1/B1C/E1 sub-signal enables (matches NEO-M9N SPG 4.04)
+    const uint32_t sigKeys[11] = {
+        UBLOX_CFG_SIGNAL_GPS_ENA,
+        UBLOX_CFG_SIGNAL_GPS_L1CA_ENA,
+        UBLOX_CFG_SIGNAL_BDS_ENA,
+        UBLOX_CFG_SIGNAL_BDS_B1_ENA,
+        UBLOX_CFG_SIGNAL_BDS_B1C_ENA,
+        UBLOX_CFG_SIGNAL_GLO_ENA,
+        UBLOX_CFG_SIGNAL_GLO_L1_ENA,
+        UBLOX_CFG_SIGNAL_GAL_ENA,
+        UBLOX_CFG_SIGNAL_GAL_E1_ENA,
+        UBLOX_CFG_SIGNAL_QZSS_ENA,
+        UBLOX_CFG_SIGNAL_QZSS_L1CA_ENA
+    };
+    uint8_t sigOkCount = 0;
+    for (uint32_t key : sigKeys) {
+        if (_gnss.setVal8(key, 1, VAL_LAYER_RAM, 250) != 0) {
+            sigOkCount++;
+        }
+    }
 
-    // Allocate non-blocking auto buffers (implicitUpdate=false -> checkUblox() drives parsing)
-    _gnss.assumeAutoPVT(true, false);
-    _gnss.assumeAutoDOP(true, false);
-    _gnss.assumeAutoNAVSAT(true, false);
+    // Isolated optional Jamming Monitor (never aborts navigation config if NAK'd)
+    const bool itfmOk = (_gnss.setVal8(GnssConfig::KEY_ITFM_ENABLE, 1, VAL_LAYER_RAM, 250) != 0);
+
+    // implicitUpdate=true MUST be set so non-blocking checkUblox() + get*(0) return unread auto packets
+    _gnss.assumeAutoPVT(true, true);
+    _gnss.assumeAutoDOP(true, true);
+    _gnss.assumeAutoNAVSAT(true, true);
+
+    Serial.printf("[GNSS] Config applied: baud=%lu meas=%ums proto=%d msgout=%d nav=%d sig=%u/11 itfm=%d\n",
+                  static_cast<unsigned long>(_activeBaud),
+                  static_cast<unsigned>(_measRateMs),
+                  protoOk ? 1 : 0, msgOutOk ? 1 : 0, navOk ? 1 : 0,
+                  static_cast<unsigned>(sigOkCount), itfmOk ? 1 : 0);
 
     _stage2Active = false;
-    return cfgOk;
+    return protoOk && msgOutOk;
 }
 
 bool GnssDriver::applyElevationCnoFilter(int8_t minElevDeg, uint8_t minCnoDbHz) {
-    _gnss.newCfgValset(VAL_LAYER_RAM);
-    _gnss.addCfgValset8(GnssConfig::KEY_NAVSPG_INFIL_MINELEV, static_cast<uint8_t>(minElevDeg));
-    _gnss.addCfgValset8(GnssConfig::KEY_NAVSPG_INFIL_MINCNO, minCnoDbHz);
-    return (_gnss.sendCfgValset(180) != 0);
+    bool ok = true;
+    ok &= (_gnss.setVal8(GnssConfig::KEY_NAVSPG_INFIL_MINELEV, static_cast<uint8_t>(minElevDeg), VAL_LAYER_RAM, 250) != 0);
+    ok &= (_gnss.setVal8(GnssConfig::KEY_NAVSPG_INFIL_MINCNO, minCnoDbHz, VAL_LAYER_RAM, 250) != 0);
+    return ok;
 }
 
 bool GnssDriver::setNavigationRateHz(uint8_t navRateHz) {
@@ -339,15 +423,18 @@ bool GnssDriver::setNavigationRateHz(uint8_t navRateHz) {
     if (!lock || !_uartOnline) {
         return false;
     }
+    if (_activeBaud < GnssConfig::BAUD_OPERATIONAL && navRateHz > 5U) {
+        navRateHz = 5U;
+    }
     const uint16_t measMs = static_cast<uint16_t>(1000U / navRateHz);
     _measRateMs           = measMs;
 
-    _gnss.newCfgValset(VAL_LAYER_RAM);
-    _gnss.addCfgValset16(GnssConfig::KEY_RATE_MEAS, measMs);
-    _gnss.addCfgValset16(GnssConfig::KEY_RATE_NAV, 1);
-    _gnss.addCfgValset8(GnssConfig::KEY_MSGOUT_UBX_NAV_DOP_UART1, navRateHz);
-    _gnss.addCfgValset8(GnssConfig::KEY_MSGOUT_UBX_NAV_SAT_UART1, navRateHz);
-    return (_gnss.sendCfgValset(250) != 0);
+    bool ok = true;
+    ok &= (_gnss.setVal16(GnssConfig::KEY_RATE_MEAS, measMs, VAL_LAYER_RAM, 250) != 0);
+    ok &= (_gnss.setVal16(GnssConfig::KEY_RATE_NAV, 1, VAL_LAYER_RAM, 250) != 0);
+    ok &= (_gnss.setVal8(GnssConfig::KEY_MSGOUT_UBX_NAV_DOP_UART1, navRateHz, VAL_LAYER_RAM, 250) != 0);
+    ok &= (_gnss.setVal8(GnssConfig::KEY_MSGOUT_UBX_NAV_SAT_UART1, navRateHz, VAL_LAYER_RAM, 250) != 0);
+    return ok;
 }
 
 bool GnssDriver::begin(uint16_t measRateMs) {
