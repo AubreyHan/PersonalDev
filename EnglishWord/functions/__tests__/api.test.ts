@@ -33,7 +33,15 @@ class MockD1Database {
 
             if (sql.includes('FROM users WHERE id = ?')) {
               const u = db.users.get(params[0]);
-              return { results: (u ? [u] : []) as T[] };
+              if (!u) return { results: [] as T[] };
+              return {
+                results: [
+                  {
+                    ...u,
+                    displayName: u.display_name,
+                  },
+                ] as T[],
+              };
             }
 
             if (sql.includes('FROM users u') && sql.includes("u.role != 'admin'")) {
@@ -73,6 +81,31 @@ class MockD1Database {
                 (x) => x.user_id === uid && x.normalized_text === norm
               );
               return { results: (w ? [w] : []) as T[] };
+            }
+
+            if (sql.includes('FROM user_words uw LEFT JOIN user_word_progress uwp')) {
+              const uid = params[0];
+              const qLike = params.length >= 3 ? String(params[1]).replace(/^%|%$/g, '').toLowerCase() : '';
+              const rows = Array.from(db.userWords.values())
+                .filter((w) => {
+                  if (w.user_id !== uid) return false;
+                  if (!qLike) return true;
+                  return (
+                    w.normalized_text.toLowerCase().includes(qLike) ||
+                    String(w.meanings_json || '').toLowerCase().includes(qLike)
+                  );
+                })
+                .sort((a, b) => b.created_at - a.created_at)
+                .map((w) => {
+                  const p = db.userWordProgress.get(db.progressKey(uid, w.normalized_text));
+                  return {
+                    ...w,
+                    status: p?.status ?? null,
+                    ebbinghaus_stage: p?.ebbinghaus_stage ?? null,
+                    error_count: p?.error_count ?? null,
+                  };
+                });
+              return { results: rows as T[] };
             }
 
             if (sql.includes('FROM user_words WHERE user_id = ?')) {
@@ -638,5 +671,83 @@ describe('Full Backend API Integration Tests', () => {
     expect(res.status).toBe(500);
     const data: any = await res.json();
     expect(data.error).toBe('SERVER_CONFIG_ERROR');
+  });
+
+  it('admin can list and delete a regular user word with cascade progress cleanup, while non-admin is forbidden', async () => {
+    const adminToken = ((await (await app.request('/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'admin', password: 'P@ss=w0rd' }),
+    }, env)).json()) as any).token;
+
+    const createUserRes = await app.request('/api/admin/users', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ username: 'alice', displayName: 'Alice' }),
+    }, env);
+    const createdUser = ((await createUserRes.json()) as any).user;
+
+    const aliceToken = ((await (await app.request('/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'alice', password: 'passw0rd' }),
+    }, env)).json()) as any).token;
+
+    const addWordRes = await app.request('/api/words', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${aliceToken}` },
+      body: JSON.stringify({ text: 'predict' }),
+    }, env);
+    expect(addWordRes.status).toBe(201);
+    const addedWord = ((await addWordRes.json()) as any).word;
+
+    // Non-admin cannot access admin user words endpoints
+    const forbiddenList = await app.request(`/api/admin/users/${createdUser.id}/words`, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${aliceToken}` },
+    }, env);
+    expect(forbiddenList.status).toBe(403);
+
+    const forbiddenDelete = await app.request(`/api/admin/users/${createdUser.id}/words/${addedWord.id}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${aliceToken}` },
+    }, env);
+    expect(forbiddenDelete.status).toBe(403);
+
+    // Admin lists user words
+    const listRes = await app.request(`/api/admin/users/${createdUser.id}/words?q=pred`, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${adminToken}` },
+    }, env);
+    expect(listRes.status).toBe(200);
+    const listData: any = await listRes.json();
+    expect(listData.user.username).toBe('alice');
+    expect(listData.words).toHaveLength(1);
+    expect(listData.words[0].id).toBe(addedWord.id);
+
+    // Admin deletes the user's word
+    const delRes = await app.request(`/api/admin/users/${createdUser.id}/words/${addedWord.id}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${adminToken}` },
+    }, env);
+    expect(delRes.status).toBe(200);
+    const delData: any = await delRes.json();
+    expect(delData.success).toBe(true);
+    expect(delData.normalizedText).toBe('predict');
+
+    // Deleting again returns 404
+    const notFoundDel = await app.request(`/api/admin/users/${createdUser.id}/words/${addedWord.id}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${adminToken}` },
+    }, env);
+    expect(notFoundDel.status).toBe(404);
+
+    // Verify user's sync pull reflects deleted word and cleared progress
+    const pullRes: any = await (await app.request('/api/sync/pull', {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${aliceToken}` },
+    }, env)).json();
+    expect(pullRes.words).toHaveLength(0);
+    expect(pullRes.progress).toHaveLength(0);
   });
 });

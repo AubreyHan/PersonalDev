@@ -2829,6 +2829,70 @@ adminRouter.delete("/users/:userId", async (c) => {
   ]);
   return c.json({ success: true, message: "\u7528\u6237\u8D26\u53F7\u53CA\u76F8\u5173\u6570\u636E\u5DF2\u6210\u529F\u5220\u9664" });
 });
+adminRouter.get("/users/:userId/words", async (c) => {
+  const db = c.env.DB;
+  const userId = c.req.param("userId");
+  const query = c.req.query("q")?.trim().toLowerCase();
+  const user = await db.prepare("SELECT id, username, display_name as displayName, role FROM users WHERE id = ?").bind(userId).first();
+  if (!user || user.role === "admin") {
+    return c.json({ error: "NOT_FOUND", message: "\u7528\u6237\u4E0D\u5B58\u5728" }, 404);
+  }
+  let sql = `SELECT uw.id, uw.user_id, uw.text, uw.normalized_text, uw.phonetic_us,
+                    uw.meanings_json, uw.tags_json, uw.created_at, uw.updated_at,
+                    uwp.status, uwp.ebbinghaus_stage, uwp.error_count
+             FROM user_words uw
+             LEFT JOIN user_word_progress uwp
+               ON uwp.user_id = uw.user_id AND uwp.normalized_text = uw.normalized_text
+             WHERE uw.user_id = ?`;
+  const params = [userId];
+  if (query) {
+    sql += " AND (uw.normalized_text LIKE ? OR uw.meanings_json LIKE ?)";
+    params.push(`%${query}%`, `%${query}%`);
+  }
+  sql += " ORDER BY uw.created_at DESC";
+  const rows = await db.prepare(sql).bind(...params).all();
+  const words = rows.results.map((r) => ({
+    id: r.id,
+    userId: r.user_id,
+    text: r.text,
+    normalizedText: r.normalized_text,
+    phoneticUs: r.phonetic_us || "",
+    meanings: JSON.parse(r.meanings_json || "[]"),
+    tags: JSON.parse(r.tags_json || "[]"),
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+    status: r.status || "unlearned",
+    ebbinghausStage: r.ebbinghaus_stage ?? 0,
+    errorCount: r.error_count ?? 0
+  }));
+  return c.json({
+    user: {
+      id: user.id,
+      username: user.username,
+      displayName: user.displayName
+    },
+    words
+  });
+});
+adminRouter.delete("/users/:userId/words/:wordId", async (c) => {
+  const db = c.env.DB;
+  const userId = c.req.param("userId");
+  const wordId = c.req.param("wordId");
+  const existing = await db.prepare("SELECT id, text, normalized_text FROM user_words WHERE id = ? AND user_id = ?").bind(wordId, userId).first();
+  if (!existing) {
+    return c.json({ error: "NOT_FOUND", message: "\u8BE5\u7528\u6237\u7684\u8BCD\u6761\u4E0D\u5B58\u5728" }, 404);
+  }
+  await db.batch([
+    db.prepare("DELETE FROM user_words WHERE id = ? AND user_id = ?").bind(wordId, userId),
+    db.prepare("DELETE FROM user_word_progress WHERE user_id = ? AND normalized_text = ?").bind(userId, existing.normalized_text)
+  ]);
+  return c.json({
+    success: true,
+    message: `\u5DF2\u5220\u9664\u8BCD\u6761 "${existing.text}"`,
+    wordId: existing.id,
+    normalizedText: existing.normalized_text
+  });
+});
 
 // shared/inflections.ts
 function normalizeText(text) {
