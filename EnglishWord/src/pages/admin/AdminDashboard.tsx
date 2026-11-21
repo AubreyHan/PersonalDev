@@ -674,17 +674,56 @@ export const AdminDashboard: React.FC = () => {
               )}
             </div>
 
-            <div className="pt-4 mt-2 border-t border-slate-100 flex justify-end">
-              <button
-                type="button"
-                onClick={() => {
-                  setWordModalUser(null);
-                  setConfirmDeleteWordId(null);
-                }}
-                className="px-4 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100 rounded-xl transition-colors"
-              >
-                关闭
-              </button>
+            <div className="pt-4 mt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs text-slate-500 whitespace-nowrap">
+                已选择 <strong className="text-slate-800">{selectedWordIds.size}</strong> / {userWords.length} 个词条
+              </span>
+
+              <div className="flex items-center gap-2 ml-auto">
+                {confirmBatchDelete ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={deletingBatch}
+                      onClick={() => setConfirmBatchDelete(false)}
+                      className="px-3.5 py-2 text-xs sm:text-sm font-medium text-slate-600 hover:bg-slate-100 rounded-xl transition-colors whitespace-nowrap"
+                    >
+                      取消
+                    </button>
+                    <button
+                      type="button"
+                      disabled={deletingBatch}
+                      onClick={handleBatchDeleteWords}
+                      className="px-4 py-2 text-xs sm:text-sm font-semibold text-white bg-red-600 hover:bg-red-700 disabled:opacity-50 rounded-xl shadow-sm transition-colors whitespace-nowrap"
+                    >
+                      {deletingBatch ? '删除中...' : `确认删除 (${selectedWordIds.size})`}
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setWordModalUser(null);
+                        setSelectedWordIds(new Set());
+                        setConfirmBatchDelete(false);
+                      }}
+                      className="px-4 py-2 text-xs sm:text-sm font-medium text-slate-600 hover:bg-slate-100 rounded-xl transition-colors whitespace-nowrap"
+                    >
+                      关闭
+                    </button>
+                    <button
+                      type="button"
+                      disabled={selectedWordIds.size === 0}
+                      onClick={() => setConfirmBatchDelete(true)}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs sm:text-sm font-semibold text-white bg-red-600 hover:bg-red-700 disabled:opacity-40 rounded-xl shadow-sm transition-colors whitespace-nowrap"
+                    >
+                      <Trash2 className="w-4 h-4 shrink-0" />
+                      <span>删除已选{selectedWordIds.size > 0 ? ` (${selectedWordIds.size})` : ''}</span>
+                    </button>
+                  </>
+                )}
+              </div>
             </div>
           </div>
         </div>
