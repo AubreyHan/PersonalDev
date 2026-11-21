@@ -2,7 +2,26 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Volume2, Mic, Square, Star, VolumeX, Play } from 'lucide-react';
 import { playWordAudio } from '../../db/audioCache';
 import { apiRequest } from '../../services/apiClient';
+import { evaluatePronunciationSimilarity } from '@shared/phonetics';
 import type { WordItem } from '@shared/types';
+
+interface BrowserSpeechRecognition {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  maxAlternatives: number;
+  onresult: ((event: any) => void) | null;
+  onerror: ((event: any) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+  abort: () => void;
+}
+
+function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null {
+  if (typeof window === 'undefined') return null;
+  return (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition || null;
+}
 
 interface StepPronunciationProps {
   word: WordItem;
@@ -35,10 +54,14 @@ export const StepPronunciation: React.FC<StepPronunciationProps> = ({
   const [isSilentMode, setIsSilentMode] = useState(false);
 
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const speechRecognitionRef = useRef<BrowserSpeechRecognition | null>(null);
+  const localTranscriptRef = useRef<string>('');
   const audioChunksRef = useRef<Blob[]>([]);
   const recordStartTimeRef = useRef<number>(0);
   const maxDurationTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const studentAudioUrlRef = useRef<string | null>(null);
+
+  const hasLocalSpeechRecognition = Boolean(getSpeechRecognitionCtor());
 
   useEffect(() => {
     setPassCount(initialPassCount);
@@ -47,6 +70,7 @@ export const StepPronunciation: React.FC<StepPronunciationProps> = ({
       URL.revokeObjectURL(studentAudioUrlRef.current);
       studentAudioUrlRef.current = null;
     }
+    localTranscriptRef.current = '';
     setStudentAudioUrl(null);
     setFeedback(null);
     setLastScore(null);
@@ -65,17 +89,74 @@ export const StepPronunciation: React.FC<StepPronunciationProps> = ({
       if (studentAudioUrlRef.current) {
         URL.revokeObjectURL(studentAudioUrlRef.current);
       }
+      if (speechRecognitionRef.current) {
+        try {
+          speechRecognitionRef.current.abort();
+        } catch {
+          // 忽略语音识别终止异常
+        }
+        speechRecognitionRef.current = null;
+      }
       if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
         mediaRecorderRef.current.stop();
       }
     };
   }, []);
 
+  const stopLocalRecognition = () => {
+    if (speechRecognitionRef.current) {
+      try {
+        speechRecognitionRef.current.stop();
+      } catch {
+        // 忽略重复停止异常
+      }
+      speechRecognitionRef.current = null;
+    }
+  };
+
+  const startLocalRecognition = () => {
+    localTranscriptRef.current = '';
+    const Ctor = getSpeechRecognitionCtor();
+    if (!Ctor) return;
+
+    try {
+      const recognition = new Ctor();
+      recognition.lang = 'en-US';
+      recognition.continuous = false;
+      recognition.interimResults = true;
+      recognition.maxAlternatives = 3;
+
+      recognition.onresult = (event: any) => {
+        const transcripts: string[] = [];
+        for (let i = 0; i < event.results.length; i++) {
+          const result = event.results[i];
+          if (result?.[0]?.transcript) {
+            transcripts.push(result[0].transcript);
+          }
+        }
+        const combined = transcripts.join(' ').trim();
+        if (combined) {
+          localTranscriptRef.current = combined;
+        }
+      };
+
+      recognition.onerror = () => {
+        // 本地语音识别不可用时静默回退到云端 Whisper
+      };
+
+      recognition.start();
+      speechRecognitionRef.current = recognition;
+    } catch {
+      speechRecognitionRef.current = null;
+    }
+  };
+
   const stopRecording = () => {
     if (maxDurationTimerRef.current) {
       clearTimeout(maxDurationTimerRef.current);
       maxDurationTimerRef.current = null;
     }
+    stopLocalRecognition();
     if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
       mediaRecorderRef.current.stop();
       setIsRecording(false);
@@ -86,6 +167,7 @@ export const StepPronunciation: React.FC<StepPronunciationProps> = ({
     if (evaluating) return;
     setFeedback(null);
     audioChunksRef.current = [];
+    localTranscriptRef.current = '';
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -115,10 +197,13 @@ export const StepPronunciation: React.FC<StepPronunciationProps> = ({
         studentAudioUrlRef.current = objUrl;
         setStudentAudioUrl(objUrl);
 
-        await evaluateAudio(audioBlob);
+        // 等待 120ms 让浏览器 SpeechRecognition 完成尾音转写回调
+        await new Promise((resolve) => setTimeout(resolve, 120));
+        await evaluateAudio(audioBlob, localTranscriptRef.current.trim());
       };
 
       recorder.start();
+      startLocalRecognition();
       setIsRecording(true);
 
       // 8 秒最长自动停止保护
@@ -126,6 +211,7 @@ export const StepPronunciation: React.FC<StepPronunciationProps> = ({
         stopRecording();
       }, 8000);
     } catch {
+      stopLocalRecognition();
       setFeedback('未能获取麦克风权限，您可开启右上角「静音模式」完成学习');
     }
   };
@@ -159,12 +245,31 @@ export const StepPronunciation: React.FC<StepPronunciationProps> = ({
     }
   };
 
-  const evaluateAudio = async (blob: Blob) => {
+  const evaluateLocally = (localTranscript: string, sourceLabel: string) => {
+    if (!localTranscript) {
+      if (hasLocalSpeechRecognition) {
+        handleScoreResult(0, `${sourceLabel}未检测到清晰语音，请靠近麦克风清晰朗读或开启「静音模式」`);
+      } else {
+        setLastScore(0);
+        setFeedback('当前浏览器离线不支持本地语音识别，请联网使用 Whisper 评测或开启右上角「静音模式」');
+      }
+      return;
+    }
+
+    const result = evaluatePronunciationSimilarity(word.text, localTranscript);
+    const msg = result.isAccurate
+      ? `${sourceLabel}发音标准！（识别为 "${localTranscript}"）`
+      : `${sourceLabel}读音略有偏差（识别为 "${localTranscript}"），请重听标准音对比后再试`;
+    handleScoreResult(result.score, msg);
+  };
+
+  const evaluateAudio = async (blob: Blob, localTranscript: string) => {
     setEvaluating(true);
 
+    // 离线双模兜底：优先使用浏览器本地 SpeechRecognition + 音素相似度评分
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       setEvaluating(false);
-      handleScoreResult(85, '离线模式已记录跟读，建议联网后再次精练');
+      evaluateLocally(localTranscript, '离线语音评测：');
       return;
     }
 
@@ -177,12 +282,20 @@ export const StepPronunciation: React.FC<StepPronunciationProps> = ({
           body: JSON.stringify({
             targetText: word.text,
             audioBase64: base64Audio,
+            recognizedTextFallback: localTranscript || undefined,
           }),
         });
-        handleScoreResult(res.score ?? 0, res.feedback || '评测完成');
+        const recognizedSuffix =
+          res.recognizedText && !res.isAccurate ? `（识别为 "${res.recognizedText}"）` : '';
+        handleScoreResult(res.score ?? 0, `${res.feedback || '评测完成'}${recognizedSuffix}`);
       } catch {
-        setLastScore(0);
-        setFeedback('云端语音评测暂时不可用，请重试或开启右上角「静音模式」');
+        // 云端评测请求失败时，若本地语音识别已有结果则无缝降级本地评测
+        if (localTranscript) {
+          evaluateLocally(localTranscript, '本地语音降级评测：');
+        } else {
+          setLastScore(0);
+          setFeedback('云端语音评测暂时不可用，请重试或开启右上角「静音模式」');
+        }
       } finally {
         setEvaluating(false);
       }

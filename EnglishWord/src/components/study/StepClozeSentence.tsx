@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { LetterSlotInput } from './LetterSlotInput';
 import { splitSentenceForCloze } from '@shared/inflections';
 import { PenTool } from 'lucide-react';
@@ -20,6 +20,10 @@ export const StepClozeSentence: React.FC<StepClozeSentenceProps> = ({
   onPenaltyTriggered,
 }) => {
   const [currentIdx, setCurrentIdx] = useState(initialExampleIndex);
+
+  useEffect(() => {
+    setCurrentIdx(initialExampleIndex);
+  }, [word.normalizedText, initialExampleIndex]);
 
   const examples =
     word.examples.length > 0

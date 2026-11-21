@@ -12,7 +12,7 @@ import {
 import { useStudyStore } from '../../stores/useStudyStore';
 import { useReviewStore } from '../../stores/useReviewStore';
 import { playWordAudio } from '../../db/audioCache';
-import { isWordDueForReview, getTodayDateStr } from '@shared/ebbinghaus';
+import { isWordDueForReview, getTodayDateStr, addDays } from '@shared/ebbinghaus';
 import {
   Library,
   Plus,
@@ -47,6 +47,7 @@ export const WordLibraryPage: React.FC = () => {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [tagFilter, setTagFilter] = useState<string>('all');
+  const [dateFilter, setDateFilter] = useState<string>('all');
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
 
@@ -102,14 +103,18 @@ export const WordLibraryPage: React.FC = () => {
     refreshLibrary();
   }, []);
 
-  // 统计摘要与可用标签集合
-  const { allTags, unlearnedCount, dueReviewCount } = useMemo(() => {
+  // 统计摘要、可用标签与添加日期集合
+  const { allTags, allAddedDates, unlearnedCount, dueReviewCount } = useMemo(() => {
     const tagSet = new Set<string>();
+    const dateSet = new Set<string>();
     let unlearned = 0;
     let due = 0;
     const todayStr = getTodayDateStr();
 
     for (const w of words) {
+      if (w.createdAt) {
+        dateSet.add(getTodayDateStr(new Date(w.createdAt)));
+      }
       for (const t of w.tags || []) {
         if (t && t.trim()) tagSet.add(t.trim());
       }
@@ -123,6 +128,7 @@ export const WordLibraryPage: React.FC = () => {
 
     return {
       allTags: Array.from(tagSet),
+      allAddedDates: Array.from(dateSet).sort((a, b) => b.localeCompare(a)),
       unlearnedCount: unlearned,
       dueReviewCount: due,
     };
@@ -131,6 +137,10 @@ export const WordLibraryPage: React.FC = () => {
   // 客户端检索与多维度过滤（断网时也可丝滑检索）
   const filteredWords = useMemo(() => {
     const q = search.trim().toLowerCase();
+    const todayStr = getTodayDateStr();
+    const last7dStart = addDays(todayStr, -6);
+    const last30dStart = addDays(todayStr, -29);
+
     return words.filter((w) => {
       if (q) {
         const matchText = w.normalizedText.includes(q) || w.text.toLowerCase().includes(q);
@@ -153,9 +163,22 @@ export const WordLibraryPage: React.FC = () => {
         if (!w.tags || !w.tags.includes(tagFilter)) return false;
       }
 
+      if (dateFilter !== 'all') {
+        const addedDate = getTodayDateStr(new Date(w.createdAt));
+        if (dateFilter === 'today') {
+          if (addedDate !== todayStr) return false;
+        } else if (dateFilter === '7d') {
+          if (addedDate < last7dStart) return false;
+        } else if (dateFilter === '30d') {
+          if (addedDate < last30dStart) return false;
+        } else if (addedDate !== dateFilter) {
+          return false;
+        }
+      }
+
       return true;
     });
-  }, [words, progressMap, search, statusFilter, tagFilter]);
+  }, [words, progressMap, search, statusFilter, tagFilter, dateFilter]);
 
   const handleOpenCreate = () => {
     setError('');
@@ -546,10 +569,32 @@ export const WordLibraryPage: React.FC = () => {
             </button>
           ))}
 
+          <select
+            value={dateFilter}
+            onChange={(e) => setDateFilter(e.target.value)}
+            aria-label="按添加日期筛选"
+            className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-white text-slate-600 border border-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500/20 whitespace-nowrap"
+          >
+            <option value="all">全部日期</option>
+            <option value="today">今天添加</option>
+            <option value="7d">近 7 天</option>
+            <option value="30d">近 30 天</option>
+            {allAddedDates.length > 0 && (
+              <optgroup label="按具体添加日期">
+                {allAddedDates.map((d) => (
+                  <option key={d} value={d}>
+                    {d}
+                  </option>
+                ))}
+              </optgroup>
+            )}
+          </select>
+
           {allTags.length > 0 && (
             <select
               value={tagFilter}
               onChange={(e) => setTagFilter(e.target.value)}
+              aria-label="按标签筛选"
               className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-white text-slate-600 border border-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500/20 whitespace-nowrap"
             >
               <option value="all">全部标签</option>

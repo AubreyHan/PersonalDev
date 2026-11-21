@@ -99,19 +99,12 @@ export const LoginPage: React.FC = () => {
             </button>
           </form>
 
-          {/* 提示信息 */}
+          {/* 安全使用提示 */}
           <div className="mt-6 pt-5 border-t border-slate-100 flex items-start gap-2.5 text-xs text-slate-500 bg-slate-50 p-3.5 rounded-2xl">
             <Info className="w-4 h-4 text-blue-500 flex-shrink-0 mt-0.5" />
-            <div className="space-y-1 min-w-0">
-              <div>
-                <span className="font-semibold text-slate-700">系统管理员：</span>
-                账号 <code className="bg-slate-200/80 px-1 py-0.5 rounded text-slate-800 whitespace-nowrap">admin</code>，初始密码{' '}
-                <code className="bg-slate-200/80 px-1 py-0.5 rounded text-slate-800 whitespace-nowrap">P@ss=w0rd</code>
-              </div>
-              <div>
-                <span className="font-semibold text-slate-700">新创建用户：</span>
-                默认密码均为 <code className="bg-slate-200/80 px-1 py-0.5 rounded text-slate-800 whitespace-nowrap">passw0rd</code>
-              </div>
+            <div className="space-y-1 min-w-0 leading-relaxed">
+              <div>如需开通个人学习账号或忘记密码，请联系系统管理员协助处理。</div>
+              <div>首次登录后建议立即在右上角修改个人密码以保障账号安全。</div>
             </div>
           </div>
         </div>
