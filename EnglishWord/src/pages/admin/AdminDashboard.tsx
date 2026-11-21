@@ -547,11 +547,11 @@ export const AdminDashboard: React.FC = () => {
         </div>
       )}
 
-      {/* 管理用户词库弹窗 */}
+      {/* 管理用户词库弹窗（精简按 A-Z 排序，支持多选批量删除） */}
       {wordModalUser && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/50 backdrop-blur-sm animate-fade-in">
-          <div className="bg-white rounded-3xl max-w-2xl w-full p-4 sm:p-6 shadow-2xl border border-slate-100 max-h-[86dvh] flex flex-col">
-            <div className="flex items-center justify-between gap-2 pb-4 border-b border-slate-100">
+          <div className="bg-white rounded-3xl max-w-xl w-full p-4 sm:p-6 shadow-2xl border border-slate-100 max-h-[86dvh] flex flex-col">
+            <div className="flex items-center justify-between gap-2 pb-3.5 border-b border-slate-100">
               <div className="min-w-0">
                 <h3 className="font-bold text-slate-900 flex items-center gap-2 text-base sm:text-lg">
                   <BookOpen className="w-5 h-5 text-blue-600 shrink-0" />
@@ -560,13 +560,14 @@ export const AdminDashboard: React.FC = () => {
                   </span>
                 </h3>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  共 {userWords.length} 个词条 · 删除词条将同步清理其对应的学习与艾宾浩斯复习记录
+                  按首字母 A–Z 排序 · 共 {userWords.length} 个词条 · 可多选同时删除
                 </p>
               </div>
               <button
                 onClick={() => {
                   setWordModalUser(null);
-                  setConfirmDeleteWordId(null);
+                  setSelectedWordIds(new Set());
+                  setConfirmBatchDelete(false);
                 }}
                 className="text-slate-400 hover:text-slate-600 p-1 rounded-lg shrink-0"
               >
@@ -581,15 +582,26 @@ export const AdminDashboard: React.FC = () => {
               </div>
             )}
 
-            <div className="mt-3 relative">
-              <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
-              <input
-                type="text"
-                value={wordSearch}
-                onChange={(e) => setWordSearch(e.target.value)}
-                placeholder="搜索该用户的英文单词、词组或中文释义..."
-                className="w-full pl-10 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
-              />
+            <div className="mt-3 flex items-center gap-2.5">
+              <div className="relative flex-1 min-w-0">
+                <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  value={wordSearch}
+                  onChange={(e) => setWordSearch(e.target.value)}
+                  placeholder="搜索单词或词组..."
+                  className="w-full pl-10 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+                />
+              </div>
+              {filteredModalWords.length > 0 && (
+                <button
+                  type="button"
+                  onClick={toggleSelectAllFiltered}
+                  className="px-3 py-2 text-xs font-semibold rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 whitespace-nowrap shrink-0"
+                >
+                  {allFilteredSelected ? '取消全选' : '全选当前'}
+                </button>
+              )}
             </div>
 
             <div className="mt-3 flex-1 overflow-y-auto divide-y divide-slate-100 border border-slate-100 rounded-2xl">
