@@ -1,5 +1,6 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import app from '../api/[[route]]';
+import { getTodayDateStr } from '../../shared/ebbinghaus';
 
 /**
  * 内存简易 SQLite / Mock D1 实现，用于全链路 API 接口自动化测试
@@ -276,6 +277,58 @@ describe('Full Backend API Integration Tests', () => {
       DB: mockDb,
       JWT_SECRET: 'test_super_secret_jwt_key_32_bytes_long!!',
     };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(typeof input === 'string' ? input : input.toString());
+        const q = (url.searchParams.get('q') || '').toLowerCase();
+        if (url.pathname.includes('/jsonapi') && q === 'be related to') {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              ec: {
+                word: [
+                  {
+                    usphone: 'biː rɪˈleɪtɪd tuː',
+                    trs: [{ tr: [{ l: { i: ['与……有关：存在某种联系'] } }] }],
+                  },
+                ],
+              },
+              blng_sents_part: {
+                'sentence-pair': [
+                  {
+                    sentence: 'This topic is related to our study.',
+                    'sentence-translation': '这个主题与我们的研究有关。',
+                  },
+                ],
+              },
+            }),
+          } as unknown as Response;
+        }
+        if (url.pathname.includes('/jsonapi') && q === 'predict') {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              ec: {
+                word: [
+                  {
+                    usphone: 'prɪˈdɪkt',
+                    trs: [{ tr: [{ l: { i: ['v. 预测，预言'] } }] }],
+                  },
+                ],
+              },
+            }),
+          } as unknown as Response;
+        }
+        return { ok: false, status: 404, json: async () => ({}) } as unknown as Response;
+      })
+    );
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
   });
 
   it('AC-1: admin initializes, validates username rules, and creates a regular user', async () => {
@@ -459,6 +512,20 @@ describe('Full Backend API Integration Tests', () => {
     expect(statsRes.stats.reviewingCount).toBe(1);
     expect(statsRes.weakWords).toHaveLength(1);
 
+    // Date filter check on GET /api/words?date=YYYY-MM-DD
+    const todayStr = getTodayDateStr();
+    const todayWords: any = await (await app.request(`/api/words?date=${todayStr}`, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${tokenA}` },
+    }, env)).json();
+    expect(todayWords.words).toHaveLength(2);
+
+    const otherDayWords: any = await (await app.request('/api/words?date=2000-01-01', {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${tokenA}` },
+    }, env)).json();
+    expect(otherDayWords.words).toHaveLength(0);
+
     // Delete "be related to" cascades and clears its user_word_progress (leaving "predict")
     const delRes = await app.request(`/api/words/${savedWord.id}`, {
       method: 'DELETE',
@@ -488,7 +555,7 @@ describe('Full Backend API Integration Tests', () => {
     expect(pullAfterDelete.progress).toHaveLength(0);
   });
 
-  it('speech/evaluate returns 0 on silence from Whisper instead of awarding fake fallback score', async () => {
+  it('speech/evaluate requires authentication and returns 0 on silence from Whisper instead of fake fallback score', async () => {
     const aiEnv = {
       ...env,
       AI: {
@@ -499,9 +566,28 @@ describe('Full Backend API Integration Tests', () => {
       },
     };
 
-    const silenceRes = await app.request('/api/speech/evaluate', {
+    // Unauthenticated call must be rejected with 401
+    const unauthRes = await app.request('/api/speech/evaluate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        targetText: 'hello',
+        audioBase64: btoa('hello-audio-bytes'),
+      }),
+    }, aiEnv);
+    expect(unauthRes.status).toBe(401);
+
+    // Login to acquire valid Bearer token
+    const loginRes = await app.request('/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'admin', password: 'P@ss=w0rd' }),
+    }, aiEnv);
+    const { token } = (await loginRes.json()) as any;
+
+    const silenceRes = await app.request('/api/speech/evaluate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
       body: JSON.stringify({
         targetText: 'hello',
         audioBase64: btoa('1234'),
@@ -515,14 +601,42 @@ describe('Full Backend API Integration Tests', () => {
 
     const speechRes = await app.request('/api/speech/evaluate', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
       body: JSON.stringify({
         targetText: 'hello',
         audioBase64: btoa('hello-audio-bytes'),
       }),
     }, aiEnv);
+    expect(speechRes.status).toBe(200);
     const speechData: any = await speechRes.json();
     expect(speechData.score).toBe(100);
     expect(speechData.isAccurate).toBe(true);
+
+    // When AI binding is absent, recognizedTextFallback from browser SpeechRecognition is evaluated
+    const fallbackRes = await app.request('/api/speech/evaluate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        targetText: 'hello',
+        recognizedTextFallback: 'hello',
+      }),
+    }, env);
+    expect(fallbackRes.status).toBe(200);
+    const fallbackData: any = await fallbackRes.json();
+    expect(fallbackData.score).toBe(100);
+    expect(fallbackData.isAccurate).toBe(true);
+  });
+
+  it('rejects non-localhost login/auth requests when JWT_SECRET is missing in production', async () => {
+    const prodEnvWithoutSecret = { DB: mockDb };
+    const res = await app.request('https://english-word.aubreyhan.workers.dev/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'admin', password: 'P@ss=w0rd' }),
+    }, prodEnvWithoutSecret);
+
+    expect(res.status).toBe(500);
+    const data: any = await res.json();
+    expect(data.error).toBe('SERVER_CONFIG_ERROR');
   });
 });
