@@ -445,13 +445,12 @@ bool GnssDriver::applyM9nConfiguration(uint16_t measRateMs) {
     navOk &= (_gnss.setVal8(GnssConfig::KEY_NAVSPG_INFIL_MINCNO,
                             GnssConfig::STAGE1_ACQ_MIN_CNO_DBHZ, VAL_LAYER_RAM, 250) != 0);
 
-    // Explicit 4-constellation + QZSS & L1/B1/B1C/E1 sub-signal enables (matches NEO-M9N SPG 4.04)
-    const uint32_t sigKeys[11] = {
+    // Explicit 4-constellation + QZSS & L1/B1/E1 sub-signal enables (matches NEO-M9N SPG 4.04)
+    const uint32_t sigKeys[10] = {
         UBLOX_CFG_SIGNAL_GPS_ENA,
         UBLOX_CFG_SIGNAL_GPS_L1CA_ENA,
         UBLOX_CFG_SIGNAL_BDS_ENA,
         UBLOX_CFG_SIGNAL_BDS_B1_ENA,
-        UBLOX_CFG_SIGNAL_BDS_B1C_ENA,
         UBLOX_CFG_SIGNAL_GLO_ENA,
         UBLOX_CFG_SIGNAL_GLO_L1_ENA,
         UBLOX_CFG_SIGNAL_GAL_ENA,
@@ -474,7 +473,7 @@ bool GnssDriver::applyM9nConfiguration(uint16_t measRateMs) {
     _gnss.assumeAutoDOP(true, true);
     _gnss.assumeAutoNAVSAT(true, true);
 
-    Serial.printf("[GNSS] Config applied: baud=%lu meas=%ums proto=%d msgout=%d nav=%d sig=%u/11 itfm=%d\n",
+    Serial.printf("[GNSS] Config applied: baud=%lu meas=%ums proto=%d msgout=%d nav=%d sig=%u/10 itfm=%d\n",
                   static_cast<unsigned long>(_activeBaud),
                   static_cast<unsigned>(_measRateMs),
                   protoOk ? 1 : 0, msgOutOk ? 1 : 0, navOk ? 1 : 0,
@@ -550,6 +549,23 @@ bool GnssDriver::begin(uint16_t measRateMs) {
 
     if (_uartOnline) {
         (void)injectWarmStartAssistance();
+    }
+    if (_uartOnline && _twoWayAcked) {
+        const bool bootRf = pollMonRfOnce(1500U);
+        GnssData rfSnap = {};
+        {
+            StateGuard guard(SystemState::instance(), pdMS_TO_TICKS(10));
+            if (guard) {
+                rfSnap = SystemState::instance().data().gnss;
+            }
+        }
+        Serial.printf("[GNSS] Boot MON-RF: ok=%d ant=%u pwr=%u jam=%u noise=%u agc=%u\n",
+                      bootRf ? 1 : 0,
+                      static_cast<unsigned>(rfSnap.antennaStatus),
+                      static_cast<unsigned>(rfSnap.antennaPower),
+                      static_cast<unsigned>(rfSnap.jammingState),
+                      static_cast<unsigned>(rfSnap.rfNoiseLevel),
+                      static_cast<unsigned>(rfSnap.rfAgcCount));
     }
     return _uartOnline;
 }
@@ -1202,23 +1218,19 @@ void GnssDriver::processNavPvt(uint32_t nowMs) {
     }
 }
 
-void GnssDriver::pollMonRf(uint32_t nowMs) {
-    if ((nowMs - _lastMonRfPollMs) < GnssConfig::MON_RF_POLL_MS) {
-        return;
-    }
-    _lastMonRfPollMs = nowMs;
-
+bool GnssDriver::pollMonRfOnce(uint16_t timeoutMs) {
     UBX_MON_RF_data_t rfData = {};
     bool rfOk = false;
     {
-        UartLock lock(_uartMutex);
-        if (lock && _uartOnline) {
-            rfOk = _gnss.getRFinformation(&rfData, 250);
+        UartLock lock(_uartMutex, pdMS_TO_TICKS(50));
+        if (!lock || !_uartOnline || !_twoWayAcked) {
+            return false;
         }
+        rfOk = _gnss.getRFinformation(&rfData, timeoutMs);
     }
 
     if (!rfOk || rfData.header.nBlocks == 0) {
-        return;
+        return false;
     }
     _monRfOkCount++;
 
@@ -1240,6 +1252,15 @@ void GnssDriver::pollMonRf(uint32_t nowMs) {
         gnss.rfAgcCount         = b0.agcCnt;
         gnss.cwJammingIndicator = b0.jamInd;
     }
+    return true;
+}
+
+void GnssDriver::pollMonRfPeriodic(uint32_t nowMs) {
+    if (!_uartOnline || !_twoWayAcked || (nowMs - _lastMonRfPollMs) < 5000UL) {
+        return;
+    }
+    _lastMonRfPollMs = nowMs;
+    (void)pollMonRfOnce(1300U);
 }
 
 void GnssDriver::handleTripCommandsAndRollover(uint32_t /*nowMs*/) {
@@ -1632,9 +1653,6 @@ void GnssDriver::update(uint32_t nowMs) {
                 _noFixWatchdogMs = nowMs;
             }
         }
-
-        // Poll UBX-MON-RF (0x0A 0x38) every 2000ms
-        pollMonRf(nowMs);
 
         // Emit periodic 5-second GNSS diagnostic telemetry on USB Serial
         if ((nowMs - _lastDiagLogMs) >= 5000UL) {

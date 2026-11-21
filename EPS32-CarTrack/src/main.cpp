@@ -238,6 +238,7 @@ void netCloudTask(void* pvParameters) {
         TimeService::instance().update();
         AgpsService::instance().update();
         GnssDriver::instance().flushAssistNowStream();
+        GnssDriver::instance().pollMonRfPeriodic(tickStartMs);
         WeatherService::instance().update();
         OneDriveSyncService::instance().update();
 

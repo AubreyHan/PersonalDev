@@ -37,8 +37,11 @@ public:
     bool begin(uint16_t measRateMs = GnssConfig::MEAS_RATE_MS);
 
     // Non-blocking Core 0 update tick: drains UBX stream, runs two-stage filter,
-    // 45s hotstart watchdog, 2s MON-RF poll, trip odometer, 30s charts & trail.
+    // hotstart watchdog, trip odometer, 30s charts & trail.
     void update(uint32_t nowMs = millis());
+
+    // Periodic 5s UBX-MON-RF (0x0A 0x38) poll for lower-priority Core 0 task (non-blocking for 50Hz IMU).
+    void pollMonRfPeriodic(uint32_t nowMs = millis());
 
     // Dynamically adjust navigation rate (e.g. 5Hz or 10Hz) via UBX-CFG-VALSET.
     bool setNavigationRateHz(uint8_t navRateHz);
@@ -95,7 +98,7 @@ private:
     void processNavDop();
     void processNavSat();
     void processNavPvt(uint32_t nowMs);
-    void pollMonRf(uint32_t nowMs);
+    bool pollMonRfOnce(uint16_t timeoutMs);
 
     void handleTripCommandsAndRollover(uint32_t nowMs);
     void updateTripOdometerAndTrails(uint32_t nowMs);
