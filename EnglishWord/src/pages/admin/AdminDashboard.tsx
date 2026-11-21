@@ -615,62 +615,31 @@ export const AdminDashboard: React.FC = () => {
                   {userWords.length === 0 ? '该用户暂未添加任何单词或词组' : '无匹配的词条'}
                 </div>
               ) : (
-                filteredModalWords.map((w) => (
-                  <div
-                    key={w.id}
-                    className="p-3.5 sm:px-4 flex items-center justify-between gap-3 hover:bg-slate-50/70 transition-colors"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="font-bold text-slate-900 text-sm sm:text-base break-words">
-                          {w.text}
-                        </span>
-                        {w.phoneticUs && (
-                          <span className="text-xs font-mono text-slate-400">{w.phoneticUs}</span>
-                        )}
-                        {renderWordStatusBadge(w)}
-                      </div>
-                      <div className="text-xs text-slate-500 mt-1 line-clamp-1">
-                        {w.meanings.map((m) => `${m.pos} ${m.zh}`).join('； ') || '（无中文释义）'}
-                      </div>
-                      <div className="text-[11px] text-slate-400 mt-0.5">
-                        添加于 {new Date(w.createdAt).toLocaleDateString()}
-                      </div>
-                    </div>
-
-                    <div className="shrink-0 flex items-center gap-1.5">
-                      {confirmDeleteWordId === w.id ? (
-                        <>
-                          <button
-                            type="button"
-                            disabled={deletingWordId === w.id}
-                            onClick={() => handleDeleteUserWord(w)}
-                            className="px-2.5 py-1.5 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 disabled:opacity-50 rounded-lg whitespace-nowrap"
-                          >
-                            {deletingWordId === w.id ? '删除中...' : '确认删除'}
-                          </button>
-                          <button
-                            type="button"
-                            disabled={deletingWordId === w.id}
-                            onClick={() => setConfirmDeleteWordId(null)}
-                            className="px-2 py-1.5 text-xs font-medium text-slate-500 hover:bg-slate-100 rounded-lg whitespace-nowrap"
-                          >
-                            取消
-                          </button>
-                        </>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteWordId(w.id)}
-                          title={`删除词条 ${w.text}`}
-                          className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                ))
+                filteredModalWords.map((w) => {
+                  const checked = selectedWordIds.has(w.id);
+                  return (
+                    <label
+                      key={w.id}
+                      className={`px-4 py-3 flex items-center gap-3 cursor-pointer select-none transition-colors ${
+                        checked ? "bg-red-50/60" : "hover:bg-slate-50/80"
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => toggleSelectWord(w.id)}
+                        className="w-4 h-4 rounded border-slate-300 text-red-600 focus:ring-red-500/30 shrink-0 cursor-pointer"
+                      />
+                      <span
+                        className={`text-sm sm:text-base font-medium break-words min-w-0 flex-1 ${
+                          checked ? "text-red-700 font-semibold" : "text-slate-800"
+                        }`}
+                      >
+                        {w.text}
+                      </span>
+                    </label>
+                  );
+                })
               )}
             </div>
 

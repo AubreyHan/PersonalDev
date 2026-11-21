@@ -2849,7 +2849,7 @@ adminRouter.get("/users/:userId/words", async (c) => {
     sql += " AND (uw.normalized_text LIKE ? OR uw.meanings_json LIKE ?)";
     params.push(`%${query}%`, `%${query}%`);
   }
-  sql += " ORDER BY uw.created_at DESC";
+  sql += " ORDER BY uw.normalized_text ASC";
   const rows = await db.prepare(sql).bind(...params).all();
   const words = rows.results.map((r) => ({
     id: r.id,
@@ -2891,6 +2891,44 @@ adminRouter.delete("/users/:userId/words/:wordId", async (c) => {
     message: `\u5DF2\u5220\u9664\u8BCD\u6761 "${existing.text}"`,
     wordId: existing.id,
     normalizedText: existing.normalized_text
+  });
+});
+adminRouter.post("/users/:userId/words/batch-delete", async (c) => {
+  const db = c.env.DB;
+  const userId = c.req.param("userId");
+  const body = await c.req.json().catch(() => ({}));
+  const rawIds = body.wordIds;
+  if (!Array.isArray(rawIds)) {
+    return c.json({ error: "BAD_REQUEST", message: "\u8BF7\u9009\u62E9\u8981\u5220\u9664\u7684\u8BCD\u6761" }, 400);
+  }
+  const targetIds = new Set(
+    rawIds.filter((id) => typeof id === "string" && id.trim().length > 0)
+  );
+  if (targetIds.size === 0) {
+    return c.json({ error: "BAD_REQUEST", message: "\u8BF7\u9009\u62E9\u81F3\u5C11\u4E00\u4E2A\u8BCD\u6761" }, 400);
+  }
+  const user = await db.prepare("SELECT id, role FROM users WHERE id = ?").bind(userId).first();
+  if (!user || user.role === "admin") {
+    return c.json({ error: "NOT_FOUND", message: "\u7528\u6237\u4E0D\u5B58\u5728" }, 404);
+  }
+  const allUserWords = await db.prepare("SELECT id, normalized_text FROM user_words WHERE user_id = ?").bind(userId).all();
+  const matched = allUserWords.results.filter((w) => targetIds.has(w.id));
+  if (matched.length === 0) {
+    return c.json({ error: "NOT_FOUND", message: "\u672A\u627E\u5230\u53EF\u5220\u9664\u7684\u8BCD\u6761" }, 404);
+  }
+  const statements = [];
+  for (const w of matched) {
+    statements.push(
+      db.prepare("DELETE FROM user_words WHERE id = ? AND user_id = ?").bind(w.id, userId),
+      db.prepare("DELETE FROM user_word_progress WHERE user_id = ? AND normalized_text = ?").bind(userId, w.normalized_text)
+    );
+  }
+  await db.batch(statements);
+  return c.json({
+    success: true,
+    message: `\u5DF2\u6210\u529F\u5220\u9664 ${matched.length} \u4E2A\u8BCD\u6761`,
+    deletedCount: matched.length,
+    deletedIds: matched.map((w) => w.id)
   });
 });
 
