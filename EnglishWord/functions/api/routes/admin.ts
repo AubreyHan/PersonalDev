@@ -189,7 +189,7 @@ adminRouter.get('/users/:userId/words', async (c) => {
     params.push(`%${query}%`, `%${query}%`);
   }
 
-  sql += ' ORDER BY uw.created_at DESC';
+  sql += ' ORDER BY uw.normalized_text ASC';
 
   const rows = await db.prepare(sql).bind(...params).all<any>();
   const words = rows.results.map((r) => ({
@@ -246,5 +246,64 @@ adminRouter.delete('/users/:userId/words/:wordId', async (c) => {
     message: `已删除词条 "${existing.text}"`,
     wordId: existing.id,
     normalizedText: existing.normalized_text,
+  });
+});
+
+/**
+ * 批量删除指定用户的多个词条（级联清理对应的学习/复习进度）
+ */
+adminRouter.post('/users/:userId/words/batch-delete', async (c) => {
+  const db = c.env.DB;
+  const userId = c.req.param('userId');
+  const body = await c.req.json().catch(() => ({}));
+  const rawIds: unknown = body.wordIds;
+
+  if (!Array.isArray(rawIds)) {
+    return c.json({ error: 'BAD_REQUEST', message: '请选择要删除的词条' }, 400);
+  }
+
+  const targetIds = new Set(
+    rawIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+  );
+  if (targetIds.size === 0) {
+    return c.json({ error: 'BAD_REQUEST', message: '请选择至少一个词条' }, 400);
+  }
+
+  const user = await db
+    .prepare('SELECT id, role FROM users WHERE id = ?')
+    .bind(userId)
+    .first<{ id: string; role: string }>();
+
+  if (!user || user.role === 'admin') {
+    return c.json({ error: 'NOT_FOUND', message: '用户不存在' }, 404);
+  }
+
+  const allUserWords = await db
+    .prepare('SELECT id, normalized_text FROM user_words WHERE user_id = ?')
+    .bind(userId)
+    .all<{ id: string; normalized_text: string }>();
+
+  const matched = allUserWords.results.filter((w) => targetIds.has(w.id));
+  if (matched.length === 0) {
+    return c.json({ error: 'NOT_FOUND', message: '未找到可删除的词条' }, 404);
+  }
+
+  const statements: any[] = [];
+  for (const w of matched) {
+    statements.push(
+      db.prepare('DELETE FROM user_words WHERE id = ? AND user_id = ?').bind(w.id, userId),
+      db
+        .prepare('DELETE FROM user_word_progress WHERE user_id = ? AND normalized_text = ?')
+        .bind(userId, w.normalized_text)
+    );
+  }
+
+  await db.batch(statements);
+
+  return c.json({
+    success: true,
+    message: `已成功删除 ${matched.length} 个词条`,
+    deletedCount: matched.length,
+    deletedIds: matched.map((w) => w.id),
   });
 });

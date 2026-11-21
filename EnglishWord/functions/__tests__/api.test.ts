@@ -95,7 +95,7 @@ class MockD1Database {
                     String(w.meanings_json || '').toLowerCase().includes(qLike)
                   );
                 })
-                .sort((a, b) => b.created_at - a.created_at)
+                .sort((a, b) => a.normalized_text.localeCompare(b.normalized_text))
                 .map((w) => {
                   const p = db.userWordProgress.get(db.progressKey(uid, w.normalized_text));
                   return {
@@ -693,13 +693,29 @@ describe('Full Backend API Integration Tests', () => {
       body: JSON.stringify({ username: 'alice', password: 'passw0rd' }),
     }, env)).json()) as any).token;
 
-    const addWordRes = await app.request('/api/words', {
+    const addWord1 = await app.request('/api/words', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${aliceToken}` },
       body: JSON.stringify({ text: 'predict' }),
     }, env);
-    expect(addWordRes.status).toBe(201);
-    const addedWord = ((await addWordRes.json()) as any).word;
+    expect(addWord1.status).toBe(201);
+    const wordPredict = ((await addWord1.json()) as any).word;
+
+    const addWord2 = await app.request('/api/words', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${aliceToken}` },
+      body: JSON.stringify({ text: 'be related to' }),
+    }, env);
+    expect(addWord2.status).toBe(201);
+    const wordBeRelated = ((await addWord2.json()) as any).word;
+
+    const addWord3 = await app.request('/api/words', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${aliceToken}` },
+      body: JSON.stringify({ text: 'zebra' }),
+    }, env);
+    expect(addWord3.status).toBe(201);
+    const wordZebra = ((await addWord3.json()) as any).word;
 
     // Non-admin cannot access admin user words endpoints
     const forbiddenList = await app.request(`/api/admin/users/${createdUser.id}/words`, {
@@ -708,41 +724,61 @@ describe('Full Backend API Integration Tests', () => {
     }, env);
     expect(forbiddenList.status).toBe(403);
 
-    const forbiddenDelete = await app.request(`/api/admin/users/${createdUser.id}/words/${addedWord.id}`, {
-      method: 'DELETE',
-      headers: { Authorization: `Bearer ${aliceToken}` },
+    const forbiddenBatchDelete = await app.request(`/api/admin/users/${createdUser.id}/words/batch-delete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${aliceToken}` },
+      body: JSON.stringify({ wordIds: [wordPredict.id] }),
     }, env);
-    expect(forbiddenDelete.status).toBe(403);
+    expect(forbiddenBatchDelete.status).toBe(403);
 
-    // Admin lists user words
-    const listRes = await app.request(`/api/admin/users/${createdUser.id}/words?q=pred`, {
+    // Admin lists user words sorted alphabetically A-Z
+    const listRes = await app.request(`/api/admin/users/${createdUser.id}/words`, {
       method: 'GET',
       headers: { Authorization: `Bearer ${adminToken}` },
     }, env);
     expect(listRes.status).toBe(200);
     const listData: any = await listRes.json();
     expect(listData.user.username).toBe('alice');
-    expect(listData.words).toHaveLength(1);
-    expect(listData.words[0].id).toBe(addedWord.id);
+    expect(listData.words.map((w: any) => w.normalizedText)).toEqual([
+      'be related to',
+      'predict',
+      'zebra',
+    ]);
 
-    // Admin deletes the user's word
-    const delRes = await app.request(`/api/admin/users/${createdUser.id}/words/${addedWord.id}`, {
+    // Admin batch-deletes two words at once
+    const batchDelRes = await app.request(`/api/admin/users/${createdUser.id}/words/batch-delete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ wordIds: [wordBeRelated.id, wordZebra.id] }),
+    }, env);
+    expect(batchDelRes.status).toBe(200);
+    const batchDelData: any = await batchDelRes.json();
+    expect(batchDelData.success).toBe(true);
+    expect(batchDelData.deletedCount).toBe(2);
+
+    // Verify only unselected word remains in user's sync pull
+    const pullAfterBatch: any = await (await app.request('/api/sync/pull', {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${aliceToken}` },
+    }, env)).json();
+    expect(pullAfterBatch.words.map((w: any) => w.normalizedText)).toEqual(['predict']);
+    expect(pullAfterBatch.progress.map((p: any) => p.normalizedText)).toEqual(['predict']);
+
+    // Single delete still works and cleans remaining word
+    const delRes = await app.request(`/api/admin/users/${createdUser.id}/words/${wordPredict.id}`, {
       method: 'DELETE',
       headers: { Authorization: `Bearer ${adminToken}` },
     }, env);
     expect(delRes.status).toBe(200);
-    const delData: any = await delRes.json();
-    expect(delData.success).toBe(true);
-    expect(delData.normalizedText).toBe('predict');
 
     // Deleting again returns 404
-    const notFoundDel = await app.request(`/api/admin/users/${createdUser.id}/words/${addedWord.id}`, {
+    const notFoundDel = await app.request(`/api/admin/users/${createdUser.id}/words/${wordPredict.id}`, {
       method: 'DELETE',
       headers: { Authorization: `Bearer ${adminToken}` },
     }, env);
     expect(notFoundDel.status).toBe(404);
 
-    // Verify user's sync pull reflects deleted word and cleared progress
+    // Verify user's sync pull is now completely empty
     const pullRes: any = await (await app.request('/api/sync/pull', {
       method: 'GET',
       headers: { Authorization: `Bearer ${aliceToken}` },

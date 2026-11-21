@@ -68,8 +68,9 @@ export const AdminDashboard: React.FC = () => {
   const [userWords, setUserWords] = useState<AdminUserWordRow[]>([]);
   const [wordsLoading, setWordsLoading] = useState(false);
   const [wordSearch, setWordSearch] = useState('');
-  const [confirmDeleteWordId, setConfirmDeleteWordId] = useState<string | null>(null);
-  const [deletingWordId, setDeletingWordId] = useState<string | null>(null);
+  const [selectedWordIds, setSelectedWordIds] = useState<Set<string>>(new Set());
+  const [confirmBatchDelete, setConfirmBatchDelete] = useState(false);
+  const [deletingBatch, setDeletingBatch] = useState(false);
   const [wordModalError, setWordModalError] = useState('');
 
   const fetchUsers = async () => {
@@ -147,12 +148,16 @@ export const AdminDashboard: React.FC = () => {
   const handleOpenUserWords = async (targetUser: UserRow) => {
     setWordModalUser(targetUser);
     setWordSearch('');
-    setConfirmDeleteWordId(null);
+    setSelectedWordIds(new Set());
+    setConfirmBatchDelete(false);
     setWordModalError('');
     setWordsLoading(true);
     try {
       const data = await apiRequest(`/api/admin/users/${targetUser.id}/words`);
-      setUserWords(data.words || []);
+      const list: AdminUserWordRow[] = (data.words || []).slice().sort((a: AdminUserWordRow, b: AdminUserWordRow) =>
+        a.normalizedText.localeCompare(b.normalizedText, 'en', { sensitivity: 'base' })
+      );
+      setUserWords(list);
     } catch (err: any) {
       setWordModalError(err.data?.message || err.message || '加载用户词库失败');
       setUserWords([]);
@@ -161,62 +166,62 @@ export const AdminDashboard: React.FC = () => {
     }
   };
 
-  const handleDeleteUserWord = async (word: AdminUserWordRow) => {
-    if (!wordModalUser) return;
-    setWordModalError('');
-    setDeletingWordId(word.id);
-    try {
-      await apiRequest(`/api/admin/users/${wordModalUser.id}/words/${word.id}`, {
-        method: 'DELETE',
-      });
-      setUserWords((prev) => prev.filter((item) => item.id !== word.id));
-      setConfirmDeleteWordId(null);
-      setSuccess(`已删除用户 @${wordModalUser.username} 的词条 "${word.text}"`);
-      fetchUsers();
-    } catch (err: any) {
-      setWordModalError(err.data?.message || err.message || '删除词条失败');
-    } finally {
-      setDeletingWordId(null);
-    }
+  const toggleSelectWord = (wordId: string) => {
+    setConfirmBatchDelete(false);
+    setSelectedWordIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(wordId)) {
+        next.delete(wordId);
+      } else {
+        next.add(wordId);
+      }
+      return next;
+    });
   };
 
   const filteredModalWords = userWords.filter((w) => {
     const q = wordSearch.trim().toLowerCase();
     if (!q) return true;
-    return (
-      w.normalizedText.includes(q) ||
-      w.text.toLowerCase().includes(q) ||
-      w.meanings.some((m) => m.zh.toLowerCase().includes(q))
-    );
+    return w.normalizedText.includes(q) || w.text.toLowerCase().includes(q);
   });
 
-  const renderWordStatusBadge = (w: AdminUserWordRow) => {
-    if (w.status === 'mastered') {
-      return (
-        <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 whitespace-nowrap">
-          已掌握
-        </span>
-      );
+  const allFilteredSelected =
+    filteredModalWords.length > 0 && filteredModalWords.every((w) => selectedWordIds.has(w.id));
+
+  const toggleSelectAllFiltered = () => {
+    setConfirmBatchDelete(false);
+    setSelectedWordIds((prev) => {
+      const next = new Set(prev);
+      if (allFilteredSelected) {
+        for (const w of filteredModalWords) next.delete(w.id);
+      } else {
+        for (const w of filteredModalWords) next.add(w.id);
+      }
+      return next;
+    });
+  };
+
+  const handleBatchDeleteWords = async () => {
+    if (!wordModalUser || selectedWordIds.size === 0) return;
+    setWordModalError('');
+    setDeletingBatch(true);
+    try {
+      const idsToDelete = Array.from(selectedWordIds);
+      const res = await apiRequest(`/api/admin/users/${wordModalUser.id}/words/batch-delete`, {
+        method: 'POST',
+        body: JSON.stringify({ wordIds: idsToDelete }),
+      });
+      const deletedSet = new Set<string>(res.deletedIds || idsToDelete);
+      setUserWords((prev) => prev.filter((item) => !deletedSet.has(item.id)));
+      setSelectedWordIds(new Set());
+      setConfirmBatchDelete(false);
+      setSuccess(`已删除用户 @${wordModalUser.username} 的 ${res.deletedCount ?? deletedSet.size} 个词条`);
+      fetchUsers();
+    } catch (err: any) {
+      setWordModalError(err.data?.message || err.message || '批量删除词条失败');
+    } finally {
+      setDeletingBatch(false);
     }
-    if (w.status === 'reviewing') {
-      return (
-        <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 whitespace-nowrap">
-          复习 Stage {w.ebbinghausStage}
-        </span>
-      );
-    }
-    if (w.status === 'learning') {
-      return (
-        <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-blue-50 text-blue-600 border border-blue-200 whitespace-nowrap">
-          学习中
-        </span>
-      );
-    }
-    return (
-      <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-slate-100 text-slate-500 whitespace-nowrap">
-        未学
-      </span>
-    );
   };
 
   const filteredUsers = users.filter(
