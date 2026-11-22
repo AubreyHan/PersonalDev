@@ -1,10 +1,17 @@
 import React, { useState, useEffect } from 'react';
 import { Volume2, HelpCircle, CheckCircle2, AlertCircle } from 'lucide-react';
 import { playWordAudio } from '../../db/audioCache';
+import {
+  createReviewStageProgress,
+  recordReviewStageSuccess,
+  recordReviewStageError,
+} from '@shared/ebbinghaus';
 import type { WordItem } from '@shared/types';
 
 interface StepMeaningQuizProps {
   word: WordItem;
+  mode?: 'study' | 'review';
+  hasStageError?: boolean;
   allWordsPool?: WordItem[];
   onStepComplete: () => void;
   onPenaltyTriggered?: () => void;
@@ -42,6 +49,8 @@ function shuffleList<T>(items: T[]): T[] {
 
 export const StepMeaningQuiz: React.FC<StepMeaningQuizProps> = ({
   word,
+  mode = 'study',
+  hasStageError = false,
   allWordsPool = [],
   onStepComplete,
   onPenaltyTriggered,
@@ -49,6 +58,10 @@ export const StepMeaningQuiz: React.FC<StepMeaningQuizProps> = ({
   const [options, setOptions] = useState<string[]>([]);
   const [correctAnswer, setCorrectAnswer] = useState('');
   const [selectedAnswer, setSelectedAnswer] = useState<string | null>(null);
+  const [stageProgress, setStageProgress] = useState(() =>
+    createReviewStageProgress(mode === 'review' && hasStageError)
+  );
+  const [streakNotice, setStreakNotice] = useState<string | null>(null);
 
   const generateQuiz = () => {
     const correctZh = word.meanings.map((m) => `${m.pos} ${m.zh}`).join('； ') || '（暂无详细释义）';
@@ -79,12 +92,40 @@ export const StepMeaningQuiz: React.FC<StepMeaningQuizProps> = ({
   };
 
   useEffect(() => {
+    setStageProgress(createReviewStageProgress(mode === 'review' && hasStageError));
+    setStreakNotice(null);
     generateQuiz();
     playWordAudio(word.audioUsUrl, word.text);
-  }, [word]);
+  }, [word.normalizedText, mode]);
 
   const handleSelectOption = (opt: string) => {
     setSelectedAnswer(opt);
+
+    if (mode === 'review') {
+      if (opt === correctAnswer) {
+        const { next, passed } = recordReviewStageSuccess(stageProgress);
+        setStageProgress(next);
+        if (passed) {
+          setStreakNotice(null);
+          setTimeout(onStepComplete, 350);
+        } else {
+          setStreakNotice(
+            `回答正确！已连对 ${next.consecutiveCorrect} / ${next.requiredConsecutive} 次，请再连续选对 1 次`
+          );
+          setTimeout(() => {
+            generateQuiz();
+          }, 600);
+        }
+      } else {
+        setStageProgress(recordReviewStageError(stageProgress));
+        setStreakNotice('回答有误，连对次数已清零，本阶段需连续选对 2 次');
+        if (onPenaltyTriggered) onPenaltyTriggered();
+        setTimeout(() => {
+          generateQuiz();
+        }, 700);
+      }
+      return;
+    }
 
     if (opt === correctAnswer) {
       setTimeout(onStepComplete, 350);
@@ -106,7 +147,24 @@ export const StepMeaningQuiz: React.FC<StepMeaningQuizProps> = ({
           <HelpCircle className="w-3.5 h-3.5 shrink-0" />
           步骤 2.2：词义四选一
         </span>
-        <span className="hidden sm:inline text-xs text-slate-400 whitespace-nowrap">选择正确的中文含义</span>
+        {mode === 'review' ? (
+          <div className="flex items-center gap-1.5 shrink-0 whitespace-nowrap">
+            <span className="hidden sm:inline text-xs text-slate-500 font-medium">
+              {stageProgress.requiredConsecutive === 2 ? '需连续答对:' : '首遍答对即过:'}
+            </span>
+            <span
+              className={`text-xs font-mono font-bold px-2 py-0.5 rounded-full border whitespace-nowrap ${
+                stageProgress.requiredConsecutive === 2
+                  ? 'text-amber-700 bg-amber-50 border-amber-200'
+                  : 'text-blue-600 bg-blue-50 border-blue-100'
+              }`}
+            >
+              连对 {stageProgress.consecutiveCorrect} / {stageProgress.requiredConsecutive}
+            </span>
+          </div>
+        ) : (
+          <span className="hidden sm:inline text-xs text-slate-400 whitespace-nowrap">选择正确的中文含义</span>
+        )}
       </div>
 
       {/* 考题展示 */}
@@ -124,6 +182,11 @@ export const StepMeaningQuiz: React.FC<StepMeaningQuizProps> = ({
           </button>
         </div>
         <p className="text-xs text-slate-400 font-mono mt-1">{word.phoneticUs}</p>
+        {streakNotice && (
+          <div className="mt-3 inline-block px-3 py-1 rounded-full text-xs font-semibold bg-amber-50 text-amber-700 border border-amber-200">
+            {streakNotice}
+          </div>
+        )}
       </div>
 
       {/* 选项按钮 */}

@@ -58,7 +58,7 @@ function createCompatibleMediaRecorder(stream: MediaStream): MediaRecorder {
 interface StepPronunciationProps {
   word: WordItem;
   mode: 'study' | 'review';
-  forceThreePasses?: boolean;
+  hasStageError?: boolean;
   initialPassCount?: number;
   onPassProgress?: (passCount: number) => void;
   onStepComplete: () => void;
@@ -68,15 +68,17 @@ interface StepPronunciationProps {
 export const StepPronunciation: React.FC<StepPronunciationProps> = ({
   word,
   mode,
-  forceThreePasses = false,
+  hasStageError = false,
   initialPassCount = 0,
   onPassProgress,
   onStepComplete,
   onPenaltyTriggered,
 }) => {
-  const [passCount, setPassCount] = useState(initialPassCount);
-  const [upgradedToThree, setUpgradedToThree] = useState(forceThreePasses);
-  const targetRequired = mode === 'study' || forceThreePasses || upgradedToThree ? 3 : 1;
+  const [passCount, setPassCount] = useState(mode === 'review' ? 0 : initialPassCount);
+  const [reviewRequiredConsecutive, setReviewRequiredConsecutive] = useState<1 | 2>(
+    hasStageError ? 2 : 1
+  );
+  const targetRequired = mode === 'study' ? 3 : reviewRequiredConsecutive;
 
   const [isRecording, setIsRecording] = useState(false);
   const [recordingMs, setRecordingMs] = useState(0);

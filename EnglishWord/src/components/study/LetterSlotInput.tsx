@@ -15,6 +15,7 @@ interface LetterSlotInputProps {
   disabled?: boolean;
   autoFocus?: boolean;
   hintWarning?: string | null;
+  resetSignal?: number;
 }
 
 export const LetterSlotInput: React.FC<LetterSlotInputProps> = ({
@@ -28,6 +29,7 @@ export const LetterSlotInput: React.FC<LetterSlotInputProps> = ({
   disabled = false,
   autoFocus = true,
   hintWarning = null,
+  resetSignal = 0,
 }) => {
   const [tokens, setTokens] = useState<SlotToken[]>([]);
   const [enteredLetters, setEnteredLetters] = useState<string[]>([]);
@@ -35,9 +37,11 @@ export const LetterSlotInput: React.FC<LetterSlotInputProps> = ({
   const [isShaking, setIsShaking] = useState(false);
   const [showPeekHint, setShowPeekHint] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const tokenCountRef = useRef<number>(0);
 
   useEffect(() => {
     const t = tokenizeIntoSlots(targetText);
+    tokenCountRef.current = t.length;
     setTokens(t);
     setEnteredLetters(new Array(t.length).fill(''));
     setHomophoneBuffer('');
@@ -48,6 +52,15 @@ export const LetterSlotInput: React.FC<LetterSlotInputProps> = ({
       return () => clearTimeout(timer);
     }
   }, [targetText, autoFocus, disabled]);
+
+  useEffect(() => {
+    if (resetSignal <= 0) return;
+    setEnteredLetters(new Array(tokenCountRef.current).fill(''));
+    setHomophoneBuffer('');
+    if (autoFocus && !disabled) {
+      inputRef.current?.focus();
+    }
+  }, [resetSignal, autoFocus, disabled]);
 
   const getCurrentSlotIndex = (currentLetters: string[]): number => {
     for (let i = 0; i < tokens.length; i++) {

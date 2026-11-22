@@ -1,14 +1,19 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { LetterSlotInput } from './LetterSlotInput';
 import { Volume2, Headphones, ArrowLeft } from 'lucide-react';
 import { playWordAudio } from '../../db/audioCache';
 import { mergeWordInflections } from '@shared/inflections';
+import {
+  createReviewStageProgress,
+  recordReviewStageSuccess,
+  recordReviewStageError,
+} from '@shared/ebbinghaus';
 import type { WordItem, MergedInflectionItem } from '@shared/types';
 
 interface StepDictationProps {
   word: WordItem;
   mode: 'study' | 'review';
-  forceThreeReps?: boolean;
+  hasStageError?: boolean;
   initialRepCount?: number;
   initialTargetIndex?: number;
   onRepProgress?: (targetIndex: number, currentRep: number) => void;
@@ -20,7 +25,7 @@ interface StepDictationProps {
 export const StepDictation: React.FC<StepDictationProps> = ({
   word,
   mode,
-  forceThreeReps = false,
+  hasStageError = false,
   initialRepCount = 0,
   initialTargetIndex = 0,
   onRepProgress,
@@ -30,24 +35,50 @@ export const StepDictation: React.FC<StepDictationProps> = ({
 }) => {
   const [mergedInflections, setMergedInflections] = useState<MergedInflectionItem[]>([]);
   const [currentTargetIndex, setCurrentTargetIndex] = useState(initialTargetIndex);
-  const [currentReps, setCurrentReps] = useState(initialRepCount);
-  const [requiredReps, setRequiredReps] = useState(mode === 'study' || forceThreeReps ? 3 : 1);
+  const [currentReps, setCurrentReps] = useState(mode === 'review' ? 0 : initialRepCount);
+  const [requiredReps, setRequiredReps] = useState(
+    mode === 'study' ? 3 : createReviewStageProgress(hasStageError).requiredConsecutive
+  );
+  const [slotResetSignal, setSlotResetSignal] = useState(0);
   const [homophoneWarning, setHomophoneWarning] = useState<string | null>(null);
+  const [streakNotice, setStreakNotice] = useState<string | null>(null);
+  const errorResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     const list = mergeWordInflections(word.text, word.inflections, word.meanings);
     setMergedInflections(list);
     setCurrentTargetIndex(initialTargetIndex);
-    setCurrentReps(initialRepCount);
-    setRequiredReps(mode === 'study' || forceThreeReps ? 3 : 1);
+    setCurrentReps(mode === 'review' ? 0 : initialRepCount);
+    setRequiredReps(
+      mode === 'study' ? 3 : createReviewStageProgress(hasStageError).requiredConsecutive
+    );
+    setSlotResetSignal(0);
     setHomophoneWarning(null);
-  }, [word, mode]);
+    setStreakNotice(null);
+  }, [word.normalizedText, mode]);
 
   useEffect(() => {
-    if (forceThreeReps) {
-      setRequiredReps(3);
+    return () => {
+      if (errorResetTimerRef.current) {
+        clearTimeout(errorResetTimerRef.current);
+      }
+    };
+  }, []);
+
+  const scheduleSlotReset = (delayMs: number) => {
+    if (errorResetTimerRef.current) {
+      clearTimeout(errorResetTimerRef.current);
+      errorResetTimerRef.current = null;
     }
-  }, [forceThreeReps]);
+    if (delayMs <= 0) {
+      setSlotResetSignal((n) => n + 1);
+      return;
+    }
+    errorResetTimerRef.current = setTimeout(() => {
+      errorResetTimerRef.current = null;
+      setSlotResetSignal((n) => n + 1);
+    }, delayMs);
+  };
 
   const isPhrase = word.text.trim().includes(' ');
   const currentTarget =
@@ -74,6 +105,32 @@ export const StepDictation: React.FC<StepDictationProps> = ({
 
   const handleSingleSuccess = () => {
     setHomophoneWarning(null);
+
+    if (mode === 'review') {
+      const { next, passed } = recordReviewStageSuccess({
+        consecutiveCorrect: currentReps,
+        requiredConsecutive: requiredReps === 2 ? 2 : 1,
+      });
+      setCurrentReps(next.consecutiveCorrect);
+
+      if (passed) {
+        setStreakNotice(null);
+        if (currentTargetIndex < mergedInflections.length) {
+          const nextIdx = currentTargetIndex + 1;
+          setCurrentTargetIndex(nextIdx);
+          setCurrentReps(0);
+          setRequiredReps(1);
+          if (onRepProgress) onRepProgress(nextIdx, 0);
+        } else {
+          setTimeout(onStepComplete, 300);
+        }
+      } else {
+        setStreakNotice(`拼写正确！已连对 ${next.consecutiveCorrect} / ${next.requiredConsecutive} 次，请再连续拼对 1 次`);
+        scheduleSlotReset(0);
+      }
+      return;
+    }
+
     const nextReps = currentReps + 1;
     setCurrentReps(nextReps);
     if (onRepProgress) {
@@ -82,27 +139,46 @@ export const StepDictation: React.FC<StepDictationProps> = ({
 
     if (nextReps >= requiredReps) {
       if (currentTargetIndex < mergedInflections.length) {
-        setCurrentTargetIndex((prev) => prev + 1);
+        const nextIdx = currentTargetIndex + 1;
+        setCurrentTargetIndex(nextIdx);
         setCurrentReps(0);
       } else {
         setTimeout(onStepComplete, 300);
       }
+    } else {
+      scheduleSlotReset(0);
     }
   };
 
   const handleHintUsed = () => {
-    setCurrentReps(0);
     if (mode === 'review') {
-      setRequiredReps(3);
+      const reset = recordReviewStageError({
+        consecutiveCorrect: currentReps,
+        requiredConsecutive: requiredReps === 2 ? 2 : 1,
+      });
+      setCurrentReps(reset.consecutiveCorrect);
+      setRequiredReps(reset.requiredConsecutive);
+      setStreakNotice('已查看提示，连对次数已清零，本词需连续拼对 2 次');
+      scheduleSlotReset(0);
       if (onPenaltyTriggered) onPenaltyTriggered();
-    } else if (onRepProgress) {
-      onRepProgress(currentTargetIndex, 0);
+    } else {
+      setCurrentReps(0);
+      if (onRepProgress) {
+        onRepProgress(currentTargetIndex, 0);
+      }
     }
   };
 
   const handleError = () => {
     if (mode === 'review') {
-      setRequiredReps(3);
+      const reset = recordReviewStageError({
+        consecutiveCorrect: currentReps,
+        requiredConsecutive: requiredReps === 2 ? 2 : 1,
+      });
+      setCurrentReps(reset.consecutiveCorrect);
+      setRequiredReps(reset.requiredConsecutive);
+      setStreakNotice('拼写有误，连对次数已清零，本词需连续拼对 2 次');
+      scheduleSlotReset(320);
       if (onPenaltyTriggered) onPenaltyTriggered();
     }
   };
@@ -125,9 +201,17 @@ export const StepDictation: React.FC<StepDictationProps> = ({
           <span className="hidden sm:inline"> (原词与词形变化)</span>
         </span>
         <div className="flex items-center gap-1.5 shrink-0 whitespace-nowrap">
-          <span className="hidden sm:inline text-xs text-slate-500 font-medium">当前遍数:</span>
-          <span className="text-xs font-mono font-bold text-blue-600 bg-blue-50 px-2 py-0.5 rounded-full border border-blue-100 whitespace-nowrap">
-            {currentReps} / {requiredReps} 遍
+          <span className="hidden sm:inline text-xs text-slate-500 font-medium">
+            {mode === 'review' ? (requiredReps === 2 ? '需连续答对:' : '首遍答对即过:') : '当前遍数:'}
+          </span>
+          <span
+            className={`text-xs font-mono font-bold px-2 py-0.5 rounded-full border whitespace-nowrap ${
+              mode === 'review' && requiredReps === 2
+                ? 'text-amber-700 bg-amber-50 border-amber-200'
+                : 'text-blue-600 bg-blue-50 border-blue-100'
+            }`}
+          >
+            {mode === 'review' ? `连对 ${currentReps} / ${requiredReps}` : `${currentReps} / ${requiredReps} 遍`}
           </span>
         </div>
       </div>
@@ -160,9 +244,15 @@ export const StepDictation: React.FC<StepDictationProps> = ({
           全盲听写模式（隐藏英文与中文），点击下方空格即可键盘盲打输入
         </p>
 
+        {streakNotice && (
+          <div className="mt-3 inline-block px-3 py-1 rounded-full text-xs font-semibold bg-amber-50 text-amber-700 border border-amber-200">
+            {streakNotice}
+          </div>
+        )}
+
         {/* 核心下划线字母输入槽 */}
         <LetterSlotInput
-          key={`${word.normalizedText}-${currentTargetIndex}-${currentReps}`}
+          key={`${word.normalizedText}-${currentTargetIndex}`}
           targetText={currentTarget.form}
           onComplete={handleSingleSuccess}
           onError={handleError}
@@ -171,6 +261,7 @@ export const StepDictation: React.FC<StepDictationProps> = ({
           onHomophoneDetected={handleHomophoneDetected}
           hintWarning={homophoneWarning}
           showHintButton={true}
+          resetSignal={slotResetSignal}
         />
 
         {mode === 'study' && onBackToCognitive && (

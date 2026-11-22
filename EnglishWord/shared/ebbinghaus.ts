@@ -169,6 +169,44 @@ export function calculateNextReviewState(
   }
 }
 
+export interface ReviewStageProgress {
+  consecutiveCorrect: number;
+  requiredConsecutive: 1 | 2;
+}
+
+/**
+ * 复习单阶段通关规则状态机：
+ * - 默认首次答对即可通过（requiredConsecutive = 1）
+ * - 一旦出错或查看提示，本阶段升级为必须连续答对 2 次（requiredConsecutive = 2）且清零连对计数
+ */
+export function createReviewStageProgress(alreadyErrored = false): ReviewStageProgress {
+  return {
+    consecutiveCorrect: 0,
+    requiredConsecutive: alreadyErrored ? 2 : 1,
+  };
+}
+
+export function recordReviewStageSuccess(state: ReviewStageProgress): {
+  next: ReviewStageProgress;
+  passed: boolean;
+} {
+  const consecutiveCorrect = state.consecutiveCorrect + 1;
+  return {
+    next: {
+      consecutiveCorrect,
+      requiredConsecutive: state.requiredConsecutive,
+    },
+    passed: consecutiveCorrect >= state.requiredConsecutive,
+  };
+}
+
+export function recordReviewStageError(_state: ReviewStageProgress): ReviewStageProgress {
+  return {
+    consecutiveCorrect: 0,
+    requiredConsecutive: 2,
+  };
+}
+
 /**
  * 单词初次完成学习（四步闯关完毕）后初始化进入艾宾浩斯复习池
  */

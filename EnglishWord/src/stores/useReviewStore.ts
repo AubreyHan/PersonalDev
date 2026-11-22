@@ -11,6 +11,8 @@ import {
 } from '@shared/ebbinghaus';
 import type { WordItem, UserWordProgress } from '@shared/types';
 
+export type ReviewSubStep = '2.1' | '2.2' | '2.3' | '2.4';
+
 export interface ReviewQueueItem {
   word: WordItem;
   progress: UserWordProgress;
@@ -18,11 +20,21 @@ export interface ReviewQueueItem {
   isRequeued: boolean;                 // 是否属于当日队尾回炉重考项
 }
 
+const createEmptyErroredSubSteps = (): Record<ReviewSubStep, boolean> => ({
+  '2.1': false,
+  '2.2': false,
+  '2.3': false,
+  '2.4': false,
+});
+
 interface ReviewState {
   reviewQueue: ReviewQueueItem[];
   allWordsPool: WordItem[];
   currentIndex: number;
-  currentSubStep: '2.1' | '2.2' | '2.3' | '2.4';
+  currentSubStep: ReviewSubStep;
+  erroredSubSteps: Record<ReviewSubStep, boolean>; // 当前词各阶段是否出过错（出错阶段需连续答对 2 次）
+  dictationTargetIndex: number;
+  clozeExampleIndex: number;
   isReviewing: boolean;
   isSpotCheck: boolean; // 是否处于已掌握词抽查模式
   todayDueCount: number;
@@ -36,8 +48,10 @@ interface ReviewState {
   loadReviewDashboard: () => Promise<void>;
   startTodayReview: () => Promise<void>;
   startMasteredSpotCheck: () => Promise<void>;
-  moveToSubStep: (step: '2.1' | '2.2' | '2.3' | '2.4') => void;
-  triggerPenalty: (step: '2.1' | '2.2' | '2.3' | '2.4') => Promise<void>;
+  moveToSubStep: (step: ReviewSubStep) => void;
+  setDictationTargetIndex: (index: number) => void;
+  setClozeExampleIndex: (index: number) => void;
+  triggerPenalty: (step: ReviewSubStep) => Promise<void>;
   dismissPenaltyReviewCard: () => void;
   completeCurrentWord: () => Promise<void>;
   exitReview: () => void;
@@ -48,7 +62,10 @@ const INITIAL_STATE = {
   reviewQueue: [] as ReviewQueueItem[],
   allWordsPool: [] as WordItem[],
   currentIndex: 0,
-  currentSubStep: '2.1' as const,
+  currentSubStep: '2.1' as ReviewSubStep,
+  erroredSubSteps: createEmptyErroredSubSteps(),
+  dictationTargetIndex: 0,
+  clozeExampleIndex: 0,
   isReviewing: false,
   isSpotCheck: false,
   todayDueCount: 0,
@@ -148,6 +165,9 @@ export const useReviewStore = create<ReviewState>((set, get) => ({
       allWordsPool: allWords,
       currentIndex: 0,
       currentSubStep: '2.1',
+      erroredSubSteps: createEmptyErroredSubSteps(),
+      dictationTargetIndex: 0,
+      clozeExampleIndex: 0,
       isReviewing: true,
       isSpotCheck: false,
       penaltyActive: false,
@@ -185,6 +205,9 @@ export const useReviewStore = create<ReviewState>((set, get) => ({
       allWordsPool: allWords,
       currentIndex: 0,
       currentSubStep: '2.1',
+      erroredSubSteps: createEmptyErroredSubSteps(),
+      dictationTargetIndex: 0,
+      clozeExampleIndex: 0,
       isReviewing: true,
       isSpotCheck: true,
       penaltyActive: false,
@@ -196,14 +219,24 @@ export const useReviewStore = create<ReviewState>((set, get) => ({
     set({ currentSubStep: step });
   },
 
+  setDictationTargetIndex: (index) => {
+    set({ dictationTargetIndex: index });
+  },
+
+  setClozeExampleIndex: (index) => {
+    set({ clozeExampleIndex: index });
+  },
+
   triggerPenalty: async (step) => {
-    const { reviewQueue, currentIndex } = get();
+    const { reviewQueue, currentIndex, erroredSubSteps } = get();
     const currentItem = reviewQueue[currentIndex];
     if (!currentItem) return;
 
+    const nextErroredSubSteps = { ...erroredSubSteps, [step]: true };
+
     // 同一卡片在当前考核轮次内已触发过惩罚，确保幂等不重复追加队尾或多次累加错题统计
     if (currentItem.hasErroredInCurrentSession) {
-      set({ penaltyActive: true });
+      set({ penaltyActive: true, erroredSubSteps: nextErroredSubSteps });
       return;
     }
 
@@ -230,6 +263,7 @@ export const useReviewStore = create<ReviewState>((set, get) => ({
 
     set({
       reviewQueue: updatedQueue,
+      erroredSubSteps: nextErroredSubSteps,
       penaltyActive: true,
       showPenaltyReviewCard: true,
     });
@@ -238,7 +272,8 @@ export const useReviewStore = create<ReviewState>((set, get) => ({
   },
 
   dismissPenaltyReviewCard: () => {
-    set({ showPenaltyReviewCard: false, currentSubStep: '2.1' });
+    // 关闭重温详卡后留在当前出错阶段，按「连续答对 2 次」要求完成本阶段
+    set({ showPenaltyReviewCard: false });
   },
 
   completeCurrentWord: async () => {
@@ -266,17 +301,34 @@ export const useReviewStore = create<ReviewState>((set, get) => ({
       set({
         currentIndex: nextIndex,
         currentSubStep: '2.1',
+        erroredSubSteps: createEmptyErroredSubSteps(),
+        dictationTargetIndex: 0,
+        clozeExampleIndex: 0,
         penaltyActive: false,
         showPenaltyReviewCard: false,
       });
     } else {
-      set({ isReviewing: false, penaltyActive: false, showPenaltyReviewCard: false });
+      set({
+        isReviewing: false,
+        erroredSubSteps: createEmptyErroredSubSteps(),
+        dictationTargetIndex: 0,
+        clozeExampleIndex: 0,
+        penaltyActive: false,
+        showPenaltyReviewCard: false,
+      });
       await get().loadReviewDashboard();
     }
   },
 
   exitReview: () => {
-    set({ isReviewing: false, penaltyActive: false, showPenaltyReviewCard: false });
+    set({
+      isReviewing: false,
+      erroredSubSteps: createEmptyErroredSubSteps(),
+      dictationTargetIndex: 0,
+      clozeExampleIndex: 0,
+      penaltyActive: false,
+      showPenaltyReviewCard: false,
+    });
     get().loadReviewDashboard();
   },
 
