@@ -2741,197 +2741,6 @@ authRouter.post("/change-password", authMiddleware, async (c) => {
   return c.json({ success: true, message: "\u5BC6\u7801\u4FEE\u6539\u6210\u529F" });
 });
 
-// functions/api/routes/admin.ts
-var adminRouter = new Hono3();
-adminRouter.use("*", authMiddleware, requireRole("admin"));
-var DEFAULT_NEW_USER_PASSWORD = "passw0rd";
-adminRouter.get("/users", async (c) => {
-  const db = c.env.DB;
-  const users = await db.prepare(
-    `SELECT u.id, u.username, u.display_name as displayName, u.role, u.created_at as createdAt,
-              (SELECT COUNT(*) FROM user_words uw WHERE uw.user_id = u.id) as wordCount,
-              (SELECT COUNT(*) FROM user_word_progress uwp WHERE uwp.user_id = u.id AND uwp.status IN ('learning', 'reviewing')) as reviewingCount,
-              (SELECT COUNT(*) FROM user_word_progress uwp WHERE uwp.user_id = u.id AND uwp.status = 'mastered') as masteredCount,
-              (SELECT MAX(last_studied_at) FROM user_word_progress uwp WHERE uwp.user_id = u.id) as lastActiveAt
-       FROM users u
-       WHERE u.role != 'admin'
-       ORDER BY u.created_at DESC`
-  ).all();
-  return c.json({ users: users.results });
-});
-adminRouter.post("/users", async (c) => {
-  const db = c.env.DB;
-  const body = await c.req.json().catch(() => ({}));
-  const { username, displayName } = body;
-  if (!username || typeof username !== "string") {
-    return c.json({ error: "BAD_REQUEST", message: "\u7528\u6237\u540D\u4E0D\u80FD\u4E3A\u7A7A" }, 400);
-  }
-  const trimmedUsername = username.trim();
-  if (!/^[a-zA-Z0-9_.-]{2,32}$/.test(trimmedUsername)) {
-    return c.json(
-      { error: "BAD_REQUEST", message: "\u7528\u6237\u540D\u9700\u4E3A 2~32 \u4F4D\u5B57\u6BCD\u3001\u6570\u5B57\u3001\u4E0B\u5212\u7EBF\u3001\u70B9\u6216\u77ED\u6A2A\u7EBF" },
-      400
-    );
-  }
-  if (trimmedUsername.toLowerCase() === "admin") {
-    return c.json({ error: "BAD_REQUEST", message: "\u8BE5\u7528\u6237\u540D\u5DF2\u88AB\u7CFB\u7EDF\u4FDD\u7559" }, 400);
-  }
-  const existing = await db.prepare("SELECT id FROM users WHERE username = ?").bind(trimmedUsername).first();
-  if (existing) {
-    return c.json({ error: "USERNAME_EXISTS", message: "\u8BE5\u7528\u6237\u540D\u5DF2\u5B58\u5728" }, 409);
-  }
-  const id = crypto.randomUUID();
-  const passwordHash = await hashPassword(DEFAULT_NEW_USER_PASSWORD);
-  const now = Date.now();
-  await db.prepare(
-    "INSERT INTO users (id, username, display_name, password_hash, role, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
-  ).bind(id, trimmedUsername, (displayName || trimmedUsername).trim(), passwordHash, "user", now, now).run();
-  return c.json({
-    user: {
-      id,
-      username: trimmedUsername,
-      displayName: (displayName || trimmedUsername).trim(),
-      role: "user",
-      createdAt: now,
-      updatedAt: now
-    }
-  }, 201);
-});
-adminRouter.post("/users/:userId/reset-password", async (c) => {
-  const db = c.env.DB;
-  const userId = c.req.param("userId");
-  const user = await db.prepare("SELECT id, role FROM users WHERE id = ?").bind(userId).first();
-  if (!user) {
-    return c.json({ error: "NOT_FOUND", message: "\u7528\u6237\u4E0D\u5B58\u5728" }, 404);
-  }
-  if (user.role === "admin") {
-    return c.json({ error: "FORBIDDEN", message: "\u4E0D\u80FD\u5728\u6B64\u91CD\u7F6E\u7BA1\u7406\u5458\u5BC6\u7801" }, 403);
-  }
-  const newHash = await hashPassword(DEFAULT_NEW_USER_PASSWORD);
-  const now = Date.now();
-  await db.prepare("UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?").bind(newHash, now, userId).run();
-  return c.json({ success: true, message: `\u5BC6\u7801\u5DF2\u91CD\u7F6E\u4E3A ${DEFAULT_NEW_USER_PASSWORD}` });
-});
-adminRouter.delete("/users/:userId", async (c) => {
-  const db = c.env.DB;
-  const userId = c.req.param("userId");
-  const user = await db.prepare("SELECT id, role FROM users WHERE id = ?").bind(userId).first();
-  if (!user) {
-    return c.json({ error: "NOT_FOUND", message: "\u7528\u6237\u4E0D\u5B58\u5728" }, 404);
-  }
-  if (user.role === "admin") {
-    return c.json({ error: "FORBIDDEN", message: "\u4E0D\u80FD\u5220\u9664\u7CFB\u7EDF\u7BA1\u7406\u5458\u8D26\u53F7" }, 403);
-  }
-  await db.batch([
-    db.prepare("DELETE FROM user_words WHERE user_id = ?").bind(userId),
-    db.prepare("DELETE FROM user_word_progress WHERE user_id = ?").bind(userId),
-    db.prepare("DELETE FROM users WHERE id = ?").bind(userId)
-  ]);
-  return c.json({ success: true, message: "\u7528\u6237\u8D26\u53F7\u53CA\u76F8\u5173\u6570\u636E\u5DF2\u6210\u529F\u5220\u9664" });
-});
-adminRouter.get("/users/:userId/words", async (c) => {
-  const db = c.env.DB;
-  const userId = c.req.param("userId");
-  const query = c.req.query("q")?.trim().toLowerCase();
-  const user = await db.prepare("SELECT id, username, display_name as displayName, role FROM users WHERE id = ?").bind(userId).first();
-  if (!user || user.role === "admin") {
-    return c.json({ error: "NOT_FOUND", message: "\u7528\u6237\u4E0D\u5B58\u5728" }, 404);
-  }
-  let sql = `SELECT uw.id, uw.user_id, uw.text, uw.normalized_text, uw.phonetic_us,
-                    uw.meanings_json, uw.tags_json, uw.created_at, uw.updated_at,
-                    uwp.status, uwp.ebbinghaus_stage, uwp.error_count
-             FROM user_words uw
-             LEFT JOIN user_word_progress uwp
-               ON uwp.user_id = uw.user_id AND uwp.normalized_text = uw.normalized_text
-             WHERE uw.user_id = ?`;
-  const params = [userId];
-  if (query) {
-    sql += " AND (uw.normalized_text LIKE ? OR uw.meanings_json LIKE ?)";
-    params.push(`%${query}%`, `%${query}%`);
-  }
-  sql += " ORDER BY uw.normalized_text ASC";
-  const rows = await db.prepare(sql).bind(...params).all();
-  const words = rows.results.map((r) => ({
-    id: r.id,
-    userId: r.user_id,
-    text: r.text,
-    normalizedText: r.normalized_text,
-    phoneticUs: r.phonetic_us || "",
-    meanings: JSON.parse(r.meanings_json || "[]"),
-    tags: JSON.parse(r.tags_json || "[]"),
-    createdAt: r.created_at,
-    updatedAt: r.updated_at,
-    status: r.status || "unlearned",
-    ebbinghausStage: r.ebbinghaus_stage ?? 0,
-    errorCount: r.error_count ?? 0
-  }));
-  return c.json({
-    user: {
-      id: user.id,
-      username: user.username,
-      displayName: user.displayName
-    },
-    words
-  });
-});
-adminRouter.delete("/users/:userId/words/:wordId", async (c) => {
-  const db = c.env.DB;
-  const userId = c.req.param("userId");
-  const wordId = c.req.param("wordId");
-  const existing = await db.prepare("SELECT id, text, normalized_text FROM user_words WHERE id = ? AND user_id = ?").bind(wordId, userId).first();
-  if (!existing) {
-    return c.json({ error: "NOT_FOUND", message: "\u8BE5\u7528\u6237\u7684\u8BCD\u6761\u4E0D\u5B58\u5728" }, 404);
-  }
-  await db.batch([
-    db.prepare("DELETE FROM user_words WHERE id = ? AND user_id = ?").bind(wordId, userId),
-    db.prepare("DELETE FROM user_word_progress WHERE user_id = ? AND normalized_text = ?").bind(userId, existing.normalized_text)
-  ]);
-  return c.json({
-    success: true,
-    message: `\u5DF2\u5220\u9664\u8BCD\u6761 "${existing.text}"`,
-    wordId: existing.id,
-    normalizedText: existing.normalized_text
-  });
-});
-adminRouter.post("/users/:userId/words/batch-delete", async (c) => {
-  const db = c.env.DB;
-  const userId = c.req.param("userId");
-  const body = await c.req.json().catch(() => ({}));
-  const rawIds = body.wordIds;
-  if (!Array.isArray(rawIds)) {
-    return c.json({ error: "BAD_REQUEST", message: "\u8BF7\u9009\u62E9\u8981\u5220\u9664\u7684\u8BCD\u6761" }, 400);
-  }
-  const targetIds = new Set(
-    rawIds.filter((id) => typeof id === "string" && id.trim().length > 0)
-  );
-  if (targetIds.size === 0) {
-    return c.json({ error: "BAD_REQUEST", message: "\u8BF7\u9009\u62E9\u81F3\u5C11\u4E00\u4E2A\u8BCD\u6761" }, 400);
-  }
-  const user = await db.prepare("SELECT id, role FROM users WHERE id = ?").bind(userId).first();
-  if (!user || user.role === "admin") {
-    return c.json({ error: "NOT_FOUND", message: "\u7528\u6237\u4E0D\u5B58\u5728" }, 404);
-  }
-  const allUserWords = await db.prepare("SELECT id, normalized_text FROM user_words WHERE user_id = ?").bind(userId).all();
-  const matched = allUserWords.results.filter((w) => targetIds.has(w.id));
-  if (matched.length === 0) {
-    return c.json({ error: "NOT_FOUND", message: "\u672A\u627E\u5230\u53EF\u5220\u9664\u7684\u8BCD\u6761" }, 404);
-  }
-  const statements = [];
-  for (const w of matched) {
-    statements.push(
-      db.prepare("DELETE FROM user_words WHERE id = ? AND user_id = ?").bind(w.id, userId),
-      db.prepare("DELETE FROM user_word_progress WHERE user_id = ? AND normalized_text = ?").bind(userId, w.normalized_text)
-    );
-  }
-  await db.batch(statements);
-  return c.json({
-    success: true,
-    message: `\u5DF2\u6210\u529F\u5220\u9664 ${matched.length} \u4E2A\u8BCD\u6761`,
-    deletedCount: matched.length,
-    deletedIds: matched.map((w) => w.id)
-  });
-});
-
 // shared/inflections.ts
 function normalizeText(text) {
   return text.trim().replace(/\s+/g, " ").toLowerCase();
@@ -4462,24 +4271,21 @@ wordsRouter.get("/", async (c) => {
   }
   return c.json({ words });
 });
-wordsRouter.post("/", async (c) => {
-  const db = c.env.DB;
-  const user = c.get("user");
-  const body = await c.req.json().catch(() => ({}));
+async function upsertUserWord(db, ai, userId, body) {
   const trimmedText = typeof body.text === "string" ? body.text.trim().replace(/\s+/g, " ") : "";
   if (!trimmedText) {
-    return c.json({ error: "BAD_REQUEST", message: "\u5355\u8BCD/\u8BCD\u7EC4\u5185\u5BB9\u4E0D\u80FD\u4E3A\u7A7A" }, 400);
+    throw new Error("EMPTY_WORD_TEXT");
   }
   const normalizedText = normalizeText(trimmedText);
   const now = Date.now();
-  const freshProgress = buildFreshProgress(user.id, normalizedText, now);
+  const freshProgress = buildFreshProgress(userId, normalizedText, now);
   const hasBodyMeanings = Array.isArray(body.meanings) && body.meanings.some((m) => typeof m?.zh === "string" && m.zh.trim().length > 0);
-  const existing = await db.prepare("SELECT * FROM user_words WHERE user_id = ? AND normalized_text = ?").bind(user.id, normalizedText).first();
+  const existing = await db.prepare("SELECT * FROM user_words WHERE user_id = ? AND normalized_text = ?").bind(userId, normalizedText).first();
   if (existing) {
     const existingMeanings = JSON.parse(existing.meanings_json || "[]");
     const existingTags = JSON.parse(existing.tags_json || "[]");
     const shouldEnrich = !hasBodyMeanings && (!existing.etymology || existingMeanings.length === 0);
-    const enriched2 = shouldEnrich ? await enrichWord(trimmedText, c.env.AI) : null;
+    const enriched2 = shouldEnrich ? await enrichWord(trimmedText, ai) : null;
     const nextText = trimmedText;
     const nextSyllables = typeof body.syllables === "string" && body.syllables.trim() || enriched2?.syllables || existing.syllables || trimmedText;
     const nextPhoneticUs = typeof body.phoneticUs === "string" && body.phoneticUs.trim() || enriched2?.phoneticUs || existing.phonetic_us || "";
@@ -4517,13 +4323,13 @@ wordsRouter.post("/", async (c) => {
         now,
         nextEtymology,
         existing.id,
-        user.id
+        userId
       ),
-      buildResetProgressStmt(db, user.id, normalizedText, now)
+      buildResetProgressStmt(db, userId, normalizedText, now)
     ]);
     const word2 = {
       id: existing.id,
-      userId: user.id,
+      userId,
       text: nextText,
       normalizedText,
       syllables: nextSyllables,
@@ -4540,9 +4346,9 @@ wordsRouter.post("/", async (c) => {
       createdAt: now,
       updatedAt: now
     };
-    return c.json({ word: word2, progress: freshProgress, isExistingReset: true }, 200);
+    return { word: word2, progress: freshProgress, isExistingReset: true };
   }
-  const enriched = !hasBodyMeanings ? await enrichWord(trimmedText, c.env.AI) : null;
+  const enriched = !hasBodyMeanings ? await enrichWord(trimmedText, ai) : null;
   const wordId = crypto.randomUUID();
   const audioUsUrl = body.audioUsUrl || enriched?.audioUsUrl || `/api/speech/tts?text=${encodeURIComponent(trimmedText)}&accent=us`;
   const audioUkUrl = body.audioUkUrl || enriched?.audioUkUrl || `/api/speech/tts?text=${encodeURIComponent(trimmedText)}&accent=uk`;
@@ -4565,7 +4371,7 @@ wordsRouter.post("/", async (c) => {
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).bind(
       wordId,
-      user.id,
+      userId,
       trimmedText,
       normalizedText,
       syllables,
@@ -4582,11 +4388,11 @@ wordsRouter.post("/", async (c) => {
       now,
       etymology
     ),
-    buildResetProgressStmt(db, user.id, normalizedText, now)
+    buildResetProgressStmt(db, userId, normalizedText, now)
   ]);
   const word = {
     id: wordId,
-    userId: user.id,
+    userId,
     text: trimmedText,
     normalizedText,
     syllables,
@@ -4603,7 +4409,17 @@ wordsRouter.post("/", async (c) => {
     createdAt: now,
     updatedAt: now
   };
-  return c.json({ word, progress: freshProgress, isExistingReset: false }, 201);
+  return { word, progress: freshProgress, isExistingReset: false };
+}
+wordsRouter.post("/", async (c) => {
+  const db = c.env.DB;
+  const user = c.get("user");
+  const body = await c.req.json().catch(() => ({}));
+  if (typeof body.text !== "string" || !body.text.trim()) {
+    return c.json({ error: "BAD_REQUEST", message: "\u5355\u8BCD/\u8BCD\u7EC4\u5185\u5BB9\u4E0D\u80FD\u4E3A\u7A7A" }, 400);
+  }
+  const result = await upsertUserWord(db, c.env.AI, user.id, body);
+  return c.json(result, result.isExistingReset ? 200 : 201);
 });
 wordsRouter.put("/:wordId", async (c) => {
   const db = c.env.DB;
@@ -4788,6 +4604,260 @@ wordsRouter.get("/stats", async (c) => {
       lastActiveAt
     },
     weakWords
+  });
+});
+
+// functions/api/routes/admin.ts
+var adminRouter = new Hono3();
+adminRouter.use("*", authMiddleware, requireRole("admin"));
+var DEFAULT_NEW_USER_PASSWORD = "passw0rd";
+adminRouter.get("/users", async (c) => {
+  const db = c.env.DB;
+  const users = await db.prepare(
+    `SELECT u.id, u.username, u.display_name as displayName, u.role, u.created_at as createdAt,
+              (SELECT COUNT(*) FROM user_words uw WHERE uw.user_id = u.id) as wordCount,
+              (SELECT COUNT(*) FROM user_word_progress uwp WHERE uwp.user_id = u.id AND uwp.status IN ('learning', 'reviewing')) as reviewingCount,
+              (SELECT COUNT(*) FROM user_word_progress uwp WHERE uwp.user_id = u.id AND uwp.status = 'mastered') as masteredCount,
+              (SELECT MAX(last_studied_at) FROM user_word_progress uwp WHERE uwp.user_id = u.id) as lastActiveAt
+       FROM users u
+       WHERE u.role != 'admin'
+       ORDER BY u.created_at DESC`
+  ).all();
+  return c.json({ users: users.results });
+});
+adminRouter.post("/users", async (c) => {
+  const db = c.env.DB;
+  const body = await c.req.json().catch(() => ({}));
+  const { username, displayName } = body;
+  if (!username || typeof username !== "string") {
+    return c.json({ error: "BAD_REQUEST", message: "\u7528\u6237\u540D\u4E0D\u80FD\u4E3A\u7A7A" }, 400);
+  }
+  const trimmedUsername = username.trim();
+  if (!/^[a-zA-Z0-9_.-]{2,32}$/.test(trimmedUsername)) {
+    return c.json(
+      { error: "BAD_REQUEST", message: "\u7528\u6237\u540D\u9700\u4E3A 2~32 \u4F4D\u5B57\u6BCD\u3001\u6570\u5B57\u3001\u4E0B\u5212\u7EBF\u3001\u70B9\u6216\u77ED\u6A2A\u7EBF" },
+      400
+    );
+  }
+  if (trimmedUsername.toLowerCase() === "admin") {
+    return c.json({ error: "BAD_REQUEST", message: "\u8BE5\u7528\u6237\u540D\u5DF2\u88AB\u7CFB\u7EDF\u4FDD\u7559" }, 400);
+  }
+  const existing = await db.prepare("SELECT id FROM users WHERE username = ?").bind(trimmedUsername).first();
+  if (existing) {
+    return c.json({ error: "USERNAME_EXISTS", message: "\u8BE5\u7528\u6237\u540D\u5DF2\u5B58\u5728" }, 409);
+  }
+  const id = crypto.randomUUID();
+  const passwordHash = await hashPassword(DEFAULT_NEW_USER_PASSWORD);
+  const now = Date.now();
+  await db.prepare(
+    "INSERT INTO users (id, username, display_name, password_hash, role, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
+  ).bind(id, trimmedUsername, (displayName || trimmedUsername).trim(), passwordHash, "user", now, now).run();
+  return c.json({
+    user: {
+      id,
+      username: trimmedUsername,
+      displayName: (displayName || trimmedUsername).trim(),
+      role: "user",
+      createdAt: now,
+      updatedAt: now
+    }
+  }, 201);
+});
+adminRouter.post("/users/:userId/reset-password", async (c) => {
+  const db = c.env.DB;
+  const userId = c.req.param("userId");
+  const user = await db.prepare("SELECT id, role FROM users WHERE id = ?").bind(userId).first();
+  if (!user) {
+    return c.json({ error: "NOT_FOUND", message: "\u7528\u6237\u4E0D\u5B58\u5728" }, 404);
+  }
+  if (user.role === "admin") {
+    return c.json({ error: "FORBIDDEN", message: "\u4E0D\u80FD\u5728\u6B64\u91CD\u7F6E\u7BA1\u7406\u5458\u5BC6\u7801" }, 403);
+  }
+  const newHash = await hashPassword(DEFAULT_NEW_USER_PASSWORD);
+  const now = Date.now();
+  await db.prepare("UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?").bind(newHash, now, userId).run();
+  return c.json({ success: true, message: `\u5BC6\u7801\u5DF2\u91CD\u7F6E\u4E3A ${DEFAULT_NEW_USER_PASSWORD}` });
+});
+adminRouter.delete("/users/:userId", async (c) => {
+  const db = c.env.DB;
+  const userId = c.req.param("userId");
+  const user = await db.prepare("SELECT id, role FROM users WHERE id = ?").bind(userId).first();
+  if (!user) {
+    return c.json({ error: "NOT_FOUND", message: "\u7528\u6237\u4E0D\u5B58\u5728" }, 404);
+  }
+  if (user.role === "admin") {
+    return c.json({ error: "FORBIDDEN", message: "\u4E0D\u80FD\u5220\u9664\u7CFB\u7EDF\u7BA1\u7406\u5458\u8D26\u53F7" }, 403);
+  }
+  await db.batch([
+    db.prepare("DELETE FROM user_words WHERE user_id = ?").bind(userId),
+    db.prepare("DELETE FROM user_word_progress WHERE user_id = ?").bind(userId),
+    db.prepare("DELETE FROM users WHERE id = ?").bind(userId)
+  ]);
+  return c.json({ success: true, message: "\u7528\u6237\u8D26\u53F7\u53CA\u76F8\u5173\u6570\u636E\u5DF2\u6210\u529F\u5220\u9664" });
+});
+adminRouter.get("/users/:userId/words", async (c) => {
+  const db = c.env.DB;
+  const userId = c.req.param("userId");
+  const query = c.req.query("q")?.trim().toLowerCase();
+  const user = await db.prepare("SELECT id, username, display_name as displayName, role FROM users WHERE id = ?").bind(userId).first();
+  if (!user || user.role === "admin") {
+    return c.json({ error: "NOT_FOUND", message: "\u7528\u6237\u4E0D\u5B58\u5728" }, 404);
+  }
+  let sql = `SELECT uw.id, uw.user_id, uw.text, uw.normalized_text, uw.phonetic_us,
+                    uw.meanings_json, uw.tags_json, uw.created_at, uw.updated_at,
+                    uwp.status, uwp.ebbinghaus_stage, uwp.error_count
+             FROM user_words uw
+             LEFT JOIN user_word_progress uwp
+               ON uwp.user_id = uw.user_id AND uwp.normalized_text = uw.normalized_text
+             WHERE uw.user_id = ?`;
+  const params = [userId];
+  if (query) {
+    sql += " AND (uw.normalized_text LIKE ? OR uw.meanings_json LIKE ?)";
+    params.push(`%${query}%`, `%${query}%`);
+  }
+  sql += " ORDER BY uw.normalized_text ASC";
+  const rows = await db.prepare(sql).bind(...params).all();
+  const words = rows.results.map((r) => ({
+    id: r.id,
+    userId: r.user_id,
+    text: r.text,
+    normalizedText: r.normalized_text,
+    phoneticUs: r.phonetic_us || "",
+    meanings: JSON.parse(r.meanings_json || "[]"),
+    tags: JSON.parse(r.tags_json || "[]"),
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+    status: r.status || "unlearned",
+    ebbinghausStage: r.ebbinghaus_stage ?? 0,
+    errorCount: r.error_count ?? 0
+  }));
+  return c.json({
+    user: {
+      id: user.id,
+      username: user.username,
+      displayName: user.displayName
+    },
+    words
+  });
+});
+adminRouter.post("/users/:userId/words", async (c) => {
+  const db = c.env.DB;
+  const userId = c.req.param("userId");
+  const body = await c.req.json().catch(() => ({}));
+  const user = await db.prepare("SELECT id, username, display_name as displayName, role FROM users WHERE id = ?").bind(userId).first();
+  if (!user || user.role === "admin") {
+    return c.json({ error: "NOT_FOUND", message: "\u7528\u6237\u4E0D\u5B58\u5728" }, 404);
+  }
+  if (Array.isArray(body.texts)) {
+    const seen = /* @__PURE__ */ new Set();
+    const uniqueTexts = [];
+    for (const item of body.texts) {
+      if (typeof item !== "string") continue;
+      const cleaned = item.trim().replace(/\s+/g, " ");
+      if (!cleaned) continue;
+      const norm = normalizeText(cleaned);
+      if (!seen.has(norm)) {
+        seen.add(norm);
+        uniqueTexts.push(cleaned);
+      }
+    }
+    if (uniqueTexts.length === 0) {
+      return c.json({ error: "BAD_REQUEST", message: "\u8BF7\u8F93\u5165\u81F3\u5C11\u4E00\u4E2A\u6709\u6548\u7684\u5355\u8BCD\u6216\u8BCD\u7EC4" }, 400);
+    }
+    if (uniqueTexts.length > 30) {
+      return c.json({ error: "BAD_REQUEST", message: "\u5355\u6B21\u6700\u591A\u6279\u91CF\u6DFB\u52A0 30 \u4E2A\u8BCD\u6761" }, 400);
+    }
+    const savedWords = [];
+    let addedCount = 0;
+    let resetCount = 0;
+    for (const t of uniqueTexts) {
+      const res = await upsertUserWord(db, c.env.AI, userId, { text: t });
+      savedWords.push(res.word);
+      if (res.isExistingReset) {
+        resetCount++;
+      } else {
+        addedCount++;
+      }
+    }
+    return c.json(
+      {
+        success: true,
+        words: savedWords,
+        addedCount,
+        resetCount,
+        message: resetCount > 0 ? `\u5DF2\u65B0\u589E ${addedCount} \u4E2A\u8BCD\u6761\uFF0C\u5E76\u91CD\u7F6E ${resetCount} \u4E2A\u5DF2\u6709\u8BCD\u6761\u4E3A\u5F85\u5B66` : `\u5DF2\u6210\u529F\u4E3A ${user.displayName} \u6DFB\u52A0 ${addedCount} \u4E2A\u8BCD\u6761`
+      },
+      201
+    );
+  }
+  if (typeof body.text !== "string" || !body.text.trim()) {
+    return c.json({ error: "BAD_REQUEST", message: "\u5355\u8BCD/\u8BCD\u7EC4\u5185\u5BB9\u4E0D\u80FD\u4E3A\u7A7A" }, 400);
+  }
+  const result = await upsertUserWord(db, c.env.AI, userId, body);
+  return c.json(
+    {
+      success: true,
+      ...result,
+      message: result.isExistingReset ? `\u8BCD\u6761 "${result.word.text}" \u5DF2\u5B58\u5728\uFF0C\u5DF2\u91CD\u7F6E\u4E3A\u5F85\u5B66` : `\u5DF2\u6210\u529F\u4E3A ${user.displayName} \u6DFB\u52A0\u8BCD\u6761 "${result.word.text}"`
+    },
+    result.isExistingReset ? 200 : 201
+  );
+});
+adminRouter.delete("/users/:userId/words/:wordId", async (c) => {
+  const db = c.env.DB;
+  const userId = c.req.param("userId");
+  const wordId = c.req.param("wordId");
+  const existing = await db.prepare("SELECT id, text, normalized_text FROM user_words WHERE id = ? AND user_id = ?").bind(wordId, userId).first();
+  if (!existing) {
+    return c.json({ error: "NOT_FOUND", message: "\u8BE5\u7528\u6237\u7684\u8BCD\u6761\u4E0D\u5B58\u5728" }, 404);
+  }
+  await db.batch([
+    db.prepare("DELETE FROM user_words WHERE id = ? AND user_id = ?").bind(wordId, userId),
+    db.prepare("DELETE FROM user_word_progress WHERE user_id = ? AND normalized_text = ?").bind(userId, existing.normalized_text)
+  ]);
+  return c.json({
+    success: true,
+    message: `\u5DF2\u5220\u9664\u8BCD\u6761 "${existing.text}"`,
+    wordId: existing.id,
+    normalizedText: existing.normalized_text
+  });
+});
+adminRouter.post("/users/:userId/words/batch-delete", async (c) => {
+  const db = c.env.DB;
+  const userId = c.req.param("userId");
+  const body = await c.req.json().catch(() => ({}));
+  const rawIds = body.wordIds;
+  if (!Array.isArray(rawIds)) {
+    return c.json({ error: "BAD_REQUEST", message: "\u8BF7\u9009\u62E9\u8981\u5220\u9664\u7684\u8BCD\u6761" }, 400);
+  }
+  const targetIds = new Set(
+    rawIds.filter((id) => typeof id === "string" && id.trim().length > 0)
+  );
+  if (targetIds.size === 0) {
+    return c.json({ error: "BAD_REQUEST", message: "\u8BF7\u9009\u62E9\u81F3\u5C11\u4E00\u4E2A\u8BCD\u6761" }, 400);
+  }
+  const user = await db.prepare("SELECT id, role FROM users WHERE id = ?").bind(userId).first();
+  if (!user || user.role === "admin") {
+    return c.json({ error: "NOT_FOUND", message: "\u7528\u6237\u4E0D\u5B58\u5728" }, 404);
+  }
+  const allUserWords = await db.prepare("SELECT id, normalized_text FROM user_words WHERE user_id = ?").bind(userId).all();
+  const matched = allUserWords.results.filter((w) => targetIds.has(w.id));
+  if (matched.length === 0) {
+    return c.json({ error: "NOT_FOUND", message: "\u672A\u627E\u5230\u53EF\u5220\u9664\u7684\u8BCD\u6761" }, 404);
+  }
+  const statements = [];
+  for (const w of matched) {
+    statements.push(
+      db.prepare("DELETE FROM user_words WHERE id = ? AND user_id = ?").bind(w.id, userId),
+      db.prepare("DELETE FROM user_word_progress WHERE user_id = ? AND normalized_text = ?").bind(userId, w.normalized_text)
+    );
+  }
+  await db.batch(statements);
+  return c.json({
+    success: true,
+    message: `\u5DF2\u6210\u529F\u5220\u9664 ${matched.length} \u4E2A\u8BCD\u6761`,
+    deletedCount: matched.length,
+    deletedIds: matched.map((w) => w.id)
   });
 });
 
