@@ -4271,7 +4271,7 @@ wordsRouter.get("/", async (c) => {
   }
   return c.json({ words });
 });
-async function upsertUserWord(db, ai, userId, body) {
+async function upsertUserWord(db, ai, userId, body, options) {
   const trimmedText = typeof body.text === "string" ? body.text.trim().replace(/\s+/g, " ") : "";
   if (!trimmedText) {
     throw new Error("EMPTY_WORD_TEXT");
@@ -4285,6 +4285,14 @@ async function upsertUserWord(db, ai, userId, body) {
   const needsEnrichForNew = !hasBodyMeanings || !hasBodyExamples && !hasBodyPhonetic;
   const existing = await db.prepare("SELECT * FROM user_words WHERE user_id = ? AND normalized_text = ?").bind(userId, normalizedText).first();
   if (existing) {
+    if (options?.skipIfExists) {
+      return {
+        word: mapRowToWordItem(existing),
+        progress: null,
+        isExistingReset: false,
+        skipped: true
+      };
+    }
     const existingMeanings = JSON.parse(existing.meanings_json || "[]");
     const existingTags = JSON.parse(existing.tags_json || "[]");
     const shouldEnrich = !hasBodyMeanings && (!existing.etymology || existingMeanings.length === 0) || hasBodyMeanings && !hasBodyExamples && !existing.phonetic_us;
@@ -4349,7 +4357,7 @@ async function upsertUserWord(db, ai, userId, body) {
       createdAt: now,
       updatedAt: now
     };
-    return { word: word2, progress: freshProgress, isExistingReset: true };
+    return { word: word2, progress: freshProgress, isExistingReset: true, skipped: false };
   }
   const enriched = needsEnrichForNew ? await enrichWord(trimmedText, ai) : null;
   const wordId = crypto.randomUUID();
@@ -4413,7 +4421,7 @@ async function upsertUserWord(db, ai, userId, body) {
     createdAt: now,
     updatedAt: now
   };
-  return { word, progress: freshProgress, isExistingReset: false };
+  return { word, progress: freshProgress, isExistingReset: false, skipped: false };
 }
 wordsRouter.post("/", async (c) => {
   const db = c.env.DB;
@@ -4450,14 +4458,17 @@ wordsRouter.post("/batch", async (c) => {
   }
   const savedWords = [];
   const savedProgress = [];
+  const skippedTexts = [];
   let addedCount = 0;
-  let resetCount = 0;
   for (const item of uniqueItems) {
-    const res = await upsertUserWord(db, c.env.AI, user.id, item);
-    savedWords.push(res.word);
-    savedProgress.push(res.progress);
-    if (res.isExistingReset) resetCount++;
-    else addedCount++;
+    const res = await upsertUserWord(db, c.env.AI, user.id, item, { skipIfExists: true });
+    if (res.skipped) {
+      skippedTexts.push(res.word.text);
+    } else {
+      savedWords.push(res.word);
+      if (res.progress) savedProgress.push(res.progress);
+      addedCount++;
+    }
   }
   return c.json(
     {
@@ -4465,7 +4476,8 @@ wordsRouter.post("/batch", async (c) => {
       words: savedWords,
       progressList: savedProgress,
       addedCount,
-      resetCount
+      skippedCount: skippedTexts.length,
+      skippedTexts
     },
     201
   );
@@ -4818,24 +4830,26 @@ adminRouter.post("/users/:userId/words", async (c) => {
       return c.json({ error: "BAD_REQUEST", message: "\u5355\u6B21\u6700\u591A\u6279\u91CF\u6DFB\u52A0 30 \u4E2A\u8BCD\u6761" }, 400);
     }
     const savedWords = [];
+    const skippedTexts = [];
     let addedCount = 0;
-    let resetCount = 0;
     for (const item of uniqueItems) {
-      const res = await upsertUserWord(db, c.env.AI, userId, item);
-      savedWords.push(res.word);
-      if (res.isExistingReset) {
-        resetCount++;
+      const res = await upsertUserWord(db, c.env.AI, userId, item, { skipIfExists: true });
+      if (res.skipped) {
+        skippedTexts.push(res.word.text);
       } else {
+        savedWords.push(res.word);
         addedCount++;
       }
     }
+    const skippedCount = skippedTexts.length;
     return c.json(
       {
         success: true,
         words: savedWords,
         addedCount,
-        resetCount,
-        message: resetCount > 0 ? `\u5DF2\u65B0\u589E ${addedCount} \u4E2A\u8BCD\u6761\uFF0C\u5E76\u91CD\u7F6E ${resetCount} \u4E2A\u5DF2\u6709\u8BCD\u6761\u4E3A\u5F85\u5B66` : `\u5DF2\u6210\u529F\u4E3A ${user.displayName} \u6DFB\u52A0 ${addedCount} \u4E2A\u8BCD\u6761`
+        skippedCount,
+        skippedTexts,
+        message: addedCount === 0 && skippedCount > 0 ? `\u7C98\u8D34\u7684 ${skippedCount} \u4E2A\u8BCD\u6761\u5747\u5DF2\u5B58\u5728\uFF0C\u5DF2\u8DF3\u8FC7\uFF08\u672A\u8986\u76D6\uFF09` : skippedCount > 0 ? `\u5DF2\u4E3A ${user.displayName} \u65B0\u589E ${addedCount} \u4E2A\u8BCD\u6761\uFF0C\u8DF3\u8FC7 ${skippedCount} \u4E2A\u5DF2\u6709\u8BCD\u6761\uFF08\u672A\u8986\u76D6\uFF09` : `\u5DF2\u6210\u529F\u4E3A ${user.displayName} \u6DFB\u52A0 ${addedCount} \u4E2A\u8BCD\u6761`
       },
       201
     );
