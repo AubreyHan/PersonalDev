@@ -5050,27 +5050,289 @@ function levenshteinDistance(s1, s2) {
 function extractEnglishSpeechText(rawText) {
   if (!rawText || typeof rawText !== "string") return "";
   const cleaned = rawText.replace(/[^a-zA-Z0-9\s'-]/g, " ").replace(/\s+/g, " ").trim();
-  return /[a-zA-Z]/.test(cleaned) ? cleaned : "";
+  return /[a-zA-Z0-9]/.test(cleaned) ? cleaned : "";
 }
-function evaluatePronunciationSimilarity(targetText, recognizedText) {
-  const cleanTarget = normalizeText(targetText).replace(/[-']/g, " ").replace(/[^a-z0-9\s]/g, "").replace(/\s+/g, " ").trim();
-  const cleanRecognized = normalizeText(recognizedText).replace(/[-']/g, " ").replace(/[^a-z0-9\s]/g, "").replace(/\s+/g, " ").trim();
+var BUILTIN_HOMOPHONE_GROUPS = [
+  ["course", "coarse", "cores"],
+  ["right", "write", "rite", "wright"],
+  ["sea", "see"],
+  ["sun", "son"],
+  ["hear", "here"],
+  ["buy", "by", "bye"],
+  ["hour", "our"],
+  ["flower", "flour"],
+  ["piece", "peace"],
+  ["wait", "weight"],
+  ["tail", "tale"],
+  ["road", "rode", "rowed"],
+  ["pair", "pear", "pare"],
+  ["stare", "stair"],
+  ["meat", "meet"],
+  ["weather", "whether"],
+  ["their", "there", "theyre"],
+  ["two", "to", "too"],
+  ["four", "for", "fore"],
+  ["one", "won"],
+  ["eight", "ate"],
+  ["know", "no"],
+  ["new", "knew"],
+  ["week", "weak"],
+  ["wood", "would"],
+  ["blue", "blew"],
+  ["plain", "plane"],
+  ["brake", "break"],
+  ["mail", "male"],
+  ["allowed", "aloud"],
+  ["bored", "board"],
+  ["passed", "past"],
+  ["threw", "through"],
+  ["wear", "where"],
+  ["whole", "hole"],
+  ["scene", "seen"],
+  ["sent", "scent", "cent"],
+  ["sight", "site", "cite"],
+  ["sole", "soul"],
+  ["sum", "some"],
+  ["role", "roll"],
+  ["root", "route"],
+  ["suite", "sweet"],
+  ["fair", "fare"],
+  ["heal", "heel"],
+  ["knight", "night"],
+  ["knot", "not"],
+  ["made", "maid"],
+  ["main", "mane"],
+  ["none", "nun"],
+  ["pain", "pane"],
+  ["pause", "paws"],
+  ["peak", "peek"],
+  ["pore", "pour"],
+  ["pray", "prey"],
+  ["profit", "prophet"],
+  ["rain", "reign", "rein"],
+  ["raise", "rays"],
+  ["read", "red"],
+  ["sail", "sale"],
+  ["seam", "seem"],
+  ["sew", "so", "sow"],
+  ["soar", "sore"],
+  ["stake", "steak"],
+  ["steal", "steel"],
+  ["principal", "principle"],
+  ["waist", "waste"],
+  ["way", "weigh"],
+  ["which", "witch"],
+  ["whose", "whos"],
+  ["vary", "very"],
+  ["die", "dye"],
+  ["blew", "blue"],
+  ["cell", "sell"],
+  ["dear", "deer"],
+  ["desert", "dessert"],
+  ["dual", "duel"],
+  ["earn", "urn"],
+  ["find", "fined"],
+  ["flew", "flu", "flue"],
+  ["great", "grate"],
+  ["grown", "groan"],
+  ["guessed", "guest"],
+  ["hair", "hare"],
+  ["hall", "haul"],
+  ["higher", "hire"],
+  ["idle", "idol"],
+  ["loan", "lone"],
+  ["morning", "mourning"],
+  ["muscle", "mussel"],
+  ["patience", "patients"],
+  ["pedal", "peddle"],
+  ["pole", "poll"],
+  ["presence", "presents"],
+  ["ring", "wring"],
+  ["shone", "shown"],
+  ["side", "sighed"],
+  ["stationary", "stationery"],
+  ["tea", "tee"],
+  ["team", "teem"],
+  ["throne", "thrown"],
+  ["tide", "tied"],
+  ["toe", "tow"],
+  ["vain", "vein", "vane"],
+  ["wail", "whale"],
+  ["warn", "worn"]
+];
+var HOMOPHONE_LOOKUP = /* @__PURE__ */ new Map();
+for (const group of BUILTIN_HOMOPHONE_GROUPS) {
+  for (const word of group) {
+    let set = HOMOPHONE_LOOKUP.get(word);
+    if (!set) {
+      set = /* @__PURE__ */ new Set();
+      HOMOPHONE_LOOKUP.set(word, set);
+    }
+    for (const peer of group) {
+      if (peer !== word) set.add(peer);
+    }
+  }
+}
+var NUMBER_TOKEN_MAP = {
+  "0": "zero",
+  "1": "one",
+  "2": "two",
+  "3": "three",
+  "4": "four",
+  "5": "five",
+  "6": "six",
+  "7": "seven",
+  "8": "eight",
+  "9": "nine",
+  "10": "ten",
+  "11": "eleven",
+  "12": "twelve",
+  "13": "thirteen",
+  "14": "fourteen",
+  "15": "fifteen",
+  "16": "sixteen",
+  "17": "seventeen",
+  "18": "eighteen",
+  "19": "nineteen",
+  "20": "twenty",
+  "100": "hundred",
+  "1000": "thousand",
+  "1000000": "million",
+  "1000000000": "billion"
+};
+var UK_TO_US_MAP = {
+  humour: "humor",
+  colour: "color",
+  favour: "favor",
+  flavour: "flavor",
+  honour: "honor",
+  labour: "labor",
+  neighbour: "neighbor",
+  rumour: "rumor",
+  behaviour: "behavior",
+  centre: "center",
+  theatre: "theater",
+  metre: "meter",
+  litre: "liter",
+  fibre: "fiber",
+  grey: "gray",
+  realise: "realize",
+  organise: "organize",
+  recognise: "recognize",
+  apologise: "apologize",
+  analyse: "analyze",
+  travelling: "traveling",
+  travelled: "traveled",
+  cancelled: "canceled",
+  programme: "program",
+  defence: "defense",
+  offence: "offense",
+  licence: "license",
+  practise: "practice",
+  catalogue: "catalog",
+  dialogue: "dialog",
+  cheque: "check",
+  tyre: "tire"
+};
+function sanitizeSpeechString(raw2) {
+  const noNumCommas = raw2.replace(/(\d),(\d)/g, "$1$2");
+  return normalizeText(noNumCommas).replace(/[-']/g, " ").replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim();
+}
+function normalizeSpokenTokens(cleaned) {
+  if (!cleaned) return "";
+  return cleaned.split(" ").map((tok) => {
+    if (NUMBER_TOKEN_MAP[tok]) return NUMBER_TOKEN_MAP[tok];
+    if (UK_TO_US_MAP[tok]) return UK_TO_US_MAP[tok];
+    return tok;
+  }).join(" ");
+}
+function buildTargetVariants(cleanTarget) {
+  const base = normalizeSpokenTokens(cleanTarget);
+  const variants = /* @__PURE__ */ new Set([base]);
+  if (/\bsth\b/.test(base)) {
+    variants.add(base.replace(/\bsth\b/g, "something"));
+  }
+  if (/\bsb\b/.test(base)) {
+    variants.add(base.replace(/\bsb\b/g, "somebody"));
+    variants.add(base.replace(/\bsb\b/g, "someone"));
+  }
+  if (/\boneself\b/.test(base)) {
+    variants.add(base.replace(/\boneself\b/g, "yourself"));
+    variants.add(base.replace(/\boneself\b/g, "myself"));
+  }
+  if (/\bone s\b/.test(base)) {
+    variants.add(base.replace(/\bone s\b/g, "your"));
+    variants.add(base.replace(/\bone s\b/g, "my"));
+  }
+  return Array.from(variants);
+}
+function toEnglishPhoneticKey(word) {
+  let s = normalizeSpokenTokens(sanitizeSpeechString(word)).replace(/\s+/g, "");
+  if (!s) return "";
+  s = s.replace(/^kn/, "n").replace(/^wr/, "r").replace(/^gn/, "n").replace(/^ps/, "s").replace(/^wh/, "w").replace(/^x/, "z");
+  s = s.replace(/x/g, "ks").replace(/eigh/g, "a").replace(/igh/g, "i").replace(/([aeiou])gh/g, "$1").replace(/ph/g, "f").replace(/tion/g, "Xn").replace(/sion/g, "Xn").replace(/cial/g, "Xl").replace(/tial/g, "Xl").replace(/tch/g, "X").replace(/sh/g, "X").replace(/ch/g, "X").replace(/ck/g, "k").replace(/qu/g, "kw").replace(/q/g, "k").replace(/c(?=[eiy])/g, "s").replace(/c/g, "k").replace(/dge/g, "j").replace(/g(?=[eiy])/g, "j").replace(/mb$/g, "m").replace(/bt$/g, "t").replace(/z/g, "s");
+  if (s.length > 2 && s.endsWith("e") && !/[aeiou]e$/.test(s)) {
+    s = s.slice(0, -1);
+  }
+  s = s.replace(/ee|ea|ie|ei/g, "i").replace(/oo|ou|ow|ew/g, "u").replace(/ai|ay|ey/g, "a").replace(/oa|oe|au|aw/g, "o").replace(/y/g, "i").toLowerCase();
+  s = s.replace(/(.)\1+/g, "$1");
+  return s;
+}
+function scoreSinglePair(target, recognized, extraHomophones) {
+  if (!recognized) return 0;
+  if (target === recognized || target.replace(/\s+/g, "") === recognized.replace(/\s+/g, "")) {
+    return 100;
+  }
+  if (!target.includes(" ") && !recognized.includes(" ")) {
+    const builtinPeers = HOMOPHONE_LOOKUP.get(target);
+    if (builtinPeers?.has(recognized)) {
+      return 100;
+    }
+    if (extraHomophones.some((h) => sanitizeSpeechString(h) === recognized)) {
+      return 100;
+    }
+  }
+  const maxLen = Math.max(target.length, recognized.length);
+  const charDist = levenshteinDistance(target, recognized);
+  const charScore = maxLen === 0 ? 100 : Math.round(Math.max(0, 1 - charDist / maxLen) * 100);
+  const pTarget = toEnglishPhoneticKey(target);
+  const pRec = toEnglishPhoneticKey(recognized);
+  let phoneticScore = 0;
+  if (pTarget && pRec) {
+    if (pTarget === pRec) {
+      phoneticScore = 96;
+    } else {
+      const pMax = Math.max(pTarget.length, pRec.length);
+      const pDist = levenshteinDistance(pTarget, pRec);
+      phoneticScore = Math.round(Math.max(0, 1 - pDist / pMax) * 95);
+    }
+  }
+  return Math.max(charScore, phoneticScore);
+}
+function evaluatePronunciationSimilarity(targetText, recognizedText, homophones = []) {
+  const cleanTarget = sanitizeSpeechString(targetText);
+  const cleanRecognized = sanitizeSpeechString(recognizedText);
   if (!cleanRecognized) {
     return { score: 0, isAccurate: false, cleanTarget, cleanRecognized };
   }
-  if (cleanTarget === cleanRecognized || cleanTarget.replace(/\s+/g, "") === cleanRecognized.replace(/\s+/g, "")) {
-    return { score: 100, isAccurate: true, cleanTarget, cleanRecognized };
+  const normalizedRec = normalizeSpokenTokens(cleanRecognized);
+  const targetVariants = buildTargetVariants(cleanTarget);
+  const recTokens = normalizedRec.split(" ").filter(Boolean);
+  let bestScore = 0;
+  for (const tVariant of targetVariants) {
+    bestScore = Math.max(bestScore, scoreSinglePair(tVariant, normalizedRec, homophones));
+    const tTokens = tVariant.split(" ").filter(Boolean);
+    if (recTokens.length > tTokens.length && recTokens.length <= tTokens.length + 3) {
+      for (let i = 0; i <= recTokens.length - tTokens.length; i++) {
+        const windowStr = recTokens.slice(i, i + tTokens.length).join(" ");
+        const winScore = scoreSinglePair(tVariant, windowStr, homophones);
+        bestScore = Math.max(bestScore, winScore);
+      }
+    }
   }
-  const maxLen = Math.max(cleanTarget.length, cleanRecognized.length);
-  if (maxLen === 0) {
-    return { score: 100, isAccurate: true, cleanTarget, cleanRecognized };
-  }
-  const distance = levenshteinDistance(cleanTarget, cleanRecognized);
-  const ratio = Math.max(0, 1 - distance / maxLen);
-  const score = Math.round(ratio * 100);
   return {
-    score,
-    isAccurate: score >= 80,
+    score: bestScore,
+    isAccurate: bestScore >= 75,
     cleanTarget,
     cleanRecognized
   };
@@ -5128,9 +5390,8 @@ async function runEnglishWhisperWithTimeout(ai, audioBase64, timeoutMs = WHISPER
         audio: audioBase64,
         language: "en",
         task: "transcribe",
-        vad_filter: true,
-        condition_on_previous_text: false,
-        initial_prompt: "English vocabulary pronunciation practice."
+        vad_filter: false,
+        condition_on_previous_text: false
       });
     } catch {
       const bytes = decodeBase64ToBytes(audioBase64);
@@ -5152,10 +5413,11 @@ async function runEnglishWhisperWithTimeout(ai, audioBase64, timeoutMs = WHISPER
 }
 speechRouter.post("/evaluate", authMiddleware, async (c) => {
   const body = await c.req.json().catch(() => ({}));
-  const { targetText, recognizedTextFallback, audioBase64 } = body;
+  const { targetText, recognizedTextFallback, audioBase64, homophones } = body;
   if (!targetText || typeof targetText !== "string") {
     return c.json({ error: "BAD_REQUEST", message: "targetText is required" }, 400);
   }
+  const validHomophones = Array.isArray(homophones) ? homophones.filter((h) => typeof h === "string") : [];
   let rawRecognized = "";
   let whisperExecuted = false;
   let whisperTimedOut = false;
@@ -5178,7 +5440,7 @@ speechRouter.post("/evaluate", authMiddleware, async (c) => {
       feedback: whisperTimedOut ? "\u4E91\u7AEF Whisper \u670D\u52A1\u54CD\u5E94\u8D85\u65F6\uFF0C\u8BF7\u91CD\u8BD5\u6216\u5F00\u542F\u53F3\u4E0A\u89D2\u300C\u9759\u97F3\u6A21\u5F0F\u300D\u7EE7\u7EED\u5B66\u4E60" : rawRecognized ? "\u672A\u68C0\u6D4B\u5230\u6E05\u6670\u82F1\u6587\u53D1\u97F3\uFF08\u5DF2\u5FFD\u7565\u975E\u82F1\u6587\u5E72\u6270\uFF09\uFF0C\u8BF7\u7528\u82F1\u8BED\u6E05\u6670\u6717\u8BFB\u76EE\u6807\u8BCD\u6761" : "\u672A\u68C0\u6D4B\u5230\u6E05\u6670\u82F1\u6587\u8BED\u97F3\uFF0C\u8BF7\u9760\u8FD1\u9EA6\u514B\u98CE\u6E05\u6670\u6717\u8BFB\u540E\u518D\u8BD5"
     });
   }
-  const result = evaluatePronunciationSimilarity(targetText, recognized);
+  const result = evaluatePronunciationSimilarity(targetText, recognized, validHomophones);
   return c.json({
     recognizedText: recognized,
     score: result.score,
