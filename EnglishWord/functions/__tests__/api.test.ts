@@ -638,11 +638,11 @@ describe('Full Backend API Integration Tests', () => {
     expect(silenceData.score).toBe(0);
     expect(silenceData.isAccurate).toBe(false);
 
-    // Verify Whisper call explicitly forced English transcription
+    // Verify Whisper call explicitly forced English transcription without aggressive VAD clipping
     expect(capturedCalls[0].model).toBe('@cf/openai/whisper-large-v3-turbo');
     expect(capturedCalls[0].input.language).toBe('en');
     expect(capturedCalls[0].input.task).toBe('transcribe');
-    expect(capturedCalls[0].input.vad_filter).toBe(true);
+    expect(capturedCalls[0].input.vad_filter).toBe(false);
 
     // Non-English interference is filtered out cleanly
     const cjkRes = await app.request('/api/speech/evaluate', {

@@ -211,7 +211,7 @@ export const StepPronunciation: React.FC<StepPronunciationProps> = ({
         }
 
         for (const cand of candidates) {
-          const sim = evaluatePronunciationSimilarity(word.text, cand);
+          const sim = evaluatePronunciationSimilarity(word.text, cand, word.homophones);
           if (sim.score > localBestScoreRef.current) {
             localBestScoreRef.current = sim.score;
             localTranscriptRef.current = cand;
@@ -369,7 +369,7 @@ export const StepPronunciation: React.FC<StepPronunciationProps> = ({
     setFeedback(msg);
     setShowSilentFallbackCta(false);
 
-    if (score >= 80) {
+    if (score >= 75) {
       const nextCount = passCount + 1;
       setPassCount(nextCount);
       if (onPassProgress) onPassProgress(nextCount);
@@ -400,7 +400,7 @@ export const StepPronunciation: React.FC<StepPronunciationProps> = ({
       return;
     }
 
-    const result = evaluatePronunciationSimilarity(word.text, englishTranscript);
+    const result = evaluatePronunciationSimilarity(word.text, englishTranscript, word.homophones);
     const msg = result.isAccurate
       ? `${sourceLabel}发音标准！（识别为 "${englishTranscript}"）`
       : `${sourceLabel}读音略有偏差（识别为 "${englishTranscript}"），请重听标准音对比后再试`;
@@ -408,13 +408,13 @@ export const StepPronunciation: React.FC<StepPronunciationProps> = ({
   };
 
   const evaluateAudio = async (blob: Blob, localTranscript: string) => {
-    // 极速通道：若浏览器本地语音识别已清晰命中 (>= 80 分)，立即通过，无需苦等云端 Whisper
-    if (localTranscript) {
-      const localSim = evaluatePronunciationSimilarity(word.text, localTranscript);
-      if (localSim.isAccurate) {
-        handleScoreResult(localSim.score, `发音非常标准！（识别为 "${localTranscript}"）`);
-        return;
-      }
+    // 极速通道：若浏览器本地语音识别已清晰命中 (>= 75 分)，立即通过，无需等待云端 Whisper
+    const localSim = localTranscript
+      ? evaluatePronunciationSimilarity(word.text, localTranscript, word.homophones)
+      : null;
+    if (localSim?.isAccurate) {
+      handleScoreResult(localSim.score, `发音非常标准！（识别为 "${localTranscript}"）`);
+      return;
     }
 
     // 离线双模兜底：使用浏览器本地 SpeechRecognition + 音素相似度评分
@@ -437,6 +437,7 @@ export const StepPronunciation: React.FC<StepPronunciationProps> = ({
           signal: controller.signal,
           body: JSON.stringify({
             targetText: word.text,
+            homophones: word.homophones,
             audioBase64: base64Audio,
             recognizedTextFallback: localTranscript || undefined,
           }),
@@ -453,9 +454,16 @@ export const StepPronunciation: React.FC<StepPronunciationProps> = ({
           return;
         }
 
+        const cloudScore = res.score ?? 0;
+        // 双引擎择优：若本地识别得分高于云端（如短音频被云端误剪），取较高分展示
+        if (localSim && localSim.score > cloudScore) {
+          evaluateLocally(localTranscript, '本地语音评测：');
+          return;
+        }
+
         const recognizedSuffix =
           res.recognizedText && !res.isAccurate ? `（识别为 "${res.recognizedText}"）` : '';
-        handleScoreResult(res.score ?? 0, `${res.feedback || '评测完成'}${recognizedSuffix}`);
+        handleScoreResult(cloudScore, `${res.feedback || '评测完成'}${recognizedSuffix}`);
       } catch (err: any) {
         const isAbort = err?.name === 'AbortError' || controller.signal.aborted;
         // 云端评测超时或请求失败时，若本地语音识别已有结果则无缝降级本地评测
@@ -630,7 +638,7 @@ export const StepPronunciation: React.FC<StepPronunciationProps> = ({
               <div className="space-y-2">
                 <div
                   className={`max-w-full break-words text-xs font-semibold py-1.5 px-3.5 rounded-2xl inline-block ${
-                    (lastScore ?? 0) >= 80
+                    (lastScore ?? 0) >= 75
                       ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
                       : 'bg-amber-50 text-amber-700 border border-amber-200'
                   }`}

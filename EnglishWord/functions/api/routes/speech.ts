@@ -70,15 +70,14 @@ async function runEnglishWhisperWithTimeout(
 
   const runModel = async () => {
     try {
-      // 首选 @cf/openai/whisper-large-v3-turbo：强制 language='en' + task='transcribe' + vad_filter，
-      // 直接接收 base64 无需巨型字节数组序列化，彻底杜绝中文/多语种误识别干扰
+      // 首选 @cf/openai/whisper-large-v3-turbo：强制 language='en' + task='transcribe'，
+      // 关闭 vad_filter（避免短单词首尾辅音被裁剪误判），不加无关 prompt（避免短音频幻觉）
       return await ai.run('@cf/openai/whisper-large-v3-turbo', {
         audio: audioBase64,
         language: 'en',
         task: 'transcribe',
-        vad_filter: true,
+        vad_filter: false,
         condition_on_previous_text: false,
-        initial_prompt: 'English vocabulary pronunciation practice.',
       });
     } catch {
       // 回退到纯英文专用轻量模型 @cf/openai/whisper-tiny-en（绝不回退到无语言锁定的多语种模型）
@@ -107,11 +106,15 @@ async function runEnglishWhisperWithTimeout(
  */
 speechRouter.post('/evaluate', authMiddleware, async (c) => {
   const body = await c.req.json().catch(() => ({}));
-  const { targetText, recognizedTextFallback, audioBase64 } = body;
+  const { targetText, recognizedTextFallback, audioBase64, homophones } = body;
 
   if (!targetText || typeof targetText !== 'string') {
     return c.json({ error: 'BAD_REQUEST', message: 'targetText is required' }, 400);
   }
+
+  const validHomophones: string[] = Array.isArray(homophones)
+    ? homophones.filter((h: any) => typeof h === 'string')
+    : [];
 
   let rawRecognized = '';
   let whisperExecuted = false;
@@ -147,7 +150,7 @@ speechRouter.post('/evaluate', authMiddleware, async (c) => {
     });
   }
 
-  const result = evaluatePronunciationSimilarity(targetText, recognized);
+  const result = evaluatePronunciationSimilarity(targetText, recognized, validHomophones);
 
   return c.json({
     recognizedText: recognized,

@@ -302,6 +302,17 @@ describe('shared/phonetics', () => {
     expect(extractEnglishSpeechText('谢谢 hello 哈喽')).toBe('hello');
     expect(extractEnglishSpeechText('谢谢观看！')).toBe('');
     expect(extractEnglishSpeechText('be related to。')).toBe('be related to');
+
+    // 口语缩写、数字转词、同音词、音素等价与短句窗口防误杀
+    expect(evaluatePronunciationSimilarity('be likely to do sth.', 'be likely to do something').isAccurate).toBe(true);
+    expect(evaluatePronunciationSimilarity('million', '1,000,000').isAccurate).toBe(true);
+    expect(evaluatePronunciationSimilarity('million', 'one million').isAccurate).toBe(true);
+    expect(evaluatePronunciationSimilarity('course', 'coarse').isAccurate).toBe(true);
+    expect(evaluatePronunciationSimilarity('drought', 'drout').isAccurate).toBe(true);
+    expect(evaluatePronunciationSimilarity('flood', 'a flood').isAccurate).toBe(true);
+    expect(evaluatePronunciationSimilarity('heat wave', 'heatwave').isAccurate).toBe(true);
+    expect(evaluatePronunciationSimilarity('humour', 'humor').isAccurate).toBe(true);
+    expect(evaluatePronunciationSimilarity('blame', 'apple').isAccurate).toBe(false);
   });
 });
 
