@@ -159,7 +159,7 @@ export const ReviewPage: React.FC = () => {
                 今日共有 {todayDueCount} 个单词到期待复习
               </h3>
               <p className="text-xs text-slate-500 leading-relaxed">
-                点击开始后，系统将按随机顺序（Shuffle）逐词考核听写、翻译、跟读与例句；1 遍通关即晋级下一阶段，出错将弹出详卡重温、当场 3 遍强化并追加至今日队尾回炉！
+                点击开始后，系统将按随机顺序（Shuffle）逐词考核听写、翻译、跟读与例句；每阶段首次答对即通过，若出错将弹出详卡重温、出错阶段需连续答对 2 次并追加至今日队尾回炉！
               </p>
               <button
                 onClick={startTodayReview}
@@ -244,17 +244,17 @@ export const ReviewPage: React.FC = () => {
         <div className="max-w-2xl mx-auto p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-amber-800 text-xs font-medium flex items-center gap-2 animate-in fade-in">
           <AlertTriangle className="w-4 h-4 flex-shrink-0 text-amber-600" />
           <span>
-            本题出错已触发 3 遍强化惩罚并重置回 Stage 1（次日必考）；且已追加至今日队列末尾，结束前需零错误重考一次！
+            本题出错已重置回 Stage 1（次日必考）并追加至今日队列末尾；出错阶段需连续答对 2 次方可通过，未出错阶段首遍答对仍可直接通过！
           </span>
         </div>
       )}
 
-      {/* FR-4.3 复习出错当场弹出详情卡片供重温，确认后以 3 遍标准完成当前词 */}
+      {/* FR-4.3 复习出错当场弹出详情卡片供重温，确认后留在当前阶段连续答对 2 次通过 */}
       {showPenaltyReviewCard ? (
         <CognitiveCard
           word={currentItem.word}
           badgeLabel="错题重温 · 强化记忆"
-          actionLabel="我已记住，继续完成 3 遍强化巩固"
+          actionLabel="我已记住，继续本阶段（需连续对 2 次）"
           onStartStudy={dismissPenaltyReviewCard}
         />
       ) : (
@@ -286,12 +286,14 @@ export const ReviewPage: React.FC = () => {
             })}
           </div>
 
-          {/* 四步考核分流渲染 (无认知展示页，直接开考) */}
+          {/* 四步考核分流渲染 (无认知展示页，直接开考；每阶段首遍对即过，出错需连对 2 次) */}
           {currentSubStep === '2.1' && (
             <StepDictation
               word={currentItem.word}
               mode="review"
-              forceThreeReps={penaltyActive}
+              hasStageError={erroredSubSteps['2.1']}
+              initialTargetIndex={dictationTargetIndex}
+              onRepProgress={(targetIdx) => setDictationTargetIndex(targetIdx)}
               onPenaltyTriggered={() => triggerPenalty('2.1')}
               onStepComplete={() => moveToSubStep('2.2')}
             />
@@ -300,6 +302,8 @@ export const ReviewPage: React.FC = () => {
           {currentSubStep === '2.2' && (
             <StepMeaningQuiz
               word={currentItem.word}
+              mode="review"
+              hasStageError={erroredSubSteps['2.2']}
               allWordsPool={quizPool}
               onPenaltyTriggered={() => triggerPenalty('2.2')}
               onStepComplete={() => moveToSubStep('2.3')}
@@ -310,7 +314,7 @@ export const ReviewPage: React.FC = () => {
             <StepPronunciation
               word={currentItem.word}
               mode="review"
-              forceThreePasses={penaltyActive}
+              hasStageError={erroredSubSteps['2.3']}
               onPenaltyTriggered={() => triggerPenalty('2.3')}
               onStepComplete={() => moveToSubStep('2.4')}
             />
@@ -319,6 +323,10 @@ export const ReviewPage: React.FC = () => {
           {currentSubStep === '2.4' && (
             <StepClozeSentence
               word={currentItem.word}
+              mode="review"
+              hasStageError={erroredSubSteps['2.4']}
+              initialExampleIndex={clozeExampleIndex}
+              onExampleProgress={setClozeExampleIndex}
               onPenaltyTriggered={() => triggerPenalty('2.4')}
               onStepComplete={completeCurrentWord}
             />

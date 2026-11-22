@@ -121,11 +121,31 @@ describe('User Study, Review & Multi-Tenant LocalDB Isolation', () => {
     expect(p?.stageResetCount).toBe(1);
     expect(p?.nextReviewDate).toBe(todayStr);
 
-    // 确认重温卡并完成当前带惩罚的一轮（进入队尾回炉项）
+    // 验证仅出错阶段 2.1 被标记需连对 2 次，其余阶段保持首遍答对即通过
+    expect(useReviewStore.getState().erroredSubSteps['2.1']).toBe(true);
+    expect(useReviewStore.getState().erroredSubSteps['2.2']).toBe(false);
+    expect(useReviewStore.getState().erroredSubSteps['2.3']).toBe(false);
+    expect(useReviewStore.getState().erroredSubSteps['2.4']).toBe(false);
+
+    // 关闭重温卡后停留在当前出错阶段，不强制退回 2.1；后续其他阶段出错独立标记且不重复入队
     useReviewStore.getState().dismissPenaltyReviewCard();
+    useReviewStore.getState().moveToSubStep('2.3');
+    await useReviewStore.getState().triggerPenalty('2.3');
+    expect(useReviewStore.getState().erroredSubSteps['2.3']).toBe(true);
+    expect(useReviewStore.getState().reviewQueue).toHaveLength(2);
+    useReviewStore.getState().dismissPenaltyReviewCard();
+    expect(useReviewStore.getState().currentSubStep).toBe('2.3');
+
+    // 完成当前带惩罚的一轮（进入队尾回炉项，且各阶段出错标记已重置）
     await useReviewStore.getState().completeCurrentWord();
     expect(useReviewStore.getState().currentIndex).toBe(1);
     expect(useReviewStore.getState().penaltyActive).toBe(false);
+    expect(useReviewStore.getState().erroredSubSteps).toEqual({
+      '2.1': false,
+      '2.2': false,
+      '2.3': false,
+      '2.4': false,
+    });
 
     // 零错误完成队尾回炉项
     await useReviewStore.getState().completeCurrentWord();

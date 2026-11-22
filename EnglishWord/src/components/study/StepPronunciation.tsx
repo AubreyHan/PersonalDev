@@ -124,8 +124,8 @@ export const StepPronunciation: React.FC<StepPronunciationProps> = ({
 
   useEffect(() => {
     cancelInFlightEvaluation();
-    setPassCount(initialPassCount);
-    setUpgradedToThree(forceThreePasses);
+    setPassCount(mode === 'review' ? 0 : initialPassCount);
+    setReviewRequiredConsecutive(hasStageError ? 2 : 1);
     if (studentAudioUrlRef.current) {
       URL.revokeObjectURL(studentAudioUrlRef.current);
       studentAudioUrlRef.current = null;
@@ -137,13 +137,7 @@ export const StepPronunciation: React.FC<StepPronunciationProps> = ({
     setLastScore(null);
     setShowSilentFallbackCta(false);
     playWordAudio(word.audioUsUrl, word.text);
-  }, [word.normalizedText]);
-
-  useEffect(() => {
-    if (forceThreePasses) {
-      setUpgradedToThree(true);
-    }
-  }, [forceThreePasses]);
+  }, [word.normalizedText, mode]);
 
   useEffect(() => {
     return () => {
@@ -368,7 +362,6 @@ export const StepPronunciation: React.FC<StepPronunciationProps> = ({
 
   const handleScoreResult = (score: number, msg: string) => {
     setLastScore(score);
-    setFeedback(msg);
     setShowSilentFallbackCta(false);
 
     if (score >= 75) {
@@ -376,14 +369,26 @@ export const StepPronunciation: React.FC<StepPronunciationProps> = ({
       setPassCount(nextCount);
       if (onPassProgress) onPassProgress(nextCount);
 
+      if (mode === 'review' && nextCount < targetRequired) {
+        setFeedback(`${msg}（已连对 ${nextCount} / ${targetRequired} 次，请再连续达标 1 次）`);
+      } else {
+        setFeedback(msg);
+      }
+
       if (nextCount >= targetRequired) {
         setTimeout(onStepComplete, 400);
       }
     } else {
-      // 未达标不清零已点亮星数，复习模式下升级为 3 遍强化并触发惩罚
       if (mode === 'review') {
-        setUpgradedToThree(true);
+        // 复习模式下出错：清零当前连对计数并升级为连续 2 次达标
+        setPassCount(0);
+        setReviewRequiredConsecutive(2);
+        if (onPassProgress) onPassProgress(0);
+        setFeedback(`${msg}（连对已清零，本阶段需连续达标 2 次）`);
         if (onPenaltyTriggered) onPenaltyTriggered();
+      } else {
+        // 初学模式不清零已点亮星数
+        setFeedback(msg);
       }
     }
   };
@@ -518,7 +523,13 @@ export const StepPronunciation: React.FC<StepPronunciationProps> = ({
         <span className="flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1 rounded-full bg-blue-50 text-blue-700 border border-blue-200/60 whitespace-nowrap shrink-0">
           <Mic className="w-3.5 h-3.5 shrink-0" />
           步骤 2.3：跟读评测
-          <span className="hidden sm:inline"> (累计 {targetRequired} 次达标)</span>
+          <span className="hidden sm:inline">
+            {mode === 'study'
+              ? ' (累计 3 次达标)'
+              : targetRequired === 2
+              ? ' (需连续 2 次达标)'
+              : ' (首遍达标即过)'}
+          </span>
         </span>
 
         {/* 静音兜底开关 */}

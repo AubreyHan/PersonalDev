@@ -16,6 +16,9 @@ import {
   applyReviewPenaltyState,
   completeRequeuedReviewState,
   completeSpotCheckPassState,
+  createReviewStageProgress,
+  recordReviewStageSuccess,
+  recordReviewStageError,
 } from '../ebbinghaus';
 import {
   isHomophoneMatch,
@@ -260,6 +263,39 @@ describe('shared/ebbinghaus', () => {
     expect(spotOk.status).toBe('mastered');
     expect(spotOk.nextReviewDate).toBeNull();
     expect(spotOk.totalReviewCount).toBe(6);
+  });
+
+  it('should pass review stage on first try, and require 2 consecutive correct answers after any error', () => {
+    // 1. 首次答对即可通过
+    const fresh = createReviewStageProgress(false);
+    expect(fresh).toEqual({ consecutiveCorrect: 0, requiredConsecutive: 1 });
+    const firstTryPass = recordReviewStageSuccess(fresh);
+    expect(firstTryPass.passed).toBe(true);
+    expect(firstTryPass.next).toEqual({ consecutiveCorrect: 1, requiredConsecutive: 1 });
+
+    // 2. 首次出错后，升级为连续对 2 次
+    const afterFirstErr = recordReviewStageError(fresh);
+    expect(afterFirstErr).toEqual({ consecutiveCorrect: 0, requiredConsecutive: 2 });
+
+    // 答对第 1 次：未通过，连对 = 1
+    const firstOkAfterErr = recordReviewStageSuccess(afterFirstErr);
+    expect(firstOkAfterErr.passed).toBe(false);
+    expect(firstOkAfterErr.next).toEqual({ consecutiveCorrect: 1, requiredConsecutive: 2 });
+
+    // 若第 2 次又出错：连对清零，仍需连续对 2 次
+    const streakBroken = recordReviewStageError(firstOkAfterErr.next);
+    expect(streakBroken).toEqual({ consecutiveCorrect: 0, requiredConsecutive: 2 });
+
+    // 重新连续答对 2 次方可通关
+    const retry1 = recordReviewStageSuccess(streakBroken);
+    expect(retry1.passed).toBe(false);
+    const retry2 = recordReviewStageSuccess(retry1.next);
+    expect(retry2.passed).toBe(true);
+    expect(retry2.next).toEqual({ consecutiveCorrect: 2, requiredConsecutive: 2 });
+
+    // 3. 关闭错题重温卡后恢复阶段：直接以 requiredConsecutive = 2 初始化
+    const resumedAfterErr = createReviewStageProgress(true);
+    expect(resumedAfterErr).toEqual({ consecutiveCorrect: 0, requiredConsecutive: 2 });
   });
 });
 
