@@ -271,7 +271,7 @@ export const StepPronunciation: React.FC<StepPronunciationProps> = ({
         const duration = Date.now() - recordStartTimeRef.current;
 
         // 若启用了并行本地识别，等待最多 220ms 接收尾音转写；否则若尚未收到音频块，稍候 60ms 待最后一次 ondataavailable 落地
-        if (parallelRecognitionActiveRef.current && localBestScoreRef.current < 80) {
+        if (parallelRecognitionActiveRef.current && localBestScoreRef.current < 75) {
           await new Promise((resolve) => setTimeout(resolve, 220));
         } else if (audioChunksRef.current.length === 0) {
           await new Promise((resolve) => setTimeout(resolve, 60));

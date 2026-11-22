@@ -326,21 +326,20 @@ export function toEnglishPhoneticKey(word: string): string {
     .replace(/^wh/, 'w')
     .replace(/^x/, 'z');
 
-  // 词中/词尾常见音素规则
+  // 词中/词尾常见音素规则（先处理原字母 x，避免与后续 sh/ch/tion 占位符 X 冲突）
   s = s
-    .replace(/ough$/g, 'o')
-    .replace(/ough(?=t)/g, 'o')
-    .replace(/igh/g, 'i')
+    .replace(/x/g, 'ks')
     .replace(/eigh/g, 'a')
+    .replace(/igh/g, 'i')
     .replace(/([aeiou])gh/g, '$1')
     .replace(/ph/g, 'f')
-    .replace(/tion/g, 'xn')
-    .replace(/sion/g, 'xn')
-    .replace(/cial/g, 'xl')
-    .replace(/tial/g, 'xl')
-    .replace(/sh/g, 'x')
-    .replace(/ch/g, 'x')
-    .replace(/tch/g, 'x')
+    .replace(/tion/g, 'Xn')
+    .replace(/sion/g, 'Xn')
+    .replace(/cial/g, 'Xl')
+    .replace(/tial/g, 'Xl')
+    .replace(/tch/g, 'X')
+    .replace(/sh/g, 'X')
+    .replace(/ch/g, 'X')
     .replace(/ck/g, 'k')
     .replace(/qu/g, 'kw')
     .replace(/q/g, 'k')
@@ -350,8 +349,7 @@ export function toEnglishPhoneticKey(word: string): string {
     .replace(/g(?=[eiy])/g, 'j')
     .replace(/mb$/g, 'm')
     .replace(/bt$/g, 't')
-    .replace(/z/g, 's')
-    .replace(/x/g, 'ks');
+    .replace(/z/g, 's');
 
   // 去掉词尾不发音的 e（长度 > 2）
   if (s.length > 2 && s.endsWith('e') && !/[aeiou]e$/.test(s)) {
@@ -364,7 +362,8 @@ export function toEnglishPhoneticKey(word: string): string {
     .replace(/oo|ou|ow|ew/g, 'u')
     .replace(/ai|ay|ey/g, 'a')
     .replace(/oa|oe|au|aw/g, 'o')
-    .replace(/y/g, 'i');
+    .replace(/y/g, 'i')
+    .toLowerCase();
 
   // 折叠连续重复字母
   s = s.replace(/(.)\1+/g, '$1');

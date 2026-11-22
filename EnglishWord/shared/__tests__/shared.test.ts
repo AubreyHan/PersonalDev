@@ -281,7 +281,7 @@ describe('shared/phonetics', () => {
     expect(levenshteinDistance('book', 'book')).toBe(0);
   });
 
-  it('should evaluate pronunciation score and accuracy threshold (>= 80)', () => {
+  it('should evaluate pronunciation score and accuracy threshold (>= 75)', () => {
     const perfect = evaluatePronunciationSimilarity('information', 'information');
     expect(perfect.score).toBe(100);
     expect(perfect.isAccurate).toBe(true);
