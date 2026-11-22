@@ -224,6 +224,8 @@ export class EnglishWordLocalDB extends Dexie {
   - 将用户密码重置为 `passw0rd`。
 - `GET /api/admin/users/:userId/words`
   - 查看指定普通用户的个人词库列表（按首字母 A–Z 排序，支持 `q` 关键词筛选）。
+- `POST /api/admin/users/:userId/words`
+  - Body: `{ "text": "predict" }` 或 `{ "texts": ["predict", "be related to"] }`，管理员为指定普通成员添加单个或批量单词/词组并自动智能补全（已有词条自动重置为待学）。
 - `DELETE /api/admin/users/:userId/words/:wordId`
   - 删除指定用户的单个词条并级联清理对应的 `user_word_progress` 记录。
 - `POST /api/admin/users/:userId/words/batch-delete`

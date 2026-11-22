@@ -127,23 +127,23 @@ wordsRouter.get('/', async (c) => {
 });
 
 /**
- * 添加单词/词组到当前用户的个人词库；
- * 支持仅传 `{ text }` 自动智能补全；若录入已有词条，重置其学习计划从头按新词开始。
+ * 为指定用户添加或重置单个单词/词组（支持仅传 `{ text }` 自动智能补全；已有词条重置进度为 unlearned）
  */
-wordsRouter.post('/', async (c) => {
-  const db = c.env.DB;
-  const user = c.get('user')!;
-  const body = await c.req.json().catch(() => ({}));
-
+export async function upsertUserWord(
+  db: Env['DB'],
+  ai: Env['AI'],
+  userId: string,
+  body: any
+): Promise<{ word: WordItem; progress: UserWordProgress; isExistingReset: boolean }> {
   const trimmedText =
     typeof body.text === 'string' ? body.text.trim().replace(/\s+/g, ' ') : '';
   if (!trimmedText) {
-    return c.json({ error: 'BAD_REQUEST', message: '单词/词组内容不能为空' }, 400);
+    throw new Error('EMPTY_WORD_TEXT');
   }
 
   const normalizedText = normalizeText(trimmedText);
   const now = Date.now();
-  const freshProgress = buildFreshProgress(user.id, normalizedText, now);
+  const freshProgress = buildFreshProgress(userId, normalizedText, now);
 
   const hasBodyMeanings =
     Array.isArray(body.meanings) &&
@@ -151,7 +151,7 @@ wordsRouter.post('/', async (c) => {
 
   const existing = await db
     .prepare('SELECT * FROM user_words WHERE user_id = ? AND normalized_text = ?')
-    .bind(user.id, normalizedText)
+    .bind(userId, normalizedText)
     .first<any>();
 
   if (existing) {
@@ -159,7 +159,7 @@ wordsRouter.post('/', async (c) => {
     const existingTags = JSON.parse(existing.tags_json || '[]');
     const shouldEnrich =
       !hasBodyMeanings && (!existing.etymology || existingMeanings.length === 0);
-    const enriched = shouldEnrich ? await enrichWord(trimmedText, c.env.AI) : null;
+    const enriched = shouldEnrich ? await enrichWord(trimmedText, ai) : null;
 
     const nextText = trimmedText;
     const nextSyllables =
@@ -242,14 +242,14 @@ wordsRouter.post('/', async (c) => {
           now,
           nextEtymology,
           existing.id,
-          user.id
+          userId
         ),
-      buildResetProgressStmt(db, user.id, normalizedText, now),
+      buildResetProgressStmt(db, userId, normalizedText, now),
     ]);
 
     const word: WordItem = {
       id: existing.id,
-      userId: user.id,
+      userId,
       text: nextText,
       normalizedText,
       syllables: nextSyllables,
@@ -267,11 +267,11 @@ wordsRouter.post('/', async (c) => {
       updatedAt: now,
     };
 
-    return c.json({ word, progress: freshProgress, isExistingReset: true }, 200);
+    return { word, progress: freshProgress, isExistingReset: true };
   }
 
   // 新词条：若仅传入文本或缺少释义，自动调用智能补全
-  const enriched = !hasBodyMeanings ? await enrichWord(trimmedText, c.env.AI) : null;
+  const enriched = !hasBodyMeanings ? await enrichWord(trimmedText, ai) : null;
 
   const wordId = crypto.randomUUID();
   const audioUsUrl =
@@ -326,7 +326,7 @@ wordsRouter.post('/', async (c) => {
       )
       .bind(
         wordId,
-        user.id,
+        userId,
         trimmedText,
         normalizedText,
         syllables,
@@ -343,12 +343,12 @@ wordsRouter.post('/', async (c) => {
         now,
         etymology
       ),
-    buildResetProgressStmt(db, user.id, normalizedText, now),
+    buildResetProgressStmt(db, userId, normalizedText, now),
   ]);
 
   const word: WordItem = {
     id: wordId,
-    userId: user.id,
+    userId,
     text: trimmedText,
     normalizedText,
     syllables,
@@ -366,7 +366,24 @@ wordsRouter.post('/', async (c) => {
     updatedAt: now,
   };
 
-  return c.json({ word, progress: freshProgress, isExistingReset: false }, 201);
+  return { word, progress: freshProgress, isExistingReset: false };
+}
+
+/**
+ * 添加单词/词组到当前用户的个人词库；
+ * 支持仅传 `{ text }` 自动智能补全；若录入已有词条，重置其学习计划从头按新词开始。
+ */
+wordsRouter.post('/', async (c) => {
+  const db = c.env.DB;
+  const user = c.get('user')!;
+  const body = await c.req.json().catch(() => ({}));
+
+  if (typeof body.text !== 'string' || !body.text.trim()) {
+    return c.json({ error: 'BAD_REQUEST', message: '单词/词组内容不能为空' }, 400);
+  }
+
+  const result = await upsertUserWord(db, c.env.AI, user.id, body);
+  return c.json(result, result.isExistingReset ? 200 : 201);
 });
 
 /**

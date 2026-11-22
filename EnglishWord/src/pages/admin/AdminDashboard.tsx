@@ -68,6 +68,9 @@ export const AdminDashboard: React.FC = () => {
   const [userWords, setUserWords] = useState<AdminUserWordRow[]>([]);
   const [wordsLoading, setWordsLoading] = useState(false);
   const [wordSearch, setWordSearch] = useState('');
+  const [newWordsInput, setNewWordsInput] = useState('');
+  const [addingWords, setAddingWords] = useState(false);
+  const [wordModalNotice, setWordModalNotice] = useState('');
   const [selectedWordIds, setSelectedWordIds] = useState<Set<string>>(new Set());
   const [confirmBatchDelete, setConfirmBatchDelete] = useState(false);
   const [deletingBatch, setDeletingBatch] = useState(false);
@@ -148,6 +151,8 @@ export const AdminDashboard: React.FC = () => {
   const handleOpenUserWords = async (targetUser: UserRow) => {
     setWordModalUser(targetUser);
     setWordSearch('');
+    setNewWordsInput('');
+    setWordModalNotice('');
     setSelectedWordIds(new Set());
     setConfirmBatchDelete(false);
     setWordModalError('');
@@ -163,6 +168,67 @@ export const AdminDashboard: React.FC = () => {
       setUserWords([]);
     } finally {
       setWordsLoading(false);
+    }
+  };
+
+  const handleAdminAddWords = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!wordModalUser || addingWords) return;
+
+    const parts = newWordsInput
+      .split(/[,，;；\n]+/)
+      .map((s) => s.trim().replace(/\s+/g, ' '))
+      .filter(Boolean);
+
+    if (parts.length === 0) return;
+
+    setWordModalError('');
+    setWordModalNotice('');
+    setAddingWords(true);
+    try {
+      const payload = parts.length === 1 ? { text: parts[0] } : { texts: parts };
+      const res = await apiRequest(`/api/admin/users/${wordModalUser.id}/words`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+
+      const returnedWords: AdminUserWordRow[] = Array.isArray(res.words)
+        ? res.words
+        : res.word
+        ? [res.word]
+        : [];
+
+      setUserWords((prev) => {
+        const byId = new Map(prev.map((w) => [w.id, w]));
+        for (const w of returnedWords) {
+          byId.set(w.id, {
+            id: w.id,
+            userId: w.userId,
+            text: w.text,
+            normalizedText: w.normalizedText,
+            phoneticUs: w.phoneticUs || '',
+            meanings: w.meanings || [],
+            tags: w.tags || [],
+            createdAt: w.createdAt || Date.now(),
+            updatedAt: w.updatedAt || Date.now(),
+            status: 'unlearned',
+            ebbinghausStage: 0,
+            errorCount: 0,
+          });
+        }
+        return Array.from(byId.values()).sort((a, b) =>
+          a.normalizedText.localeCompare(b.normalizedText, 'en', { sensitivity: 'base' })
+        );
+      });
+
+      setNewWordsInput('');
+      setWordModalNotice(res.message || `已成功添加 ${returnedWords.length} 个词条`);
+      setSuccess(res.message || `已为用户 @${wordModalUser.username} 添加词条`);
+      fetchUsers();
+    } catch (err: any) {
+      setWordModalError(err.data?.message || err.message || '添加词条失败');
+    } finally {
+      setAddingWords(false);
     }
   };
 
@@ -581,6 +647,40 @@ export const AdminDashboard: React.FC = () => {
                 <span>{wordModalError}</span>
               </div>
             )}
+
+            {wordModalNotice && (
+              <div className="mt-3 p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs flex items-center gap-2">
+                <CheckCircle className="w-4 h-4 shrink-0" />
+                <span className="flex-1">{wordModalNotice}</span>
+                <button
+                  type="button"
+                  onClick={() => setWordModalNotice('')}
+                  className="text-emerald-500 hover:text-emerald-700"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
+            {/* 为该成员添加单词或词组（支持逗号/分号批量输入，自动智能补全） */}
+            <form onSubmit={handleAdminAddWords} className="mt-3 flex items-center gap-2">
+              <input
+                type="text"
+                value={newWordsInput}
+                onChange={(e) => setNewWordsInput(e.target.value)}
+                disabled={addingWords}
+                placeholder="添加单词/词组（多个用逗号分隔，如 predict, be related to）"
+                className="flex-1 min-w-0 px-3.5 py-2 bg-blue-50/40 border border-blue-200/80 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+              />
+              <button
+                type="submit"
+                disabled={addingWords || !newWordsInput.trim()}
+                className="inline-flex items-center gap-1 px-3.5 py-2 text-xs sm:text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-50 rounded-xl shadow-sm transition-colors whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-4 h-4 shrink-0" />
+                <span>{addingWords ? '补全添加中...' : '添加单词'}</span>
+              </button>
+            </form>
 
             <div className="mt-3 flex items-center gap-2.5">
               <div className="relative flex-1 min-w-0">

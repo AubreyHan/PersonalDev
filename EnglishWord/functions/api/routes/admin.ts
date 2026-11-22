@@ -1,6 +1,8 @@
 import { Hono } from 'hono';
 import { hashPassword } from '../services/crypto';
 import { authMiddleware, requireRole } from '../middleware/auth';
+import { upsertUserWord } from './words';
+import { normalizeText } from '../../../shared/inflections';
 import type { Env, HonoVariables } from '../types';
 
 export const adminRouter = new Hono<{ Bindings: Env; Variables: HonoVariables }>();
@@ -215,6 +217,93 @@ adminRouter.get('/users/:userId/words', async (c) => {
     },
     words,
   });
+});
+
+/**
+ * 管理员为指定普通成员添加单个或批量单词/词组（自动智能补全释义、音标、词根、变形与例句）
+ */
+adminRouter.post('/users/:userId/words', async (c) => {
+  const db = c.env.DB;
+  const userId = c.req.param('userId');
+  const body = await c.req.json().catch(() => ({}));
+
+  const user = await db
+    .prepare('SELECT id, username, display_name as displayName, role FROM users WHERE id = ?')
+    .bind(userId)
+    .first<{ id: string; username: string; displayName: string; role: string }>();
+
+  if (!user || user.role === 'admin') {
+    return c.json({ error: 'NOT_FOUND', message: '用户不存在' }, 404);
+  }
+
+  // 支持批量添加：{ texts: ["predict", "be related to"] }
+  if (Array.isArray(body.texts)) {
+    const seen = new Set<string>();
+    const uniqueTexts: string[] = [];
+    for (const item of body.texts) {
+      if (typeof item !== 'string') continue;
+      const cleaned = item.trim().replace(/\s+/g, ' ');
+      if (!cleaned) continue;
+      const norm = normalizeText(cleaned);
+      if (!seen.has(norm)) {
+        seen.add(norm);
+        uniqueTexts.push(cleaned);
+      }
+    }
+
+    if (uniqueTexts.length === 0) {
+      return c.json({ error: 'BAD_REQUEST', message: '请输入至少一个有效的单词或词组' }, 400);
+    }
+
+    if (uniqueTexts.length > 30) {
+      return c.json({ error: 'BAD_REQUEST', message: '单次最多批量添加 30 个词条' }, 400);
+    }
+
+    const savedWords: any[] = [];
+    let addedCount = 0;
+    let resetCount = 0;
+
+    for (const t of uniqueTexts) {
+      const res = await upsertUserWord(db, c.env.AI, userId, { text: t });
+      savedWords.push(res.word);
+      if (res.isExistingReset) {
+        resetCount++;
+      } else {
+        addedCount++;
+      }
+    }
+
+    return c.json(
+      {
+        success: true,
+        words: savedWords,
+        addedCount,
+        resetCount,
+        message:
+          resetCount > 0
+            ? `已新增 ${addedCount} 个词条，并重置 ${resetCount} 个已有词条为待学`
+            : `已成功为 ${user.displayName} 添加 ${addedCount} 个词条`,
+      },
+      201
+    );
+  }
+
+  // 单条添加：{ text: "predict" } 或完整词条对象
+  if (typeof body.text !== 'string' || !body.text.trim()) {
+    return c.json({ error: 'BAD_REQUEST', message: '单词/词组内容不能为空' }, 400);
+  }
+
+  const result = await upsertUserWord(db, c.env.AI, userId, body);
+  return c.json(
+    {
+      success: true,
+      ...result,
+      message: result.isExistingReset
+        ? `词条 "${result.word.text}" 已存在，已重置为待学`
+        : `已成功为 ${user.displayName} 添加词条 "${result.word.text}"`,
+    },
+    result.isExistingReset ? 200 : 201
+  );
 });
 
 /**

@@ -699,7 +699,7 @@ describe('Full Backend API Integration Tests', () => {
     expect(data.error).toBe('SERVER_CONFIG_ERROR');
   });
 
-  it('admin can list and delete a regular user word with cascade progress cleanup, while non-admin is forbidden', async () => {
+  it('admin can add (single & batch), list A-Z, and batch-delete a regular user words, while non-admin is forbidden', async () => {
     const adminToken = ((await (await app.request('/api/auth/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -719,31 +719,42 @@ describe('Full Backend API Integration Tests', () => {
       body: JSON.stringify({ username: 'alice', password: 'passw0rd' }),
     }, env)).json()) as any).token;
 
-    const addWord1 = await app.request('/api/words', {
+    // Non-admin cannot add/list/delete via admin user words endpoints
+    const forbiddenAdd = await app.request(`/api/admin/users/${createdUser.id}/words`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${aliceToken}` },
       body: JSON.stringify({ text: 'predict' }),
     }, env);
+    expect(forbiddenAdd.status).toBe(403);
+
+    // Admin adds a single word for Alice (auto-enriched)
+    const addWord1 = await app.request(`/api/admin/users/${createdUser.id}/words`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ text: 'predict' }),
+    }, env);
     expect(addWord1.status).toBe(201);
-    const wordPredict = ((await addWord1.json()) as any).word;
+    const addWord1Data: any = await addWord1.json();
+    expect(addWord1Data.word.userId).toBe(createdUser.id);
+    expect(addWord1Data.word.meanings.length).toBeGreaterThan(0);
+    const wordPredict = addWord1Data.word;
 
-    const addWord2 = await app.request('/api/words', {
+    // Admin batch-adds multiple words/phrases (including duplicate normalization dedup)
+    const batchAddRes = await app.request(`/api/admin/users/${createdUser.id}/words`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${aliceToken}` },
-      body: JSON.stringify({ text: 'be related to' }),
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ texts: ['be related to', 'zebra', 'Be  Related To'] }),
     }, env);
-    expect(addWord2.status).toBe(201);
-    const wordBeRelated = ((await addWord2.json()) as any).word;
+    expect(batchAddRes.status).toBe(201);
+    const batchAddData: any = await batchAddRes.json();
+    expect(batchAddData.addedCount).toBe(2);
+    expect(batchAddData.resetCount).toBe(0);
+    const wordBeRelated = batchAddData.words.find((w: any) => w.normalizedText === 'be related to');
+    const wordZebra = batchAddData.words.find((w: any) => w.normalizedText === 'zebra');
+    expect(wordBeRelated).toBeDefined();
+    expect(wordZebra).toBeDefined();
 
-    const addWord3 = await app.request('/api/words', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${aliceToken}` },
-      body: JSON.stringify({ text: 'zebra' }),
-    }, env);
-    expect(addWord3.status).toBe(201);
-    const wordZebra = ((await addWord3.json()) as any).word;
-
-    // Non-admin cannot access admin user words endpoints
+    // Non-admin cannot list/delete via admin user words endpoints
     const forbiddenList = await app.request(`/api/admin/users/${createdUser.id}/words`, {
       method: 'GET',
       headers: { Authorization: `Bearer ${aliceToken}` },
@@ -770,6 +781,13 @@ describe('Full Backend API Integration Tests', () => {
       'predict',
       'zebra',
     ]);
+
+    // Member's sync pull receives all admin-added words immediately
+    const pullBeforeDelete: any = await (await app.request('/api/sync/pull', {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${aliceToken}` },
+    }, env)).json();
+    expect(pullBeforeDelete.words).toHaveLength(3);
 
     // Admin batch-deletes two words at once
     const batchDelRes = await app.request(`/api/admin/users/${createdUser.id}/words/batch-delete`, {
