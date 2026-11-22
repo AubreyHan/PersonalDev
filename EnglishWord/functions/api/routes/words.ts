@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import { authMiddleware } from '../middleware/auth';
 import { enrichWord } from '../services/enricher';
-import { normalizeText } from '../../../shared/inflections';
+import { normalizeText, filterInflectionsByPos } from '../../../shared/inflections';
 import { analyzeWordMorphology } from '../../../shared/etymology';
 import { getTodayDateStr } from '../../../shared/ebbinghaus';
 import type { Env, HonoVariables } from '../types';
@@ -148,6 +148,11 @@ export async function upsertUserWord(
   const hasBodyMeanings =
     Array.isArray(body.meanings) &&
     body.meanings.some((m: any) => typeof m?.zh === 'string' && m.zh.trim().length > 0);
+  const hasBodyExamples =
+    Array.isArray(body.examples) &&
+    body.examples.some((ex: any) => typeof ex?.en === 'string' && ex.en.trim().length > 0);
+  const hasBodyPhonetic = typeof body.phoneticUs === 'string' && body.phoneticUs.trim().length > 0;
+  const needsEnrichForNew = !hasBodyMeanings || (!hasBodyExamples && !hasBodyPhonetic);
 
   const existing = await db
     .prepare('SELECT * FROM user_words WHERE user_id = ? AND normalized_text = ?')
@@ -158,7 +163,8 @@ export async function upsertUserWord(
     const existingMeanings = JSON.parse(existing.meanings_json || '[]');
     const existingTags = JSON.parse(existing.tags_json || '[]');
     const shouldEnrich =
-      !hasBodyMeanings && (!existing.etymology || existingMeanings.length === 0);
+      (!hasBodyMeanings && (!existing.etymology || existingMeanings.length === 0)) ||
+      (hasBodyMeanings && !hasBodyExamples && !existing.phonetic_us);
     const enriched = shouldEnrich ? await enrichWord(trimmedText, ai) : null;
 
     const nextText = trimmedText;
@@ -270,8 +276,8 @@ export async function upsertUserWord(
     return { word, progress: freshProgress, isExistingReset: true };
   }
 
-  // 新词条：若仅传入文本或缺少释义，自动调用智能补全
-  const enriched = !hasBodyMeanings ? await enrichWord(trimmedText, ai) : null;
+  // 新词条：若仅传入文本，或仅携带粘贴的简略中文释义但缺少音标/例句，自动调用智能补全
+  const enriched = needsEnrichForNew ? await enrichWord(trimmedText, ai) : null;
 
   const wordId = crypto.randomUUID();
   const audioUsUrl =
@@ -283,10 +289,11 @@ export async function upsertUserWord(
     enriched?.audioUkUrl ||
     `/api/speech/tts?text=${encodeURIComponent(trimmedText)}&accent=uk`;
   const meanings = hasBodyMeanings ? body.meanings : enriched?.meanings || [];
-  const inflections =
+  const rawInflections =
     body.inflections && typeof body.inflections === 'object' && Object.keys(body.inflections).length > 0
       ? body.inflections
       : enriched?.inflections || {};
+  const inflections = filterInflectionsByPos(trimmedText, rawInflections, meanings);
   const homophones =
     Array.isArray(body.homophones) && body.homophones.length > 0
       ? body.homophones
@@ -384,6 +391,65 @@ wordsRouter.post('/', async (c) => {
 
   const result = await upsertUserWord(db, c.env.AI, user.id, body);
   return c.json(result, result.isExistingReset ? 200 : 201);
+});
+
+/**
+ * 批量导入个人单词/词组（支持携带解析后的词性与释义，单次最多 30 条）
+ */
+wordsRouter.post('/batch', async (c) => {
+  const db = c.env.DB;
+  const user = c.get('user')!;
+  const body = await c.req.json().catch(() => ({}));
+
+  const rawItems: Array<{ text: string; meanings?: any[] }> = Array.isArray(body.items)
+    ? body.items
+    : Array.isArray(body.texts)
+    ? body.texts.map((t: any) => ({ text: t }))
+    : [];
+
+  const seen = new Set<string>();
+  const uniqueItems: Array<{ text: string; meanings?: any[] }> = [];
+  for (const item of rawItems) {
+    if (!item || typeof item.text !== 'string') continue;
+    const cleaned = item.text.trim().replace(/\s+/g, ' ');
+    if (!cleaned) continue;
+    const norm = normalizeText(cleaned);
+    if (!seen.has(norm)) {
+      seen.add(norm);
+      uniqueItems.push({ text: cleaned, meanings: item.meanings });
+    }
+  }
+
+  if (uniqueItems.length === 0) {
+    return c.json({ error: 'BAD_REQUEST', message: '请输入至少一个有效的单词或词组' }, 400);
+  }
+  if (uniqueItems.length > 30) {
+    return c.json({ error: 'BAD_REQUEST', message: '单次批量导入最多 30 个词条' }, 400);
+  }
+
+  const savedWords: WordItem[] = [];
+  const savedProgress: UserWordProgress[] = [];
+  let addedCount = 0;
+  let resetCount = 0;
+
+  for (const item of uniqueItems) {
+    const res = await upsertUserWord(db, c.env.AI, user.id, item);
+    savedWords.push(res.word);
+    savedProgress.push(res.progress);
+    if (res.isExistingReset) resetCount++;
+    else addedCount++;
+  }
+
+  return c.json(
+    {
+      success: true,
+      words: savedWords,
+      progressList: savedProgress,
+      addedCount,
+      resetCount,
+    },
+    201
+  );
 });
 
 /**

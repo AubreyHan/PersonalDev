@@ -236,26 +236,30 @@ adminRouter.post('/users/:userId/words', async (c) => {
     return c.json({ error: 'NOT_FOUND', message: '用户不存在' }, 404);
   }
 
-  // 支持批量添加：{ texts: ["predict", "be related to"] }
-  if (Array.isArray(body.texts)) {
+  // 支持批量添加：{ items: [{ text, meanings? }] } 或 { texts: ["predict", "be related to"] }
+  if (Array.isArray(body.items) || Array.isArray(body.texts)) {
+    const rawItems: Array<{ text: string; meanings?: any[] }> = Array.isArray(body.items)
+      ? body.items
+      : body.texts.map((t: any) => ({ text: t }));
+
     const seen = new Set<string>();
-    const uniqueTexts: string[] = [];
-    for (const item of body.texts) {
-      if (typeof item !== 'string') continue;
-      const cleaned = item.trim().replace(/\s+/g, ' ');
+    const uniqueItems: Array<{ text: string; meanings?: any[] }> = [];
+    for (const item of rawItems) {
+      if (!item || typeof item.text !== 'string') continue;
+      const cleaned = item.text.trim().replace(/\s+/g, ' ');
       if (!cleaned) continue;
       const norm = normalizeText(cleaned);
       if (!seen.has(norm)) {
         seen.add(norm);
-        uniqueTexts.push(cleaned);
+        uniqueItems.push({ text: cleaned, meanings: item.meanings });
       }
     }
 
-    if (uniqueTexts.length === 0) {
+    if (uniqueItems.length === 0) {
       return c.json({ error: 'BAD_REQUEST', message: '请输入至少一个有效的单词或词组' }, 400);
     }
 
-    if (uniqueTexts.length > 30) {
+    if (uniqueItems.length > 30) {
       return c.json({ error: 'BAD_REQUEST', message: '单次最多批量添加 30 个词条' }, 400);
     }
 
@@ -263,8 +267,8 @@ adminRouter.post('/users/:userId/words', async (c) => {
     let addedCount = 0;
     let resetCount = 0;
 
-    for (const t of uniqueTexts) {
-      const res = await upsertUserWord(db, c.env.AI, userId, { text: t });
+    for (const item of uniqueItems) {
+      const res = await upsertUserWord(db, c.env.AI, userId, item);
       savedWords.push(res.word);
       if (res.isExistingReset) {
         resetCount++;

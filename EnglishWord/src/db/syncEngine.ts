@@ -11,6 +11,19 @@ import { normalizeText } from '../../shared/inflections';
 import type { UserWordProgress, WordItem } from '../../shared/types';
 
 let activeSyncPromise: Promise<boolean> | null = null;
+const newUnlearnedWordListeners = new Set<(newNormalizedTexts: string[]) => void>();
+
+/**
+ * 订阅云端同步到达的新增/重置待学词条事件（用于自动引导成员进入学习阶段）
+ */
+export function subscribeNewUnlearnedWords(
+  listener: (newNormalizedTexts: string[]) => void
+): () => void {
+  newUnlearnedWordListeners.add(listener);
+  return () => {
+    newUnlearnedWordListeners.delete(listener);
+  };
+}
 
 /**
  * 确保本地 IndexedDB 与当前登录用户一一对应：若发现换号或历史无主数据，先清空再绑定归属
@@ -70,13 +83,18 @@ export function triggerSync(): Promise<boolean> {
       const pulledWords = Array.isArray(words) ? words : [];
       const pulledProgress = Array.isArray(progress) ? progress : [];
 
-      // 3. 在单次 RW 事务中原子更新词库并智能合并进度，保留本地尚未推送完毕的更新记录
+      // 3. 在单次 RW 事务中原子更新词库并智能合并进度，同时识别云端新下发的待学词条
+      const newlyArrivedUnlearned: string[] = [];
+
       await localDb.transaction(
         'rw',
         localDb.words,
         localDb.progress,
         localDb.syncOutbox,
         async () => {
+          const prevWords = await localDb.words.toArray();
+          const prevWordSet = new Set(prevWords.map((w) => w.normalizedText));
+
           await localDb.words.clear();
           if (pulledWords.length > 0) {
             await localDb.words.bulkPut(pulledWords);
@@ -110,6 +128,24 @@ export function triggerSync(): Promise<boolean> {
             }
           }
 
+          const mergedProgressMap = new Map(mergedProgress.map((p) => [p.normalizedText, p]));
+          for (const w of pulledWords) {
+            const norm = w.normalizedText;
+            const prevProg = localMap.get(norm);
+            const nextProg = mergedProgressMap.get(norm);
+            const isNowUnlearned = !nextProg || nextProg.status === 'unlearned';
+            const wasPreviouslyPresent = prevWordSet.has(norm);
+            const wasResetFromCompleted =
+              wasPreviouslyPresent &&
+              prevProg &&
+              (prevProg.status === 'reviewing' || prevProg.status === 'mastered') &&
+              isNowUnlearned;
+
+            if ((!wasPreviouslyPresent && isNowUnlearned) || wasResetFromCompleted) {
+              newlyArrivedUnlearned.push(norm);
+            }
+          }
+
           await localDb.progress.clear();
           if (mergedProgress.length > 0) {
             await localDb.progress.bulkPut(mergedProgress);
@@ -120,6 +156,16 @@ export function triggerSync(): Promise<boolean> {
       if (pulledWords.length > 0) {
         const audioUrls = pulledWords.map((w) => w.audioUsUrl).filter(Boolean);
         prefetchWordAudio(audioUrls);
+      }
+
+      if (newlyArrivedUnlearned.length > 0) {
+        for (const listener of newUnlearnedWordListeners) {
+          try {
+            listener(newlyArrivedUnlearned);
+          } catch {
+            // 忽略监听回调异常
+          }
+        }
       }
 
       return true;
