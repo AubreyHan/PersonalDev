@@ -1,6 +1,6 @@
 import 'fake-indexeddb/auto';
 import { describe, it, expect, beforeEach } from 'vitest';
-import { useStudyStore } from '../stores/useStudyStore';
+import { useStudyStore, hasPendingStudyWords } from '../stores/useStudyStore';
 import { useReviewStore } from '../stores/useReviewStore';
 import { localDb, clearAllLocalUserData } from '../db';
 import { ensureLocalDbIsolation, saveWordAndResetProgressLocally } from '../db/syncEngine';
@@ -69,6 +69,8 @@ describe('User Study, Review & Multi-Tenant LocalDB Isolation', () => {
     useStudyStore.getState().moveToSubStep('2.4');
 
     await useStudyStore.getState().completeCurrentWord();
+
+    expect(await hasPendingStudyWords()).toBe(false);
 
     const progress = await localDb.progress.get('write');
     expect(progress).toBeDefined();
@@ -186,6 +188,7 @@ describe('User Study, Review & Multi-Tenant LocalDB Isolation', () => {
     expect(resetProg?.status).toBe('unlearned');
     expect(resetProg?.ebbinghausStage).toBe(0);
     expect(resetProg?.errorCount).toBe(0);
+    expect(await hasPendingStudyWords()).toBe(true);
 
     await useStudyStore.getState().loadWordsAndProgress('write');
     const studyState = useStudyStore.getState();

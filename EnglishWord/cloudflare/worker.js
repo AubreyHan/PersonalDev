@@ -4280,11 +4280,14 @@ async function upsertUserWord(db, ai, userId, body) {
   const now = Date.now();
   const freshProgress = buildFreshProgress(userId, normalizedText, now);
   const hasBodyMeanings = Array.isArray(body.meanings) && body.meanings.some((m) => typeof m?.zh === "string" && m.zh.trim().length > 0);
+  const hasBodyExamples = Array.isArray(body.examples) && body.examples.some((ex) => typeof ex?.en === "string" && ex.en.trim().length > 0);
+  const hasBodyPhonetic = typeof body.phoneticUs === "string" && body.phoneticUs.trim().length > 0;
+  const needsEnrichForNew = !hasBodyMeanings || !hasBodyExamples && !hasBodyPhonetic;
   const existing = await db.prepare("SELECT * FROM user_words WHERE user_id = ? AND normalized_text = ?").bind(userId, normalizedText).first();
   if (existing) {
     const existingMeanings = JSON.parse(existing.meanings_json || "[]");
     const existingTags = JSON.parse(existing.tags_json || "[]");
-    const shouldEnrich = !hasBodyMeanings && (!existing.etymology || existingMeanings.length === 0);
+    const shouldEnrich = !hasBodyMeanings && (!existing.etymology || existingMeanings.length === 0) || hasBodyMeanings && !hasBodyExamples && !existing.phonetic_us;
     const enriched2 = shouldEnrich ? await enrichWord(trimmedText, ai) : null;
     const nextText = trimmedText;
     const nextSyllables = typeof body.syllables === "string" && body.syllables.trim() || enriched2?.syllables || existing.syllables || trimmedText;
@@ -4348,12 +4351,13 @@ async function upsertUserWord(db, ai, userId, body) {
     };
     return { word: word2, progress: freshProgress, isExistingReset: true };
   }
-  const enriched = !hasBodyMeanings ? await enrichWord(trimmedText, ai) : null;
+  const enriched = needsEnrichForNew ? await enrichWord(trimmedText, ai) : null;
   const wordId = crypto.randomUUID();
   const audioUsUrl = body.audioUsUrl || enriched?.audioUsUrl || `/api/speech/tts?text=${encodeURIComponent(trimmedText)}&accent=us`;
   const audioUkUrl = body.audioUkUrl || enriched?.audioUkUrl || `/api/speech/tts?text=${encodeURIComponent(trimmedText)}&accent=uk`;
   const meanings = hasBodyMeanings ? body.meanings : enriched?.meanings || [];
-  const inflections = body.inflections && typeof body.inflections === "object" && Object.keys(body.inflections).length > 0 ? body.inflections : enriched?.inflections || {};
+  const rawInflections = body.inflections && typeof body.inflections === "object" && Object.keys(body.inflections).length > 0 ? body.inflections : enriched?.inflections || {};
+  const inflections = filterInflectionsByPos(trimmedText, rawInflections, meanings);
   const homophones = Array.isArray(body.homophones) && body.homophones.length > 0 ? body.homophones : enriched?.homophones || [];
   const examples = Array.isArray(body.examples) && body.examples.some((ex) => typeof ex?.en === "string" && ex.en.trim()) ? body.examples : enriched?.examples || [];
   const tags = Array.isArray(body.tags) && body.tags.length > 0 ? body.tags : enriched?.tags || [];
@@ -4420,6 +4424,51 @@ wordsRouter.post("/", async (c) => {
   }
   const result = await upsertUserWord(db, c.env.AI, user.id, body);
   return c.json(result, result.isExistingReset ? 200 : 201);
+});
+wordsRouter.post("/batch", async (c) => {
+  const db = c.env.DB;
+  const user = c.get("user");
+  const body = await c.req.json().catch(() => ({}));
+  const rawItems = Array.isArray(body.items) ? body.items : Array.isArray(body.texts) ? body.texts.map((t) => ({ text: t })) : [];
+  const seen = /* @__PURE__ */ new Set();
+  const uniqueItems = [];
+  for (const item of rawItems) {
+    if (!item || typeof item.text !== "string") continue;
+    const cleaned = item.text.trim().replace(/\s+/g, " ");
+    if (!cleaned) continue;
+    const norm = normalizeText(cleaned);
+    if (!seen.has(norm)) {
+      seen.add(norm);
+      uniqueItems.push({ text: cleaned, meanings: item.meanings });
+    }
+  }
+  if (uniqueItems.length === 0) {
+    return c.json({ error: "BAD_REQUEST", message: "\u8BF7\u8F93\u5165\u81F3\u5C11\u4E00\u4E2A\u6709\u6548\u7684\u5355\u8BCD\u6216\u8BCD\u7EC4" }, 400);
+  }
+  if (uniqueItems.length > 30) {
+    return c.json({ error: "BAD_REQUEST", message: "\u5355\u6B21\u6279\u91CF\u5BFC\u5165\u6700\u591A 30 \u4E2A\u8BCD\u6761" }, 400);
+  }
+  const savedWords = [];
+  const savedProgress = [];
+  let addedCount = 0;
+  let resetCount = 0;
+  for (const item of uniqueItems) {
+    const res = await upsertUserWord(db, c.env.AI, user.id, item);
+    savedWords.push(res.word);
+    savedProgress.push(res.progress);
+    if (res.isExistingReset) resetCount++;
+    else addedCount++;
+  }
+  return c.json(
+    {
+      success: true,
+      words: savedWords,
+      progressList: savedProgress,
+      addedCount,
+      resetCount
+    },
+    201
+  );
 });
 wordsRouter.put("/:wordId", async (c) => {
   const db = c.env.DB;
@@ -4748,30 +4797,31 @@ adminRouter.post("/users/:userId/words", async (c) => {
   if (!user || user.role === "admin") {
     return c.json({ error: "NOT_FOUND", message: "\u7528\u6237\u4E0D\u5B58\u5728" }, 404);
   }
-  if (Array.isArray(body.texts)) {
+  if (Array.isArray(body.items) || Array.isArray(body.texts)) {
+    const rawItems = Array.isArray(body.items) ? body.items : body.texts.map((t) => ({ text: t }));
     const seen = /* @__PURE__ */ new Set();
-    const uniqueTexts = [];
-    for (const item of body.texts) {
-      if (typeof item !== "string") continue;
-      const cleaned = item.trim().replace(/\s+/g, " ");
+    const uniqueItems = [];
+    for (const item of rawItems) {
+      if (!item || typeof item.text !== "string") continue;
+      const cleaned = item.text.trim().replace(/\s+/g, " ");
       if (!cleaned) continue;
       const norm = normalizeText(cleaned);
       if (!seen.has(norm)) {
         seen.add(norm);
-        uniqueTexts.push(cleaned);
+        uniqueItems.push({ text: cleaned, meanings: item.meanings });
       }
     }
-    if (uniqueTexts.length === 0) {
+    if (uniqueItems.length === 0) {
       return c.json({ error: "BAD_REQUEST", message: "\u8BF7\u8F93\u5165\u81F3\u5C11\u4E00\u4E2A\u6709\u6548\u7684\u5355\u8BCD\u6216\u8BCD\u7EC4" }, 400);
     }
-    if (uniqueTexts.length > 30) {
+    if (uniqueItems.length > 30) {
       return c.json({ error: "BAD_REQUEST", message: "\u5355\u6B21\u6700\u591A\u6279\u91CF\u6DFB\u52A0 30 \u4E2A\u8BCD\u6761" }, 400);
     }
     const savedWords = [];
     let addedCount = 0;
     let resetCount = 0;
-    for (const t of uniqueTexts) {
-      const res = await upsertUserWord(db, c.env.AI, userId, { text: t });
+    for (const item of uniqueItems) {
+      const res = await upsertUserWord(db, c.env.AI, userId, item);
       savedWords.push(res.word);
       if (res.isExistingReset) {
         resetCount++;

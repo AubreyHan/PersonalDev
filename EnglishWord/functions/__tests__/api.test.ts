@@ -739,11 +739,17 @@ describe('Full Backend API Integration Tests', () => {
     expect(addWord1Data.word.meanings.length).toBeGreaterThan(0);
     const wordPredict = addWord1Data.word;
 
-    // Admin batch-adds multiple words/phrases (including duplicate normalization dedup)
+    // Admin batch-adds multiple words/phrases via { items } (including pasted POS/meanings & duplicate normalization dedup)
     const batchAddRes = await app.request(`/api/admin/users/${createdUser.id}/words`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
-      body: JSON.stringify({ texts: ['be related to', 'zebra', 'Be  Related To'] }),
+      body: JSON.stringify({
+        items: [
+          { text: 'be related to' },
+          { text: 'zebra', meanings: [{ pos: 'n.', zh: '斑马' }] },
+          { text: 'Be  Related To' },
+        ],
+      }),
     }, env);
     expect(batchAddRes.status).toBe(201);
     const batchAddData: any = await batchAddRes.json();
@@ -753,6 +759,8 @@ describe('Full Backend API Integration Tests', () => {
     const wordZebra = batchAddData.words.find((w: any) => w.normalizedText === 'zebra');
     expect(wordBeRelated).toBeDefined();
     expect(wordZebra).toBeDefined();
+    expect(wordZebra.meanings).toEqual([{ pos: 'n.', zh: '斑马' }]);
+    expect(wordZebra.inflections.pastTense).toBeUndefined();
 
     // Non-admin cannot list/delete via admin user words endpoints
     const forbiddenList = await app.request(`/api/admin/users/${createdUser.id}/words`, {

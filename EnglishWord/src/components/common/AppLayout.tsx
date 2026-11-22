@@ -3,6 +3,7 @@ import { useAuthStore } from '../../stores/useAuthStore';
 import { useStudyStore } from '../../stores/useStudyStore';
 import { useReviewStore } from '../../stores/useReviewStore';
 import { triggerSync, subscribeNewUnlearnedWords } from '../../db/syncEngine';
+import { subscribePwaUpdate, forceHardRefreshApp } from '../../services/pwaUpdater';
 import { ChangePasswordModal } from './ChangePasswordModal';
 import {
   BookOpen,
@@ -12,6 +13,7 @@ import {
   WifiOff,
   Sparkles,
   RotateCcw,
+  RefreshCw,
   Users,
   Library,
   BarChart3,
@@ -26,6 +28,26 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
   const [isOnline, setIsOnline] = useState(navigator.onLine);
   const [isPwdModalOpen, setIsPwdModalOpen] = useState(false);
   const [newWordsToast, setNewWordsToast] = useState<string | null>(null);
+  const [hasPwaUpdate, setHasPwaUpdate] = useState(false);
+  const [dismissedUpdateBanner, setDismissedUpdateBanner] = useState(false);
+  const [isUpdatingApp, setIsUpdatingApp] = useState(false);
+
+  useEffect(() => {
+    return subscribePwaUpdate((available) => {
+      setHasPwaUpdate(available);
+      if (available) setDismissedUpdateBanner(false);
+    });
+  }, []);
+
+  const handleForceRefresh = async () => {
+    if (isUpdatingApp) return;
+    setIsUpdatingApp(true);
+    try {
+      await forceHardRefreshApp();
+    } catch {
+      setIsUpdatingApp(false);
+    }
+  };
 
   useEffect(() => {
     const handleOnline = () => setIsOnline(true);
@@ -216,6 +238,24 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
               </span>
 
               <button
+                type="button"
+                onClick={handleForceRefresh}
+                disabled={isUpdatingApp}
+                title={hasPwaUpdate ? '发现新版本，点击立即强制更新' : '强制刷新并检查最新版本'}
+                aria-label="强制刷新并检查最新版本"
+                className={`relative p-1.5 rounded-xl transition-colors shrink-0 ${
+                  hasPwaUpdate
+                    ? 'text-blue-600 bg-blue-50 hover:bg-blue-100'
+                    : 'text-slate-400 hover:text-blue-600 hover:bg-blue-50'
+                }`}
+              >
+                <RefreshCw className={`w-4 h-4 ${isUpdatingApp ? 'animate-spin' : ''}`} />
+                {hasPwaUpdate && !isUpdatingApp && (
+                  <span className="absolute top-1 right-1 w-2 h-2 rounded-full bg-blue-600 ring-2 ring-white" />
+                )}
+              </button>
+
+              <button
                 onClick={() => setIsPwdModalOpen(true)}
                 title="修改密码"
                 className="p-1.5 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors shrink-0"
@@ -237,6 +277,32 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
 
       {/* 主体页面内容 */}
       <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 lg:p-8">
+        {hasPwaUpdate && !dismissedUpdateBanner && (
+          <div className="mb-4 p-3.5 rounded-2xl bg-gradient-to-r from-blue-600 to-indigo-600 text-white text-xs sm:text-sm font-medium flex items-center justify-between gap-3 shadow-md shadow-blue-500/20 animate-in fade-in">
+            <div className="flex items-center gap-2 min-w-0">
+              <RefreshCw className={`w-4 h-4 shrink-0 ${isUpdatingApp ? 'animate-spin' : ''}`} />
+              <span className="truncate">发现新版本已发布，点击立即刷新获取最新功能</span>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                disabled={isUpdatingApp}
+                onClick={handleForceRefresh}
+                className="px-3 py-1 rounded-xl bg-white text-blue-700 hover:bg-blue-50 font-bold text-xs whitespace-nowrap transition-colors disabled:opacity-60"
+              >
+                {isUpdatingApp ? '更新中...' : '立即刷新'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setDismissedUpdateBanner(true)}
+                className="p-1 rounded-lg text-white/80 hover:text-white hover:bg-white/10 shrink-0"
+                aria-label="稍后提醒"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
         {newWordsToast && (
           <div className="mb-4 p-3.5 rounded-2xl bg-blue-50 border border-blue-200 text-blue-800 text-xs sm:text-sm font-medium flex items-center justify-between gap-3 shadow-sm animate-in fade-in">
             <div className="flex items-center gap-2 min-w-0">

@@ -29,6 +29,7 @@ import {
   formatYoudaoEtymology,
   analyzeWordMorphology,
 } from '../etymology';
+import { parseBulkWordInput } from '../bulkImport';
 
 describe('shared/inflections', () => {
   it('should normalize texts properly including multi-space phrases', () => {
@@ -336,5 +337,72 @@ describe('shared/etymology', () => {
     const phrase = analyzeWordMorphology('be related to');
     expect(phrase).toContain('be + related + to');
     expect(phrase).toContain('related');
+  });
+});
+
+describe('shared/bulkImport', () => {
+  it('parses multi-line plain English words and phrases accurately', () => {
+    const pasted = `
+forecast
+prepare
+flood
+float
+million
+dry
+drought
+heat wave
+finance
+financial
+blame
+be likely to do sth.
+average
+profession
+professional
+engineer
+course
+    `;
+    const res = parseBulkWordInput(pasted);
+    expect(res.validItems).toHaveLength(17);
+    expect(res.invalidItems).toHaveLength(0);
+    expect(res.duplicateItems).toHaveLength(0);
+    expect(res.validItems[7].text).toBe('heat wave');
+    expect(res.validItems[11].text).toBe('be likely to do sth.');
+  });
+
+  it('parses multi-line vocabulary sheets with POS and Chinese meanings, deduplicates, and flags invalid lines', () => {
+    const pasted = `
+1. forecast v. 预测
+2. prepare v. 准备
+flood n. 洪水 v. 淹没
+heat wave 热浪
+be likely to do sth. 有可能做某事
+Forecast v. 预测
+纯中文无效行
+12345
+    `;
+    const res = parseBulkWordInput(pasted);
+    expect(res.validItems).toHaveLength(5);
+    expect(res.duplicateItems).toHaveLength(1);
+    expect(res.invalidItems).toHaveLength(2);
+
+    expect(res.validItems[0]).toMatchObject({
+      text: 'forecast',
+      meanings: [{ pos: 'v.', zh: '预测' }],
+    });
+    expect(res.validItems[2]).toMatchObject({
+      text: 'flood',
+      meanings: [
+        { pos: 'n.', zh: '洪水' },
+        { pos: 'v.', zh: '淹没' },
+      ],
+    });
+    expect(res.validItems[3]).toMatchObject({
+      text: 'heat wave',
+      meanings: [{ pos: 'phr.', zh: '热浪' }],
+    });
+    expect(res.validItems[4]).toMatchObject({
+      text: 'be likely to do sth.',
+      meanings: [{ pos: 'phr.', zh: '有可能做某事' }],
+    });
   });
 });
