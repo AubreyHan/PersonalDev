@@ -9,6 +9,22 @@ import {
 } from '@shared/ebbinghaus';
 import type { WordItem, StudyCheckpoint } from '@shared/types';
 
+/**
+ * 判断当前本地词库是否存在未学或正在初学中的词条
+ */
+export async function hasPendingStudyWords(): Promise<boolean> {
+  const [allWords, allProgress] = await Promise.all([
+    localDb.words.toArray(),
+    localDb.progress.toArray(),
+  ]);
+  if (allWords.length === 0) return false;
+  const progressMap = new Map(allProgress.map((p) => [p.normalizedText, p]));
+  return allWords.some((w) => {
+    const p = progressMap.get(w.normalizedText);
+    return !p || p.status === 'unlearned' || p.status === 'learning';
+  });
+}
+
 interface StudyState {
   words: WordItem[];
   allWordsPool: WordItem[];
@@ -20,7 +36,10 @@ interface StudyState {
   isLoading: boolean;
   isCompletedAll: boolean;
 
-  loadWordsAndProgress: (preferredNormalizedText?: string) => Promise<void>;
+  loadWordsAndProgress: (
+    preferredNormalizedText?: string,
+    options?: { skipSync?: boolean }
+  ) => Promise<void>;
   submitWordToStudy: (rawText: string) => Promise<{ word: WordItem; isExistingReset: boolean }>;
   startStudyWord: (index: number) => void;
   moveToSubStep: (step: '1' | '2.1' | '2.2' | '2.3' | '2.4') => void;
@@ -45,15 +64,12 @@ const INITIAL_STATE = {
 export const useStudyStore = create<StudyState>((set, get) => ({
   ...INITIAL_STATE,
 
-  loadWordsAndProgress: async (preferredNormalizedText?: string) => {
+  loadWordsAndProgress: async (preferredNormalizedText?: string, options?: { skipSync?: boolean }) => {
     set({ isLoading: true });
 
-    const localWordCount = await localDb.words.count();
     const isOnline = typeof navigator === 'undefined' || navigator.onLine;
-    if (localWordCount === 0 && isOnline) {
+    if (!options?.skipSync && isOnline) {
       await triggerSync().catch(() => {});
-    } else {
-      triggerSync().catch(() => {});
     }
 
     const todayStr = getTodayDateStr();

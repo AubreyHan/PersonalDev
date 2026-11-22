@@ -1,5 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { useAuthStore } from '../../stores/useAuthStore';
+import { useStudyStore } from '../../stores/useStudyStore';
+import { useReviewStore } from '../../stores/useReviewStore';
+import { triggerSync, subscribeNewUnlearnedWords } from '../../db/syncEngine';
 import { ChangePasswordModal } from './ChangePasswordModal';
 import {
   BookOpen,
@@ -12,14 +15,17 @@ import {
   Users,
   Library,
   BarChart3,
+  X,
 } from 'lucide-react';
-import { Link, useLocation } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 
 export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { user, logout } = useAuthStore();
   const location = useLocation();
+  const navigate = useNavigate();
   const [isOnline, setIsOnline] = useState(navigator.onLine);
   const [isPwdModalOpen, setIsPwdModalOpen] = useState(false);
+  const [newWordsToast, setNewWordsToast] = useState<string | null>(null);
 
   useEffect(() => {
     const handleOnline = () => setIsOnline(true);
@@ -31,6 +37,73 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
       window.removeEventListener('offline', handleOffline);
     };
   }, []);
+
+  // 常规成员自动监听新词库到达（含管理员推送的新词），自动无缝进入学习阶段
+  useEffect(() => {
+    if (!user || user.role !== 'user') return;
+
+    const unsubscribe = subscribeNewUnlearnedWords((newNorms) => {
+      if (newNorms.length === 0) return;
+
+      const reviewState = useReviewStore.getState();
+      const studyState = useStudyStore.getState();
+
+      // 正在进行艾宾浩斯盲测考核时不强行打断，仅温柔提醒
+      if (reviewState.isReviewing) {
+        setNewWordsToast(`收到 ${newNorms.length} 个新词条，完成当前复习后可立即进入学习`);
+        return;
+      }
+
+      // 若已在学习页且正在某单词的听写/跟读/填空步骤中，不打断当前作答
+      const isActivelyInStudyStep =
+        location.pathname.startsWith('/study') &&
+        !studyState.isCompletedAll &&
+        studyState.words.length > 0 &&
+        studyState.currentSubStep !== '1';
+
+      if (isActivelyInStudyStep) {
+        setNewWordsToast(`收到 ${newNorms.length} 个新词条，已自动加入后续待学队列`);
+        return;
+      }
+
+      // 其余场景（词库页/统计页/复习首页/学习空闲或已学完页）：自动刷新并直接进入学习阶段
+      useStudyStore
+        .getState()
+        .loadWordsAndProgress(newNorms[0], { skipSync: true })
+        .catch(() => {});
+      setNewWordsToast(`收到 ${newNorms.length} 个新词条，已自动为您进入学习阶段`);
+      if (!location.pathname.startsWith('/study')) {
+        navigate('/study');
+      }
+    });
+
+    const syncIfVisible = () => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+      triggerSync().catch(() => {});
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') syncIfVisible();
+    };
+
+    window.addEventListener('focus', syncIfVisible);
+    document.addEventListener('visibilitychange', handleVisibility);
+    const intervalId = window.setInterval(syncIfVisible, 15000);
+
+    return () => {
+      unsubscribe();
+      window.removeEventListener('focus', syncIfVisible);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.clearInterval(intervalId);
+    };
+  }, [user?.id, user?.role, location.pathname, navigate]);
+
+  useEffect(() => {
+    if (!newWordsToast) return;
+    const timer = window.setTimeout(() => setNewWordsToast(null), 6000);
+    return () => window.clearTimeout(timer);
+  }, [newWordsToast]);
 
   if (!user) return <>{children}</>;
 
@@ -164,6 +237,22 @@ export const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children })
 
       {/* 主体页面内容 */}
       <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 lg:p-8">
+        {newWordsToast && (
+          <div className="mb-4 p-3.5 rounded-2xl bg-blue-50 border border-blue-200 text-blue-800 text-xs sm:text-sm font-medium flex items-center justify-between gap-3 shadow-sm animate-in fade-in">
+            <div className="flex items-center gap-2 min-w-0">
+              <Sparkles className="w-4 h-4 text-blue-600 shrink-0" />
+              <span className="truncate">{newWordsToast}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setNewWordsToast(null)}
+              className="p-0.5 rounded text-blue-500 hover:text-blue-700 shrink-0"
+              aria-label="关闭通知"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
         {children}
       </main>
 

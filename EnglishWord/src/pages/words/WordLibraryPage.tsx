@@ -14,6 +14,7 @@ import { useReviewStore } from '../../stores/useReviewStore';
 import { playWordAudio } from '../../db/audioCache';
 import { isWordDueForReview, getTodayDateStr, addDays } from '@shared/ebbinghaus';
 import { filterInflectionsByPos } from '@shared/inflections';
+import { parseBulkWordInput } from '@shared/bulkImport';
 import {
   Library,
   Plus,
@@ -55,6 +56,12 @@ export const WordLibraryPage: React.FC = () => {
   // 快速直接添加/重置学习状态
   const [quickText, setQuickText] = useState('');
   const [quickSubmitting, setQuickSubmitting] = useState(false);
+
+  // 批量粘贴导入弹窗
+  const [isBulkModalOpen, setIsBulkModalOpen] = useState(false);
+  const [bulkInput, setBulkInput] = useState('');
+  const [bulkImporting, setBulkImporting] = useState(false);
+  const [bulkProgress, setBulkProgress] = useState<{ done: number; total: number } | null>(null);
 
   // 录入/编辑弹窗
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -253,6 +260,72 @@ export const WordLibraryPage: React.FC = () => {
     }
   };
 
+  const parsedBulk = useMemo(() => parseBulkWordInput(bulkInput), [bulkInput]);
+
+  const handleBulkImport = async (goToStudy: boolean) => {
+    const validList = parsedBulk.validItems;
+    if (validList.length === 0 || bulkImporting) return;
+
+    setError('');
+    setSuccess('');
+    setBulkImporting(true);
+    setBulkProgress({ done: 0, total: validList.length });
+
+    let totalAdded = 0;
+    let totalReset = 0;
+    let firstNorm = '';
+    const CHUNK_SIZE = 3;
+
+    try {
+      for (let i = 0; i < validList.length; i += CHUNK_SIZE) {
+        const chunk = validList.slice(i, i + CHUNK_SIZE);
+        const res = await apiRequest('/api/words/batch', {
+          method: 'POST',
+          body: JSON.stringify({
+            items: chunk.map((item) => ({
+              text: item.text,
+              ...(item.meanings && item.meanings.length > 0 ? { meanings: item.meanings } : {}),
+            })),
+          }),
+        });
+
+        const savedWords: WordItem[] = res.words || [];
+        const savedProgress: UserWordProgress[] = res.progressList || [];
+        for (let idx = 0; idx < savedWords.length; idx++) {
+          if (!firstNorm) firstNorm = savedWords[idx].normalizedText;
+          await saveWordAndResetProgressLocally(savedWords[idx], savedProgress[idx]);
+        }
+
+        totalAdded += res.addedCount ?? 0;
+        totalReset += res.resetCount ?? 0;
+        setBulkProgress({ done: Math.min(i + chunk.length, validList.length), total: validList.length });
+      }
+
+      useReviewStore.getState().resetStore();
+      setIsBulkModalOpen(false);
+      setBulkInput('');
+
+      if (goToStudy && firstNorm) {
+        await useStudyStore.getState().loadWordsAndProgress(firstNorm, { skipSync: true });
+        navigate('/study');
+        return;
+      }
+
+      await loadLocalLibrary();
+      setSuccess(
+        totalReset > 0
+          ? `批量导入完成：新增 ${totalAdded} 个词条，重置 ${totalReset} 个已有词条为待学！`
+          : `已成功批量导入 ${totalAdded} 个词条并自动补全释义、词根与例句！`
+      );
+    } catch (err: any) {
+      setError(err.data?.message || err.message || '批量导入失败，请检查网络连接');
+      await loadLocalLibrary();
+    } finally {
+      setBulkImporting(false);
+      setBulkProgress(null);
+    }
+  };
+
   const handleQuickAdd = async (goToStudy: boolean) => {
     const cleaned = quickText.trim().replace(/\s+/g, ' ');
     if (!cleaned || quickSubmitting) return;
@@ -416,13 +489,26 @@ export const WordLibraryPage: React.FC = () => {
           </p>
         </div>
 
-        <button
-          onClick={handleOpenCreate}
-          className="flex items-center gap-2 px-4 py-2.5 rounded-xl font-semibold text-sm text-white bg-blue-600 hover:bg-blue-700 shadow-md shadow-blue-500/20 transition-colors whitespace-nowrap shrink-0"
-        >
-          <Plus className="w-4 h-4 shrink-0" />
-          高级录入 / 编辑
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            onClick={() => {
+              setError('');
+              setSuccess('');
+              setIsBulkModalOpen(true);
+            }}
+            className="flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl font-semibold text-sm text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200/80 transition-colors whitespace-nowrap shrink-0"
+          >
+            <Plus className="w-4 h-4 shrink-0" />
+            批量粘贴导入
+          </button>
+          <button
+            onClick={handleOpenCreate}
+            className="flex items-center gap-2 px-4 py-2.5 rounded-xl font-semibold text-sm text-white bg-blue-600 hover:bg-blue-700 shadow-md shadow-blue-500/20 transition-colors whitespace-nowrap shrink-0"
+          >
+            <Plus className="w-4 h-4 shrink-0" />
+            高级录入 / 编辑
+          </button>
+        </div>
       </div>
 
       {/* 快速输入单词或词组立即开始学习 */}
@@ -436,6 +522,14 @@ export const WordLibraryPage: React.FC = () => {
             type="text"
             value={quickText}
             onChange={(e) => setQuickText(e.target.value)}
+            onPaste={(e) => {
+              const pasted = e.clipboardData.getData('text');
+              if (pasted && (pasted.includes('\n') || pasted.includes('\r'))) {
+                e.preventDefault();
+                setBulkInput(pasted);
+                setIsBulkModalOpen(true);
+              }
+            }}
             onKeyDown={(e) => {
               if (e.key === 'Enter') {
                 e.preventDefault();
@@ -743,6 +837,133 @@ export const WordLibraryPage: React.FC = () => {
               </div>
             </div>
           ))}
+        </div>
+      )}
+
+      {/* 批量粘贴导入弹窗 */}
+      {isBulkModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 sm:p-4 backdrop-blur-sm">
+          <div className="w-full max-w-xl bg-white rounded-3xl p-4 sm:p-6 shadow-2xl max-h-[88dvh] flex flex-col">
+            <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-100">
+              <div className="flex items-center gap-2 min-w-0">
+                <Sparkles className="w-5 h-5 text-blue-600 shrink-0" />
+                <h3 className="font-bold text-slate-900 text-base sm:text-lg truncate">
+                  多词粘贴批量校验导入
+                </h3>
+              </div>
+              <button
+                type="button"
+                disabled={bulkImporting}
+                onClick={() => setIsBulkModalOpen(false)}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-600 shrink-0"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-3 overflow-y-auto flex-1 pr-1">
+              <textarea
+                rows={7}
+                value={bulkInput}
+                onChange={(e) => setBulkInput(e.target.value)}
+                disabled={bulkImporting}
+                placeholder={`请粘贴多个单词或词组（每行一个，支持纯英文或带词性/中文释义），例如：\nforecast\nprepare v. 准备\nflood n. 洪水 v. 淹没\nheat wave\nbe likely to do sth. 有可能做某事`}
+                className="w-full px-3.5 py-2.5 text-sm rounded-2xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 bg-slate-50/50 resize-y"
+              />
+
+              {bulkInput.trim() && (
+                <div className="space-y-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-700 font-semibold">
+                      校验通过 {parsedBulk.validItems.length} 个
+                    </span>
+                    {parsedBulk.duplicateItems.length > 0 && (
+                      <span className="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-700 font-medium">
+                        自动去重 {parsedBulk.duplicateItems.length} 个
+                      </span>
+                    )}
+                    {parsedBulk.invalidItems.length > 0 && (
+                      <span className="px-2.5 py-0.5 rounded-full bg-red-100 text-red-700 font-medium">
+                        跳过异常 {parsedBulk.invalidItems.length} 行
+                      </span>
+                    )}
+                  </div>
+
+                  {parsedBulk.validItems.length > 0 && (
+                    <div className="max-h-32 overflow-y-auto flex flex-wrap gap-1.5 p-2.5 rounded-xl bg-slate-50 border border-slate-100">
+                      {parsedBulk.validItems.map((item) => (
+                        <span
+                          key={item.normalizedText}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white border border-slate-200 text-xs text-slate-700"
+                        >
+                          <span className="font-semibold text-slate-900">{item.text}</span>
+                          {item.meanings && item.meanings.length > 0 && (
+                            <span className="text-slate-400 text-[11px]">{item.meanings[0].zh}</span>
+                          )}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+
+                  {parsedBulk.invalidItems.length > 0 && (
+                    <div className="max-h-24 overflow-y-auto p-2.5 rounded-xl bg-red-50 border border-red-200 text-red-700 space-y-0.5 text-[11px]">
+                      {parsedBulk.invalidItems.map((inv, idx) => (
+                        <div key={idx} className="truncate">
+                          跳过 “{inv.rawLine}”：{inv.reason}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {bulkProgress && (
+                <div className="space-y-1.5 p-3 rounded-xl bg-blue-50 border border-blue-100">
+                  <div className="flex items-center justify-between text-xs text-blue-700 font-semibold">
+                    <span>正在自动补全音标、释义、词根与例句...</span>
+                    <span>
+                      {bulkProgress.done} / {bulkProgress.total}
+                    </span>
+                  </div>
+                  <div className="w-full h-2 bg-blue-100 rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-blue-600 transition-all duration-200"
+                      style={{
+                        width: `${Math.round((bulkProgress.done / Math.max(1, bulkProgress.total)) * 100)}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="pt-4 mt-4 border-t border-slate-100 flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={bulkImporting}
+                onClick={() => setIsBulkModalOpen(false)}
+                className="px-4 py-2 text-xs sm:text-sm font-medium text-slate-600 hover:bg-slate-100 rounded-xl"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={bulkImporting || parsedBulk.validItems.length === 0}
+                onClick={() => handleBulkImport(false)}
+                className="px-4 py-2 text-xs sm:text-sm font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 disabled:opacity-40 rounded-xl"
+              >
+                仅导入词库 ({parsedBulk.validItems.length})
+              </button>
+              <button
+                type="button"
+                disabled={bulkImporting || parsedBulk.validItems.length === 0}
+                onClick={() => handleBulkImport(true)}
+                className="px-4 py-2 text-xs sm:text-sm font-bold text-white bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 disabled:opacity-40 rounded-xl shadow-md shadow-blue-500/20"
+              >
+                {bulkImporting ? '导入中...' : `导入并立即学习 (${parsedBulk.validItems.length})`}
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

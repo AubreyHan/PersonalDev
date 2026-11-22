@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuthStore } from '../stores/useAuthStore';
+import { hasPendingStudyWords } from '../stores/useStudyStore';
 import { BookOpen, Lock, User, AlertCircle, Info } from 'lucide-react';
 
 export const LoginPage: React.FC = () => {
@@ -19,7 +20,8 @@ export const LoginPage: React.FC = () => {
       if (user.role === 'admin') {
         navigate('/admin');
       } else {
-        navigate('/words');
+        const hasPending = await hasPendingStudyWords().catch(() => false);
+        navigate(hasPending ? '/study' : '/words');
       }
     } catch (err: any) {
       setError(err.data?.message || err.message || '登录失败，请检查账号密码');
