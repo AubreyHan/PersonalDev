@@ -127,14 +127,21 @@ wordsRouter.get('/', async (c) => {
 });
 
 /**
- * 为指定用户添加或重置单个单词/词组（支持仅传 `{ text }` 自动智能补全；已有词条重置进度为 unlearned）
+ * 为指定用户添加或重置单个单词/词组（支持仅传 `{ text }` 自动智能补全；
+ * 默认单条重录重置进度为 unlearned；当 `options.skipIfExists === true` 时，已存在词条直接跳过不覆盖）
  */
 export async function upsertUserWord(
   db: Env['DB'],
   ai: Env['AI'],
   userId: string,
-  body: any
-): Promise<{ word: WordItem; progress: UserWordProgress; isExistingReset: boolean }> {
+  body: any,
+  options?: { skipIfExists?: boolean }
+): Promise<{
+  word: WordItem;
+  progress: UserWordProgress | null;
+  isExistingReset: boolean;
+  skipped: boolean;
+}> {
   const trimmedText =
     typeof body.text === 'string' ? body.text.trim().replace(/\s+/g, ' ') : '';
   if (!trimmedText) {
@@ -160,6 +167,15 @@ export async function upsertUserWord(
     .first<any>();
 
   if (existing) {
+    if (options?.skipIfExists) {
+      return {
+        word: mapRowToWordItem(existing),
+        progress: null,
+        isExistingReset: false,
+        skipped: true,
+      };
+    }
+
     const existingMeanings = JSON.parse(existing.meanings_json || '[]');
     const existingTags = JSON.parse(existing.tags_json || '[]');
     const shouldEnrich =
@@ -273,7 +289,7 @@ export async function upsertUserWord(
       updatedAt: now,
     };
 
-    return { word, progress: freshProgress, isExistingReset: true };
+    return { word, progress: freshProgress, isExistingReset: true, skipped: false };
   }
 
   // 新词条：若仅传入文本，或仅携带粘贴的简略中文释义但缺少音标/例句，自动调用智能补全
@@ -373,7 +389,7 @@ export async function upsertUserWord(
     updatedAt: now,
   };
 
-  return { word, progress: freshProgress, isExistingReset: false };
+  return { word, progress: freshProgress, isExistingReset: false, skipped: false };
 }
 
 /**
@@ -429,15 +445,18 @@ wordsRouter.post('/batch', async (c) => {
 
   const savedWords: WordItem[] = [];
   const savedProgress: UserWordProgress[] = [];
+  const skippedTexts: string[] = [];
   let addedCount = 0;
-  let resetCount = 0;
 
   for (const item of uniqueItems) {
-    const res = await upsertUserWord(db, c.env.AI, user.id, item);
-    savedWords.push(res.word);
-    savedProgress.push(res.progress);
-    if (res.isExistingReset) resetCount++;
-    else addedCount++;
+    const res = await upsertUserWord(db, c.env.AI, user.id, item, { skipIfExists: true });
+    if (res.skipped) {
+      skippedTexts.push(res.word.text);
+    } else {
+      savedWords.push(res.word);
+      if (res.progress) savedProgress.push(res.progress);
+      addedCount++;
+    }
   }
 
   return c.json(
@@ -446,7 +465,8 @@ wordsRouter.post('/batch', async (c) => {
       words: savedWords,
       progressList: savedProgress,
       addedCount,
-      resetCount,
+      skippedCount: skippedTexts.length,
+      skippedTexts,
     },
     201
   );

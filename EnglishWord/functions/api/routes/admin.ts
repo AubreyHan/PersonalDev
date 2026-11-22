@@ -264,28 +264,32 @@ adminRouter.post('/users/:userId/words', async (c) => {
     }
 
     const savedWords: any[] = [];
+    const skippedTexts: string[] = [];
     let addedCount = 0;
-    let resetCount = 0;
 
     for (const item of uniqueItems) {
-      const res = await upsertUserWord(db, c.env.AI, userId, item);
-      savedWords.push(res.word);
-      if (res.isExistingReset) {
-        resetCount++;
+      const res = await upsertUserWord(db, c.env.AI, userId, item, { skipIfExists: true });
+      if (res.skipped) {
+        skippedTexts.push(res.word.text);
       } else {
+        savedWords.push(res.word);
         addedCount++;
       }
     }
 
+    const skippedCount = skippedTexts.length;
     return c.json(
       {
         success: true,
         words: savedWords,
         addedCount,
-        resetCount,
+        skippedCount,
+        skippedTexts,
         message:
-          resetCount > 0
-            ? `已新增 ${addedCount} 个词条，并重置 ${resetCount} 个已有词条为待学`
+          addedCount === 0 && skippedCount > 0
+            ? `粘贴的 ${skippedCount} 个词条均已存在，已跳过（未覆盖）`
+            : skippedCount > 0
+            ? `已为 ${user.displayName} 新增 ${addedCount} 个词条，跳过 ${skippedCount} 个已有词条（未覆盖）`
             : `已成功为 ${user.displayName} 添加 ${addedCount} 个词条`,
       },
       201

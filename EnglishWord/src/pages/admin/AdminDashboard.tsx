@@ -178,29 +178,40 @@ export const AdminDashboard: React.FC = () => {
     () => new Set(userWords.map((w) => w.normalizedText)),
     [userWords]
   );
+  const newBulkItems = useMemo(
+    () => parsedBulkPreview.validItems.filter((item) => !existingNormSet.has(item.normalizedText)),
+    [parsedBulkPreview.validItems, existingNormSet]
+  );
+  const alreadyExistingBulkItems = useMemo(
+    () => parsedBulkPreview.validItems.filter((item) => existingNormSet.has(item.normalizedText)),
+    [parsedBulkPreview.validItems, existingNormSet]
+  );
 
   const handleAdminAddWords = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!wordModalUser || addingWords) return;
 
-    const validList = parsedBulkPreview.validItems;
-    if (validList.length === 0) {
-      setWordModalError('未检测到有效的英文单词或词组，请检查粘贴格式');
+    if (newBulkItems.length === 0) {
+      setWordModalError(
+        alreadyExistingBulkItems.length > 0
+          ? `粘贴的 ${alreadyExistingBulkItems.length} 个词条均已存在于词库中，已跳过（不会覆盖已有词条及学习进度）`
+          : '未检测到有效的英文单词或词组，请检查粘贴格式'
+      );
       return;
     }
 
     setWordModalError('');
     setWordModalNotice('');
     setAddingWords(true);
-    setImportProgress({ done: 0, total: validList.length });
+    setImportProgress({ done: 0, total: newBulkItems.length });
 
     let totalAdded = 0;
-    let totalReset = 0;
+    let totalSkipped = alreadyExistingBulkItems.length;
     const CHUNK_SIZE = 3;
 
     try {
-      for (let i = 0; i < validList.length; i += CHUNK_SIZE) {
-        const chunk = validList.slice(i, i + CHUNK_SIZE);
+      for (let i = 0; i < newBulkItems.length; i += CHUNK_SIZE) {
+        const chunk = newBulkItems.slice(i, i + CHUNK_SIZE);
         const payload = {
           items: chunk.map((item) => ({
             text: item.text,
@@ -217,39 +228,44 @@ export const AdminDashboard: React.FC = () => {
           : res.word
           ? [res.word]
           : [];
-        totalAdded += res.addedCount ?? (res.isExistingReset ? 0 : returnedWords.length);
-        totalReset += res.resetCount ?? (res.isExistingReset ? returnedWords.length : 0);
+        totalAdded += res.addedCount ?? returnedWords.length;
+        totalSkipped += res.skippedCount ?? 0;
 
-        setUserWords((prev) => {
-          const byId = new Map(prev.map((w) => [w.id, w]));
-          for (const w of returnedWords) {
-            byId.set(w.id, {
-              id: w.id,
-              userId: w.userId,
-              text: w.text,
-              normalizedText: w.normalizedText,
-              phoneticUs: w.phoneticUs || '',
-              meanings: w.meanings || [],
-              tags: w.tags || [],
-              createdAt: w.createdAt || Date.now(),
-              updatedAt: w.updatedAt || Date.now(),
-              status: 'unlearned',
-              ebbinghausStage: 0,
-              errorCount: 0,
-            });
-          }
-          return Array.from(byId.values()).sort((a, b) =>
-            a.normalizedText.localeCompare(b.normalizedText, 'en', { sensitivity: 'base' })
-          );
+        if (returnedWords.length > 0) {
+          setUserWords((prev) => {
+            const byId = new Map(prev.map((w) => [w.id, w]));
+            for (const w of returnedWords) {
+              byId.set(w.id, {
+                id: w.id,
+                userId: w.userId,
+                text: w.text,
+                normalizedText: w.normalizedText,
+                phoneticUs: w.phoneticUs || '',
+                meanings: w.meanings || [],
+                tags: w.tags || [],
+                createdAt: w.createdAt || Date.now(),
+                updatedAt: w.updatedAt || Date.now(),
+                status: 'unlearned',
+                ebbinghausStage: 0,
+                errorCount: 0,
+              });
+            }
+            return Array.from(byId.values()).sort((a, b) =>
+              a.normalizedText.localeCompare(b.normalizedText, 'en', { sensitivity: 'base' })
+            );
+          });
+        }
+
+        setImportProgress({
+          done: Math.min(i + chunk.length, newBulkItems.length),
+          total: newBulkItems.length,
         });
-
-        setImportProgress({ done: Math.min(i + chunk.length, validList.length), total: validList.length });
       }
 
       setNewWordsInput('');
       const summary =
-        totalReset > 0
-          ? `已为 @${wordModalUser.username} 导入完成：新增 ${totalAdded} 个词条，重置 ${totalReset} 个已有词条为待学`
+        totalSkipped > 0
+          ? `已为 @${wordModalUser.username} 新增 ${totalAdded} 个词条，跳过 ${totalSkipped} 个已有词条（未覆盖）`
           : `已成功为 @${wordModalUser.username} 导入 ${totalAdded} 个新词条（成员端将自动进入学习阶段）`;
       setWordModalNotice(summary);
       setSuccess(summary);
@@ -709,16 +725,16 @@ export const AdminDashboard: React.FC = () => {
                 <div className="space-y-1.5 text-xs">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 font-semibold">
-                      有效 {parsedBulkPreview.validItems.length} 个
+                      待新增 {newBulkItems.length} 个
                     </span>
-                    {parsedBulkPreview.validItems.some((i) => existingNormSet.has(i.normalizedText)) && (
-                      <span className="px-2 py-0.5 rounded-full bg-blue-100 text-blue-700 font-medium">
-                        其中 {parsedBulkPreview.validItems.filter((i) => existingNormSet.has(i.normalizedText)).length} 个已有（将重置为待学）
+                    {alreadyExistingBulkItems.length > 0 && (
+                      <span className="px-2 py-0.5 rounded-full bg-slate-200 text-slate-700 font-medium">
+                        词库已有 {alreadyExistingBulkItems.length} 个（跳过不覆盖）
                       </span>
                     )}
                     {parsedBulkPreview.duplicateItems.length > 0 && (
                       <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-700 font-medium">
-                        自动去重 {parsedBulkPreview.duplicateItems.length} 个
+                        粘贴重复去重 {parsedBulkPreview.duplicateItems.length} 个
                       </span>
                     )}
                     {parsedBulkPreview.invalidItems.length > 0 && (
@@ -730,24 +746,40 @@ export const AdminDashboard: React.FC = () => {
 
                   {parsedBulkPreview.validItems.length > 0 && (
                     <div className="max-h-20 overflow-y-auto flex flex-wrap gap-1 pt-0.5">
-                      {parsedBulkPreview.validItems.map((item) => (
-                        <span
-                          key={item.normalizedText}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white border border-slate-200 text-[11px] text-slate-700"
-                          title={
-                            item.meanings
-                              ? item.meanings.map((m) => `${m.pos} ${m.zh}`).join('；')
-                              : '导入时自动智能补全释义与词根'
-                          }
-                        >
-                          <span className="font-medium text-slate-900">{item.text}</span>
-                          {item.meanings && item.meanings.length > 0 && (
-                            <span className="text-slate-400 truncate max-w-[90px]">
-                              {item.meanings[0].zh}
+                      {parsedBulkPreview.validItems.map((item) => {
+                        const isDupInLib = existingNormSet.has(item.normalizedText);
+                        return (
+                          <span
+                            key={item.normalizedText}
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border text-[11px] ${
+                              isDupInLib
+                                ? 'bg-slate-100 border-slate-200 text-slate-400 line-through'
+                                : 'bg-white border-slate-200 text-slate-700'
+                            }`}
+                            title={
+                              isDupInLib
+                                ? '词库中已存在，批量导入将自动跳过不覆盖'
+                                : item.meanings
+                                ? item.meanings.map((m) => `${m.pos} ${m.zh}`).join('；')
+                                : '导入时自动智能补全释义与词根'
+                            }
+                          >
+                            <span className={isDupInLib ? 'font-normal' : 'font-medium text-slate-900'}>
+                              {item.text}
                             </span>
-                          )}
-                        </span>
-                      ))}
+                            {isDupInLib ? (
+                              <span className="no-underline text-[10px]">已有</span>
+                            ) : (
+                              item.meanings &&
+                              item.meanings.length > 0 && (
+                                <span className="text-slate-400 truncate max-w-[90px]">
+                                  {item.meanings[0].zh}
+                                </span>
+                              )
+                            )}
+                          </span>
+                        );
+                      })}
                     </div>
                   )}
 
@@ -785,18 +817,18 @@ export const AdminDashboard: React.FC = () => {
 
               <div className="flex items-center justify-between gap-2 pt-0.5">
                 <span className="text-[11px] text-slate-500">
-                  支持直接粘贴词表，自动校验去重并补全音标、词根与例句
+                  支持直接粘贴词表，已有词条自动跳过不覆盖
                 </span>
                 <button
                   type="submit"
-                  disabled={addingWords || parsedBulkPreview.validItems.length === 0}
+                  disabled={addingWords || newBulkItems.length === 0}
                   className="inline-flex items-center gap-1 px-3.5 py-1.5 text-xs sm:text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-40 rounded-xl shadow-sm transition-colors whitespace-nowrap shrink-0"
                 >
                   <Plus className="w-4 h-4 shrink-0" />
                   <span>
                     {addingWords
                       ? `导入中 (${importProgress?.done ?? 0}/${importProgress?.total ?? 0})`
-                      : `校验并导入${parsedBulkPreview.validItems.length > 0 ? ` (${parsedBulkPreview.validItems.length})` : ''}`}
+                      : `导入新词${newBulkItems.length > 0 ? ` (${newBulkItems.length})` : ''}`}
                   </span>
                 </button>
               </div>

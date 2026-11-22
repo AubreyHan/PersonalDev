@@ -739,12 +739,31 @@ describe('Full Backend API Integration Tests', () => {
     expect(addWord1Data.word.meanings.length).toBeGreaterThan(0);
     const wordPredict = addWord1Data.word;
 
-    // Admin batch-adds multiple words/phrases via { items } (including pasted POS/meanings & duplicate normalization dedup)
+    // Give 'predict' existing reviewing progress to verify batch import NEVER overwrites existing words or resets progress
+    await app.request('/api/sync/push', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${aliceToken}` },
+      body: JSON.stringify({
+        updates: [{
+          normalizedText: 'predict',
+          status: 'reviewing',
+          ebbinghausStage: 3,
+          totalReviewCount: 2,
+          errorCount: 1,
+          stageResetCount: 0,
+          nextReviewDate: '2026-11-28',
+          updatedAt: Date.now() + 100,
+        }],
+      }),
+    }, env);
+
+    // Admin batch-adds multiple words/phrases via { items } including existing 'predict' -> 'predict' MUST be skipped without overwriting!
     const batchAddRes = await app.request(`/api/admin/users/${createdUser.id}/words`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
       body: JSON.stringify({
         items: [
+          { text: 'predict', meanings: [{ pos: 'v.', zh: '不应覆盖的释义' }] },
           { text: 'be related to' },
           { text: 'zebra', meanings: [{ pos: 'n.', zh: '斑马' }] },
           { text: 'Be  Related To' },
@@ -754,13 +773,38 @@ describe('Full Backend API Integration Tests', () => {
     expect(batchAddRes.status).toBe(201);
     const batchAddData: any = await batchAddRes.json();
     expect(batchAddData.addedCount).toBe(2);
-    expect(batchAddData.resetCount).toBe(0);
+    expect(batchAddData.skippedCount).toBe(1);
+    expect(batchAddData.skippedTexts).toEqual(['predict']);
     const wordBeRelated = batchAddData.words.find((w: any) => w.normalizedText === 'be related to');
     const wordZebra = batchAddData.words.find((w: any) => w.normalizedText === 'zebra');
     expect(wordBeRelated).toBeDefined();
     expect(wordZebra).toBeDefined();
     expect(wordZebra.meanings).toEqual([{ pos: 'n.', zh: '斑马' }]);
     expect(wordZebra.inflections.pastTense).toBeUndefined();
+
+    // User batch import also skips existing words without overwriting
+    const userBatchRes = await app.request('/api/words/batch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${aliceToken}` },
+      body: JSON.stringify({
+        items: [{ text: 'predict', meanings: [{ pos: 'v.', zh: '不应覆盖' }] }],
+      }),
+    }, env);
+    expect(userBatchRes.status).toBe(201);
+    const userBatchData: any = await userBatchRes.json();
+    expect(userBatchData.addedCount).toBe(0);
+    expect(userBatchData.skippedCount).toBe(1);
+
+    // Verify 'predict' kept its original meaning and Stage 3 reviewing progress untouched
+    const pullCheck: any = await (await app.request('/api/sync/pull', {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${aliceToken}` },
+    }, env)).json();
+    const predictWord = pullCheck.words.find((w: any) => w.normalizedText === 'predict');
+    const predictProg = pullCheck.progress.find((p: any) => p.normalizedText === 'predict');
+    expect(predictWord.meanings[0].zh).not.toContain('不应覆盖');
+    expect(predictProg.status).toBe('reviewing');
+    expect(predictProg.ebbinghausStage).toBe(3);
 
     // Non-admin cannot list/delete via admin user words endpoints
     const forbiddenList = await app.request(`/api/admin/users/${createdUser.id}/words`, {

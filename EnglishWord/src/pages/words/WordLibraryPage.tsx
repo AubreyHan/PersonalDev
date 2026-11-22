@@ -261,24 +261,35 @@ export const WordLibraryPage: React.FC = () => {
   };
 
   const parsedBulk = useMemo(() => parseBulkWordInput(bulkInput), [bulkInput]);
+  const existingLibraryNormSet = useMemo(
+    () => new Set(words.map((w) => w.normalizedText)),
+    [words]
+  );
+  const newBulkItems = useMemo(
+    () => parsedBulk.validItems.filter((item) => !existingLibraryNormSet.has(item.normalizedText)),
+    [parsedBulk.validItems, existingLibraryNormSet]
+  );
+  const existingBulkItems = useMemo(
+    () => parsedBulk.validItems.filter((item) => existingLibraryNormSet.has(item.normalizedText)),
+    [parsedBulk.validItems, existingLibraryNormSet]
+  );
 
   const handleBulkImport = async (goToStudy: boolean) => {
-    const validList = parsedBulk.validItems;
-    if (validList.length === 0 || bulkImporting) return;
+    if (newBulkItems.length === 0 || bulkImporting) return;
 
     setError('');
     setSuccess('');
     setBulkImporting(true);
-    setBulkProgress({ done: 0, total: validList.length });
+    setBulkProgress({ done: 0, total: newBulkItems.length });
 
     let totalAdded = 0;
-    let totalReset = 0;
+    let totalSkipped = existingBulkItems.length;
     let firstNorm = '';
     const CHUNK_SIZE = 3;
 
     try {
-      for (let i = 0; i < validList.length; i += CHUNK_SIZE) {
-        const chunk = validList.slice(i, i + CHUNK_SIZE);
+      for (let i = 0; i < newBulkItems.length; i += CHUNK_SIZE) {
+        const chunk = newBulkItems.slice(i, i + CHUNK_SIZE);
         const res = await apiRequest('/api/words/batch', {
           method: 'POST',
           body: JSON.stringify({
@@ -296,9 +307,12 @@ export const WordLibraryPage: React.FC = () => {
           await saveWordAndResetProgressLocally(savedWords[idx], savedProgress[idx]);
         }
 
-        totalAdded += res.addedCount ?? 0;
-        totalReset += res.resetCount ?? 0;
-        setBulkProgress({ done: Math.min(i + chunk.length, validList.length), total: validList.length });
+        totalAdded += res.addedCount ?? savedWords.length;
+        totalSkipped += res.skippedCount ?? 0;
+        setBulkProgress({
+          done: Math.min(i + chunk.length, newBulkItems.length),
+          total: newBulkItems.length,
+        });
       }
 
       useReviewStore.getState().resetStore();
@@ -313,8 +327,8 @@ export const WordLibraryPage: React.FC = () => {
 
       await loadLocalLibrary();
       setSuccess(
-        totalReset > 0
-          ? `批量导入完成：新增 ${totalAdded} 个词条，重置 ${totalReset} 个已有词条为待学！`
+        totalSkipped > 0
+          ? `批量导入完成：新增 ${totalAdded} 个词条，跳过 ${totalSkipped} 个已有词条（未覆盖）！`
           : `已成功批量导入 ${totalAdded} 个词条并自动补全释义、词根与例句！`
       );
     } catch (err: any) {
@@ -875,11 +889,16 @@ export const WordLibraryPage: React.FC = () => {
                 <div className="space-y-2 text-xs">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-700 font-semibold">
-                      校验通过 {parsedBulk.validItems.length} 个
+                      待新增 {newBulkItems.length} 个
                     </span>
+                    {existingBulkItems.length > 0 && (
+                      <span className="px-2.5 py-0.5 rounded-full bg-slate-200 text-slate-700 font-medium">
+                        词库已有 {existingBulkItems.length} 个（跳过不覆盖）
+                      </span>
+                    )}
                     {parsedBulk.duplicateItems.length > 0 && (
                       <span className="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-700 font-medium">
-                        自动去重 {parsedBulk.duplicateItems.length} 个
+                        粘贴重复去重 {parsedBulk.duplicateItems.length} 个
                       </span>
                     )}
                     {parsedBulk.invalidItems.length > 0 && (
@@ -891,17 +910,31 @@ export const WordLibraryPage: React.FC = () => {
 
                   {parsedBulk.validItems.length > 0 && (
                     <div className="max-h-32 overflow-y-auto flex flex-wrap gap-1.5 p-2.5 rounded-xl bg-slate-50 border border-slate-100">
-                      {parsedBulk.validItems.map((item) => (
-                        <span
-                          key={item.normalizedText}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white border border-slate-200 text-xs text-slate-700"
-                        >
-                          <span className="font-semibold text-slate-900">{item.text}</span>
-                          {item.meanings && item.meanings.length > 0 && (
-                            <span className="text-slate-400 text-[11px]">{item.meanings[0].zh}</span>
-                          )}
-                        </span>
-                      ))}
+                      {parsedBulk.validItems.map((item) => {
+                        const isDupInLib = existingLibraryNormSet.has(item.normalizedText);
+                        return (
+                          <span
+                            key={item.normalizedText}
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border text-xs ${
+                              isDupInLib
+                                ? 'bg-slate-100 border-slate-200 text-slate-400 line-through'
+                                : 'bg-white border-slate-200 text-slate-700'
+                            }`}
+                          >
+                            <span className={isDupInLib ? 'font-normal' : 'font-semibold text-slate-900'}>
+                              {item.text}
+                            </span>
+                            {isDupInLib ? (
+                              <span className="text-[10px]">已有</span>
+                            ) : (
+                              item.meanings &&
+                              item.meanings.length > 0 && (
+                                <span className="text-slate-400 text-[11px]">{item.meanings[0].zh}</span>
+                              )
+                            )}
+                          </span>
+                        );
+                      })}
                     </div>
                   )}
 
@@ -948,19 +981,19 @@ export const WordLibraryPage: React.FC = () => {
               </button>
               <button
                 type="button"
-                disabled={bulkImporting || parsedBulk.validItems.length === 0}
+                disabled={bulkImporting || newBulkItems.length === 0}
                 onClick={() => handleBulkImport(false)}
                 className="px-4 py-2 text-xs sm:text-sm font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 disabled:opacity-40 rounded-xl"
               >
-                仅导入词库 ({parsedBulk.validItems.length})
+                仅导入新词 ({newBulkItems.length})
               </button>
               <button
                 type="button"
-                disabled={bulkImporting || parsedBulk.validItems.length === 0}
+                disabled={bulkImporting || newBulkItems.length === 0}
                 onClick={() => handleBulkImport(true)}
                 className="px-4 py-2 text-xs sm:text-sm font-bold text-white bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 disabled:opacity-40 rounded-xl shadow-md shadow-blue-500/20"
               >
-                {bulkImporting ? '导入中...' : `导入并立即学习 (${parsedBulk.validItems.length})`}
+                {bulkImporting ? '导入中...' : `导入并立即学习 (${newBulkItems.length})`}
               </button>
             </div>
           </div>
