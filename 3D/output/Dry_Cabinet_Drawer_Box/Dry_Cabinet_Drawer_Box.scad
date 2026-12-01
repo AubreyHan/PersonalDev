@@ -12,7 +12,7 @@ lip_height    = 10.0;
 
 module_w      = cabinet_top_w / 2 + lip_clearance + lip_thick; // 149.4 mm
 shell_depth   = 240.0;                        // 240.0 mm
-shell_height  = 144.0;                                  // 144.0 mm above cabinet
+shell_height  = 140.4;                                  // 144.0 mm above cabinet
 
 gf_pitch      = 42.0;
 gf_cols       = 3; // 126 mm

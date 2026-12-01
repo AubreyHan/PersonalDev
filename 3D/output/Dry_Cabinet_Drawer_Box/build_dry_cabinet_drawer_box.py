@@ -1472,8 +1472,8 @@ def build_bambu_x1c_3mf(stl_list_with_clones, out_3mf_name, verify_slice_plate_1
         "wall_loops": "3",
         "top_shell_layers": "4",
         "bottom_shell_layers": "4",
-        "sparse_infill_pattern": "gyroid",
-        "sparse_infill_density": "15%",
+        "sparse_infill_pattern": "cubic",
+        "sparse_infill_density": "12%",
         "enable_support": "0",
         "brim_type": "outer_only",
         "brim_width": "4",
@@ -1489,21 +1489,18 @@ def build_bambu_x1c_3mf(stl_list_with_clones, out_3mf_name, verify_slice_plate_1
         with open(pth, "w", encoding="utf-8") as f:
             json.dump(obj, f, indent=2)
 
-    stl_paths = [item[0] for item in stl_list_with_clones]
-    # `--clone-objects` takes extra copies per object (0 means keep 1 copy, 3 means 1+3=4 copies!)
-    clone_spec = ",".join(str(item[1] - 1) for item in stl_list_with_clones)
+    expanded_stl_paths = [pth for pth, cnt in stl_list_with_clones for _ in range(cnt)]
 
     final_3mf = os.path.join(OUT_DIR, out_3mf_name)
     cmd = [
         BAMBU_CLI,
         "--load-settings", f"{m_json};{p_json}",
         "--load-filaments", f_json,
-        "--clone-objects", clone_spec,
         "--arrange", "1",
         "--avoid-extrusion-cali-region",
         "--ensure-on-bed",
         "--export-3mf", final_3mf,
-        *stl_paths,
+        *expanded_stl_paths,
     ]
     res = subprocess.run(cmd, capture_output=True, text=True)
     if res.returncode != 0:
@@ -1519,15 +1516,23 @@ def build_bambu_x1c_3mf(stl_list_with_clones, out_3mf_name, verify_slice_plate_1
         os.makedirs(slice_dir, exist_ok=True)
         cmd_s = [
             BAMBU_CLI,
-            "--slice", "1",
+            "--slice", "0",
             "--outputdir", slice_dir,
             final_3mf,
         ]
         res_s = subprocess.run(cmd_s, capture_output=True, text=True)
         if res_s.returncode == 0:
-            print(f"  [SLICE] Plate 1 verified cleanly on Bambu Lab X1C 0.4mm!")
+            res_json = os.path.join(slice_dir, "result.json")
+            if os.path.exists(res_json):
+                with open(res_json, "r", encoding="utf-8") as rf:
+                    rdata = json.load(rf)
+                for pl in rdata.get("sliced_plates", []):
+                    objs = [o["name"] for o in pl.get("objects", [])]
+                    grams = sum(fil["total_used_g"] for fil in pl.get("filaments", []))
+                    hrs = pl.get("main_predication", 0) / 3600.0
+                    print(f"    -> Plate {pl['id']}: {hrs:5.2f} h | {grams:6.1f} g | {objs}")
         else:
-            print(f"  [SLICE WARN] Plate 1 slice exit={res_s.returncode}: {res_s.stderr[-400:]}")
+            print(f"  [SLICE WARN] Slice exit={res_s.returncode}: {res_s.stderr[-400:]}")
 
 
 # ============================================================================
