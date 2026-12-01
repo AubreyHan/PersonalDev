@@ -22,6 +22,8 @@ import sys
 import math
 import struct
 import json
+import zlib
+import array
 import zipfile
 import shutil
 import subprocess
