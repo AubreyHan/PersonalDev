@@ -63,22 +63,22 @@ Y_FRONT = 236.40                   # Front face of shell (Total shell depth = 24
 
 # Height (Z): Z=0 is Dry Cabinet Top surface
 Z_LIP_BOT = -LIP_HEIGHT            # -10.0 mm
-Z_FLOOR_TOP = 4.80                 # 4.8 mm bottom structural plate
+Z_FLOOR_TOP = 3.60                 # 3.6 mm bottom structural plate
 RUNNER_H = 1.00                    # 1.0 mm low-friction longitudinal drawer runners
-Z_SLOT1_BOT = Z_FLOOR_TOP + RUNNER_H  # 5.8 mm
+Z_SLOT1_BOT = Z_FLOOR_TOP + RUNNER_H  # 4.6 mm
 SLOT_CLEAR_H = 62.60               # 62.6 mm clear height above runners (supports up to 8U Gridfinity!)
-Z_SLOT1_TOP = Z_SLOT1_BOT + SLOT_CLEAR_H  # 68.4 mm
-Z_MID_TOP = Z_SLOT1_TOP + 4.00     # 72.4 mm (4.0 mm middle shelf)
-Z_SLOT2_BOT = Z_MID_TOP + RUNNER_H # 73.4 mm
-Z_SLOT2_TOP = Z_SLOT2_BOT + SLOT_CLEAR_H  # 136.0 mm
-Z_ROOF_TOP = Z_SLOT2_TOP + 5.60    # 141.6 mm (5.6 mm roof plate)
-Z_TRAY_TOP = Z_ROOF_TOP + 2.40     # 144.0 mm (2.4 mm sunken top tray rim -> 14.4 cm height above cabinet!)
+Z_SLOT1_TOP = Z_SLOT1_BOT + SLOT_CLEAR_H  # 67.2 mm
+Z_MID_TOP = Z_SLOT1_TOP + 3.20     # 70.4 mm (3.2 mm middle shelf)
+Z_SLOT2_BOT = Z_MID_TOP + RUNNER_H # 71.4 mm
+Z_SLOT2_TOP = Z_SLOT2_BOT + SLOT_CLEAR_H  # 134.0 mm
+Z_ROOF_TOP = Z_SLOT2_TOP + 4.00    # 138.0 mm (4.0 mm roof plate)
+Z_TRAY_TOP = Z_ROOF_TOP + 2.40     # 140.4 mm (2.4 mm sunken top tray rim -> 14.04 cm height above cabinet!)
 
 # Dovetail Keyways on X=0 seam (3 full-depth keys: Lower, Middle, Upper)
 KEY_DEPTH_X = 4.50
 KEY_NECK_HALF = 5.50               # 11.0 mm neck at X=0
 KEY_ROOT_HALF = 8.00               # 16.0 mm flare at X=4.5 (2.5 mm flare over 4.5 mm)
-KEY_Z_CENTERS = [24.00, 70.40, 114.00]
+KEY_Z_CENTERS = [24.00, 68.80, 112.00]
 KEY_TOL = 0.15                     # 0.15 mm clearance per face for smooth snug sliding fit on X1C
 KEY_LEN = 228.00                   # 228.0 mm key length (fits inside 235.6 mm channel with rear recess)
 
@@ -1116,10 +1116,61 @@ color("#334155") import("Dry_Cabinet_Drawer_Box_Assembled.stl");
 # ============================================================================
 # 6. Multi-Viewport Engineering CAD SVG & High-Res PNG Renderer
 # ============================================================================
-def render_engineering_views(shell_l, shell_r, drawer_mesh, key_mesh, bin13, bin23, out_png):
-    width, height = 2000, 1320
+def write_png_rgb(filepath, w, h, rgb_bytes):
+    """Pure-Python standard-library PNG encoder (zero external dependencies)."""
+    raw = bytearray()
+    stride = w * 3
+    for y in range(h):
+        raw.append(0)  # Filter type 0 (None)
+        raw.extend(rgb_bytes[y * stride:(y + 1) * stride])
 
-    def project(pt, az_deg, el_deg):
+    def chunk(tag, data):
+        return (
+            struct.pack(">I", len(data))
+            + tag
+            + data
+            + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+        )
+
+    ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(bytes(raw), 6)) + chunk(b"IEND", b"")
+    with open(filepath, "wb") as f:
+        f.write(png)
+
+
+def extract_feature_edges(mesh_obj, cos_thresh=0.88):
+    """Extracts sharp crease edges where adjacent triangle normals differ (`dot < cos_thresh`)."""
+    edge_normals = {}
+    for v0, v1, v2 in mesh_obj.triangles:
+        n = norm3(cross3(sub3(v1, v0), sub3(v2, v0)))
+        pts = [(round(v[0], 3), round(v[1], 3), round(v[2], 3)) for v in (v0, v1, v2)]
+        tris_v = (v0, v1, v2)
+        for k in range(3):
+            pa, pb = pts[k], pts[(k + 1) % 3]
+            key = (pa, pb) if pa < pb else (pb, pa)
+            if key not in edge_normals:
+                edge_normals[key] = [tris_v[k], tris_v[(k + 1) % 3], n]
+            else:
+                prev = edge_normals[key]
+                if len(prev) == 3:
+                    prev.append(n)
+    creases = []
+    for item in edge_normals.values():
+        if len(item) == 3:
+            creases.append((item[0], item[1]))
+        elif len(item) == 4:
+            na, nb = item[2], item[3]
+            if (na[0] * nb[0] + na[1] * nb[1] + na[2] * nb[2]) < cos_thresh:
+                creases.append((item[0], item[1]))
+    return creases
+
+
+def render_engineering_views(shell_l, shell_r, drawer_mesh, key_mesh, bin13, bin23, out_png):
+    width, height = 1800, 1200
+
+    # Proper orthonormal right-handed camera projection:
+    # `sx` = right on screen, `sy` = up on screen, `depth` = toward viewer (larger = closer!)
+    def project_cam(pt, az_deg, el_deg):
         az = math.radians(az_deg)
         el = math.radians(el_deg)
         ca, sa = math.cos(az), math.sin(az)
@@ -1128,66 +1179,169 @@ def render_engineering_views(shell_l, shell_r, drawer_mesh, key_mesh, bin13, bin
         rx = x * ca - y * sa
         ry = x * sa + y * ca
         sx = rx
-        sy = z * ce - ry * se
-        sz = z * se + ry * ce
-        return (sx, sy, sz)
+        sy = z * ce + ry * se
+        depth = z * se - ry * ce
+        return (sx, sy, depth)
 
-    l1 = norm3((-0.45, 0.65, 0.78))
-    l2 = norm3((0.60, -0.40, 0.45))
+    def project_normal_cam(n, az_deg, el_deg):
+        return project_cam(n, az_deg, el_deg)
 
-    def render_viewport(objs, az_deg, el_deg, vp_cx, vp_cy, scale, center3d=(0.0, 110.0, 65.0)):
-        proj = []
+    # Studio key + fill + rim light in camera space (always illuminates visible faces cleanly!)
+    key_l = norm3((-0.38, 0.58, 0.72))
+    fill_l = norm3((0.55, -0.25, 0.80))
+
+    # Z-buffer canvas (`1800 x 1200`)
+    rgb = bytearray(width * height * 3)
+    zbuf = array.array("f", [-1e9]) * (width * height)
+
+    # Dark slate radial-style background + subtle blueprint grid + viewport cards
+    for y in range(height):
+        fy = (y - height * 0.45) / height
+        for x in range(width):
+            idx = (y * width + x) * 3
+            if (x % 60 == 0 and y % 4 < 2) or (y % 60 == 0 and x % 4 < 2):
+                rgb[idx], rgb[idx + 1], rgb[idx + 2] = 32, 45, 68
+            else:
+                fx = (x - width * 0.5) / width
+                d2 = min(1.0, (fx * fx + fy * fy) * 1.8)
+                rgb[idx] = int(24 * (1 - d2) + 10 * d2)
+                rgb[idx + 1] = int(34 * (1 - d2) + 15 * d2)
+                rgb[idx + 2] = int(52 * (1 - d2) + 24 * d2)
+
+    def fill_rect(x0, y0, x1, y1, col, border_col=None):
+        for yy in range(max(0, y0), min(height, y1)):
+            row = yy * width
+            is_b = border_col is not None and (yy in (y0, y0 + 1, y1 - 2, y1 - 1))
+            for xx in range(max(0, x0), min(width, x1)):
+                c = border_col if (is_b or (border_col is not None and xx in (x0, x0 + 1, x1 - 2, x1 - 1))) else col
+                i3 = (row + xx) * 3
+                rgb[i3], rgb[i3 + 1], rgb[i3 + 2] = c
+
+    # Three clean viewport cards: Left Hero (980w), Top-Right Exploded (740w), Bottom-Right Drawer Detail (740w)
+    cards = [
+        (30, 30, 1010, 1170),
+        (1035, 30, 1770, 585),
+        (1035, 615, 1770, 1170),
+    ]
+    for cx0, cy0, cx1, cy1 in cards:
+        fill_rect(cx0, cy0, cx1, cy1, (15, 23, 42), border_col=(56, 189, 248))
+
+    def rasterize_viewport(objs, az_deg, el_deg, clip_rect, scale, center3d):
+        vx0, vy0, vx1, vy1 = clip_rect
+        vp_cx = 0.5 * (vx0 + vx1)
+        vp_cy = 0.5 * (vy0 + vy1)
         cx0, cy0, cz0 = center3d
-        for mesh_obj, color_hex, stroke_w in objs:
+        svg_polys = []
+        svg_tris_sort = []
+
+        for mesh_obj, color_hex, _sw in objs:
             cr = int(color_hex[1:3], 16)
             cg = int(color_hex[3:5], 16)
             cb = int(color_hex[5:7], 16)
+
             for v0, v1, v2 in mesh_obj.triangles:
                 q0 = (v0[0] - cx0, v0[1] - cy0, v0[2] - cz0)
                 q1 = (v1[0] - cx0, v1[1] - cy0, v1[2] - cz0)
                 q2 = (v2[0] - cx0, v2[1] - cy0, v2[2] - cz0)
-                p0 = project(q0, az_deg, el_deg)
-                p1 = project(q1, az_deg, el_deg)
-                p2 = project(q2, az_deg, el_deg)
+                p0 = project_cam(q0, az_deg, el_deg)
+                p1 = project_cam(q1, az_deg, el_deg)
+                p2 = project_cam(q2, az_deg, el_deg)
                 cp = (p1[0] - p0[0]) * (p2[1] - p0[1]) - (p1[1] - p0[1]) * (p2[0] - p0[0])
-                if cp <= 1e-6:
+                if cp <= 1e-7:
                     continue
-                n = norm3(cross3(sub3(v1, v0), sub3(v2, v0)))
-                d1 = max(0.0, n[0] * l1[0] + n[1] * l1[1] + n[2] * l1[2])
-                d2 = max(0.0, n[0] * l2[0] + n[1] * l2[1] + n[2] * l2[2])
-                it = 0.34 + 0.52 * d1 + 0.16 * d2
-                avg_z = (p0[2] + p1[2] + p2[2]) / 3.0
-                proj.append((avg_z, p0, p1, p2, it, (cr, cg, cb), stroke_w))
 
-        proj.sort(key=lambda item: item[0])
-        out_svg = []
-        for _, p0, p1, p2, it, (cr, cg, cb), sw in proj:
-            sx0, sy0 = vp_cx + p0[0] * scale, vp_cy - p0[1] * scale
-            sx1, sy1 = vp_cx + p1[0] * scale, vp_cy - p1[1] * scale
-            sx2, sy2 = vp_cx + p2[0] * scale, vp_cy - p2[1] * scale
-            rc = int(min(255, cr * it))
-            gc = int(min(255, cg * it))
-            bc = int(min(255, cb * it))
-            er, eg, eb = int(rc * 0.72), int(gc * 0.72), int(bc * 0.72)
-            out_svg.append(
-                f'<polygon points="{sx0:.1f},{sy0:.1f} {sx1:.1f},{sy1:.1f} {sx2:.1f},{sy2:.1f}" '
-                f'fill="#{rc:02x}{gc:02x}{bc:02x}" stroke="#{er:02x}{eg:02x}{eb:02x}" stroke-width="{sw}"/>'
+                n_world = norm3(cross3(sub3(v1, v0), sub3(v2, v0)))
+                nc = project_normal_cam(n_world, az_deg, el_deg)
+                d1 = max(0.0, nc[0] * key_l[0] + nc[1] * key_l[1] + nc[2] * key_l[2])
+                d2 = max(0.0, nc[0] * fill_l[0] + nc[1] * fill_l[1] + nc[2] * fill_l[2])
+                it = 0.30 + 0.52 * d1 + 0.22 * d2
+                rc = min(255, int(cr * it))
+                gc = min(255, int(cg * it))
+                bc = min(255, int(cb * it))
+
+                sx0, sy0 = vp_cx + p0[0] * scale, vp_cy - p0[1] * scale
+                sx1, sy1 = vp_cx + p1[0] * scale, vp_cy - p1[1] * scale
+                sx2, sy2 = vp_cx + p2[0] * scale, vp_cy - p2[1] * scale
+                svg_tris_sort.append(((p0[2] + p1[2] + p2[2]) / 3.0, (sx0, sy0), (sx1, sy1), (sx2, sy2), (rc, gc, bc)))
+
+                # Z-buffer triangle rasterization (screen Y is flipped -> screen area denom)
+                min_x = max(vx0 + 2, int(math.floor(min(sx0, sx1, sx2))))
+                max_x = min(vx1 - 3, int(math.ceil(max(sx0, sx1, sx2))))
+                min_y = max(vy0 + 2, int(math.floor(min(sy0, sy1, sy2))))
+                max_y = min(vy1 - 3, int(math.ceil(max(sy0, sy1, sy2))))
+                if min_x > max_x or min_y > max_y:
+                    continue
+
+                denom = (sy1 - sy2) * (sx0 - sx2) + (sx2 - sx1) * (sy0 - sy2)
+                if abs(denom) < 1e-6:
+                    continue
+                inv_d = 1.0 / denom
+                dz0, dz1, dz2 = p0[2], p1[2], p2[2]
+
+                a01, b01 = (sy1 - sy2) * inv_d, (sx2 - sx1) * inv_d
+                a12, b12 = (sy2 - sy0) * inv_d, (sx0 - sx2) * inv_d
+
+                for py in range(min_y, max_y + 1):
+                    dy = py + 0.5 - sy2
+                    w0_row = b01 * dy + a01 * (min_x + 0.5 - sx2)
+                    w1_row = b12 * dy + a12 * (min_x + 0.5 - sx2)
+                    row_off = py * width
+                    for px in range(min_x, max_x + 1):
+                        if w0_row >= -1e-5 and w1_row >= -1e-5:
+                            w2 = 1.0 - w0_row - w1_row
+                            if w2 >= -1e-5:
+                                z_val = w0_row * dz0 + w1_row * dz1 + w2 * dz2
+                                pidx = row_off + px
+                                if z_val > zbuf[pidx]:
+                                    zbuf[pidx] = z_val
+                                    i3 = pidx * 3
+                                    rgb[i3], rgb[i3 + 1], rgb[i3 + 2] = rc, gc, bc
+                        w0_row += a01
+                        w1_row += a12
+
+            # Crisp CAD feature crease lines (depth-tested with tiny +0.8mm bias!)
+            creases = extract_feature_edges(mesh_obj)
+            ecol = (max(0, int(cr * 0.25)), max(0, int(cg * 0.28)), max(0, int(cb * 0.32)))
+            for va, vb in creases:
+                pa = project_cam((va[0] - cx0, va[1] - cy0, va[2] - cz0), az_deg, el_deg)
+                pb = project_cam((vb[0] - cx0, vb[1] - cy0, vb[2] - cz0), az_deg, el_deg)
+                x_a, y_a, z_a = vp_cx + pa[0] * scale, vp_cy - pa[1] * scale, pa[2] + 0.85
+                x_b, y_b, z_b = vp_cx + pb[0] * scale, vp_cy - pb[1] * scale, pb[2] + 0.85
+                steps = int(max(abs(x_b - x_a), abs(y_b - y_a))) + 1
+                if steps <= 0:
+                    continue
+                for s in range(steps + 1):
+                    t = s / steps
+                    px = int(round(x_a + (x_b - x_a) * t))
+                    py = int(round(y_a + (y_b - y_a) * t))
+                    if vx0 + 2 <= px < vx1 - 2 and vy0 + 2 <= py < vy1 - 2:
+                        pz = z_a + (z_b - z_a) * t
+                        pidx = py * width + px
+                        if pz >= zbuf[pidx]:
+                            i3 = pidx * 3
+                            rgb[i3], rgb[i3 + 1], rgb[i3 + 2] = ecol
+
+        svg_tris_sort.sort(key=lambda item: item[0])
+        for _, s0, s1, s2, (rc, gc, bc) in svg_tris_sort:
+            er, eg, eb = int(rc * 0.7), int(gc * 0.7), int(bc * 0.7)
+            svg_polys.append(
+                f'<polygon points="{s0[0]:.1f},{s0[1]:.1f} {s1[0]:.1f},{s1[1]:.1f} {s2[0]:.1f},{s2[1]:.1f}" '
+                f'fill="#{rc:02x}{gc:02x}{bc:02x}" stroke="#{er:02x}{eg:02x}{eb:02x}" stroke-width="0.28"/>'
             )
-        return out_svg
+        return svg_polys
 
-    # Helper to position drawer in slot (col_sign = -1 Left / +1 Right, z_slot, pull_out_y)
-    cx_col = WALL_CENTER + CAVITY_W / 2.0  # 74.7 mm
-    cy_drawer_closed = 1.4 + DRAWER_LEN / 2.0  # 118.7 mm
+    cx_col = WALL_CENTER + CAVITY_W / 2.0
+    cy_drawer_closed = 1.4 + DRAWER_LEN / 2.0
 
     def place_drawer(col_sign, z_base, pull_y=0.0):
         tx = col_sign * cx_col
         ty = cy_drawer_closed + pull_y
         return drawer_mesh.transform(lambda v: (v[0] + tx, v[1] + ty, v[2] + z_base))
 
-    # Simulated 290 x 290 mm Dry Cabinet Top slab for Viewport 1 context
+    # Simulated 290 x 290 mm Dry Cabinet Top slab for Viewport 1
     cab_mock = Mesh("Cabinet_Top_Mock")
     c_pts = [
-        (-145.0, 0.0, -28.0), (+145.0, 0.0, -28.0), (+145.0, 290.0, -28.0), (-145.0, 290.0, -28.0),
+        (-145.0, 0.0, -32.0), (+145.0, 0.0, -32.0), (+145.0, 290.0, -32.0), (-145.0, 290.0, -32.0),
         (-145.0, 0.0, 0.0),   (+145.0, 0.0, 0.0),   (+145.0, 290.0, 0.0),   (-145.0, 290.0, 0.0),
     ]
     cab_mock.add_quad(c_pts[0], c_pts[3], c_pts[2], c_pts[1])
@@ -1197,40 +1351,37 @@ def render_engineering_views(shell_l, shell_r, drawer_mesh, key_mesh, bin13, bin
     cab_mock.add_quad(c_pts[2], c_pts[3], c_pts[7], c_pts[6])
     cab_mock.add_quad(c_pts[3], c_pts[0], c_pts[4], c_pts[7])
 
-    # Viewport 1: Hero Front-Right Isometric on 290x290mm Dry Cabinet Top (with 1 drawer pulled out showing Gridfinity + bins!)
     d_bl = place_drawer(-1, Z_SLOT1_BOT, pull_y=0.0)
-    d_br = place_drawer(+1, Z_SLOT1_BOT, pull_y=105.0)   # Pulled out 105mm to showcase Gridfinity & bins!
+    d_br = place_drawer(+1, Z_SLOT1_BOT, pull_y=115.0)   # Pulled out 115mm to showcase Gridfinity + bins!
     d_tl = place_drawer(-1, Z_SLOT2_BOT, pull_y=0.0)
-    d_tr = place_drawer(+1, Z_SLOT2_BOT, pull_y=28.0)    # Slightly cracked open
+    d_tr = place_drawer(+1, Z_SLOT2_BOT, pull_y=32.0)
 
-    # Place sample 1x3 & 2x3 bins inside pulled-out bottom-right drawer (`d_br`):
-    # Drawer grid center is at `ty - 9.3`: row 4 (front-most row) is `ty - 9.3 + 84.0`
-    ty_open = cy_drawer_closed + 105.0
+    ty_open = cy_drawer_closed + 115.0
     gy_center = ty_open - 9.3
     bin1_placed = bin13.transform(lambda v: (-v[1] + cx_col, v[0] + (gy_center + 84.0), v[2] + Z_SLOT1_BOT + 2.0))
     bin2_placed = bin23.transform(lambda v: (-v[1] + cx_col, v[0] + (gy_center + 21.0), v[2] + Z_SLOT1_BOT + 2.0))
 
     vp1_objs = [
-        (cab_mock, "#1e293b", 0.4),
-        (shell_l, "#475569", 0.28),
-        (shell_r, "#64748b", 0.28),
-        (d_bl, "#0ea5e9", 0.25),
-        (d_tl, "#0ea5e9", 0.25),
+        (cab_mock, "#334155", 0.4),
+        (shell_l, "#64748b", 0.28),
+        (shell_r, "#94a3b8", 0.28),
+        (d_bl, "#0284c7", 0.25),
+        (d_tl, "#0284c7", 0.25),
         (d_br, "#38bdf8", 0.25),
         (d_tr, "#38bdf8", 0.25),
         (bin2_placed, "#f59e0b", 0.25),
         (bin1_placed, "#10b981", 0.25),
     ]
 
-    # Viewport 2 (Top Right): Rear-Bottom Isometric Exploded View showing 3-Side Positioning Lips & 3 Butterfly Dovetail Keys!
-    sh_l_exp = shell_l.transform(lambda v: (v[0] - 18.0, v[1], v[2]))
-    sh_r_exp = shell_r.transform(lambda v: (v[0] + 18.0, v[1], v[2]))
+    # Viewport 2 (Top Right): Rear-Bottom Exploded View showing 3-Side Positioning Lips & 3 Butterfly Dovetail Keys!
+    sh_l_exp = shell_l.transform(lambda v: (v[0] - 20.0, v[1], v[2]))
+    sh_r_exp = shell_r.transform(lambda v: (v[0] + 20.0, v[1], v[2]))
     vp2_objs = [
-        (sh_l_exp, "#475569", 0.28),
-        (sh_r_exp, "#64748b", 0.28),
+        (sh_l_exp, "#64748b", 0.28),
+        (sh_r_exp, "#94a3b8", 0.28),
     ]
     for zc in KEY_Z_CENTERS:
-        k_exp = key_mesh.transform(lambda v: (v[0], v[1] - 75.0, v[2] + zc))
+        k_exp = key_mesh.transform(lambda v: (v[0], v[1] - 85.0, v[2] + zc))
         vp2_objs.append((k_exp, "#f59e0b", 0.28))
 
     # Viewport 3 (Bottom Right): Close-Up Isometric of 3x5 Official Gridfinity Drawer + Top-Open Finger Hook Handle
@@ -1239,52 +1390,28 @@ def render_engineering_views(shell_l, shell_r, drawer_mesh, key_mesh, bin13, bin
         (bin13.transform(lambda v: (-v[1], v[0] - 93.3, v[2] + 2.0)), "#10b981", 0.25),
     ]
 
+    # az=214° looks directly at Front-Right (+X, +Y); az=-36°, el=-24° looks from Rear-Bottom (-Y, -Z)!
+    svg_vp1 = rasterize_viewport(vp1_objs, az_deg=214, el_deg=28, clip_rect=cards[0], scale=1.95, center3d=(10.0, 155.0, 52.0))
+    svg_vp2 = rasterize_viewport(vp2_objs, az_deg=32, el_deg=-24, clip_rect=cards[1], scale=1.28, center3d=(0.0, 95.0, 62.0))
+    svg_vp3 = rasterize_viewport(vp3_objs, az_deg=215, el_deg=36, clip_rect=cards[2], scale=2.05, center3d=(0.0, 0.0, 26.0))
+
+    write_png_rgb(out_png, width, height, rgb)
+
     svg = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" width="{width}" height="{height}">']
-    svg.append("""<defs>
-  <radialGradient id="bg" cx="50%" cy="45%" r="75%">
-    <stop offset="0%" stop-color="#172033"/>
-    <stop offset="100%" stop-color="#090d16"/>
-  </radialGradient>
-</defs>""")
-    svg.append('<rect width="100%" height="100%" fill="url(#bg)"/>')
-    for gx in range(0, width, 80):
-        svg.append(f'<line x1="{gx}" y1="0" x2="{gx}" y2="{height}" stroke="#334155" stroke-width="0.5" stroke-dasharray="3,6" opacity="0.28"/>')
-    for gy in range(0, height, 80):
-        svg.append(f'<line x1="0" y1="{gy}" x2="{width}" y2="{gy}" stroke="#334155" stroke-width="0.5" stroke-dasharray="3,6" opacity="0.28"/>')
-
-    # Header
-    svg.append('<text x="55" y="58" fill="#38bdf8" font-family="-apple-system,BlinkMacSystemFont,sans-serif" font-size="30" font-weight="700">干燥柜顶 2×2 模块化 Gridfinity 抽屉箱 — 拓竹 X1C 工程设计图</text>')
-    svg.append('<text x="55" y="92" fill="#94a3b8" font-family="-apple-system,BlinkMacSystemFont,sans-serif" font-size="16" font-weight="500">适配 290×290mm 柜顶 • 左/右/后三面 10mm 下包定位裙边 • 隐藏式三燕尾榫拼接 • 4×(3×5 Gridfinity 8U) 抽屉 • 全件零支撑直打</text>')
-
-    # Cards
-    svg.append('<rect x="45" y="118" width="1020" height="1150" rx="16" fill="#0f172a" stroke="#334155" stroke-width="1.5" opacity="0.72"/>')
-    svg.append('<text x="75" y="162" fill="#f8fafc" font-family="-apple-system,BlinkMacSystemFont,sans-serif" font-size="22" font-weight="700">1. 装配轴测图（置于 290×290mm 干燥柜顶，前留 5cm 缓冲台面）</text>')
-
-    svg.append('<rect x="1095" y="118" width="860" height="555" rx="16" fill="#0f172a" stroke="#334155" stroke-width="1.5" opacity="0.72"/>')
-    svg.append('<text x="1125" y="162" fill="#f8fafc" font-family="-apple-system,BlinkMacSystemFont,sans-serif" font-size="21" font-weight="700">2. 后底仰视爆炸图：三面下包定位边 + 3根隐藏燕尾锁紧榫</text>')
-
-    svg.append('<rect x="1095" y="703" width="860" height="565" rx="16" fill="#0f172a" stroke="#334155" stroke-width="1.5" opacity="0.72"/>')
-    svg.append('<text x="1125" y="747" fill="#f8fafc" font-family="-apple-system,BlinkMacSystemFont,sans-serif" font-size="21" font-weight="700">3. 单抽屉特写：3×5 官方 Gridfinity 底座 + 内藏式正钩暗拉手</text>')
-
-    # Render Viewports (note: Y=+236 is Front, so az=145° looks at Front-Right (+Y, +X)!)
-    svg.extend(render_viewport(vp1_objs, az_deg=146, el_deg=28, vp_cx=540, vp_cy=685, scale=1.95, center3d=(0.0, 145.0, 55.0)))
-    svg.extend(render_viewport(vp2_objs, az_deg=-35, el_deg=-24, vp_cx=1525, vp_cy=395, scale=1.42, center3d=(0.0, 95.0, 68.0)))
-    svg.extend(render_viewport(vp3_objs, az_deg=148, el_deg=36, vp_cx=1525, vp_cy=990, scale=2.25, center3d=(0.0, 0.0, 26.0)))
-
-    # Specs Callout Footer in Card 1
-    svg.append('<rect x="75" y="1148" width="960" height="92" rx="10" fill="#1e293b" stroke="#38bdf8" stroke-width="1.2"/>')
-    svg.append('<text x="100" y="1183" fill="#f8fafc" font-family="-apple-system,BlinkMacSystemFont,sans-serif" font-size="16" font-weight="600">• 外形总宽 298.8 mm（下包边内净宽 291.6 mm，单侧预留 0.8 mm 公差 + 1.2×45° 导向斜角） |  总深 240.0 mm  |  柜面以上总高 144.0 mm</text>')
-    svg.append('<text x="100" y="1216" fill="#94a3b8" font-family="-apple-system,BlinkMacSystemFont,sans-serif" font-size="15">• 单壳体 149.4×154.0×240.0 mm（背板贴热床免支撑直打） |  4个抽屉共 60 格 Gridfinity (支持最高 8U 盒)  |  顶部一体防滚落置物托盘</text>')
-
-    svg.append('<text x="1125" y="645" fill="#94a3b8" font-family="-apple-system,BlinkMacSystemFont,sans-serif" font-size="15">后侧下包边钩住柜体后沿，拉抽屉时机械止挡防前滑；燕尾榫前侧封闭4.4mm完全隐形</text>')
-    svg.append('<text x="1125" y="1240" fill="#94a3b8" font-family="-apple-system,BlinkMacSystemFont,sans-serif" font-size="15">抽屉尺寸 132.4×234.6×60.6 mm，前设 80×14 mm 顶开正钩指槽，免支撑且握感扎实</text>')
-
+    svg.append('<rect width="100%" height="100%" fill="#0f172a"/>')
+    for cx0, cy0, cx1, cy1 in cards:
+        svg.append(f'<rect x="{cx0}" y="{cy0}" width="{cx1-cx0}" height="{cy1-cy0}" rx="12" fill="#0f172a" stroke="#38bdf8" stroke-width="1.5"/>')
+    svg.extend(svg_vp1)
+    svg.extend(svg_vp2)
+    svg.extend(svg_vp3)
+    svg.append('<text x="55" y="72" fill="#38bdf8" font-family="-apple-system,sans-serif" font-size="24" font-weight="700">1. 装配轴测图 (290×290mm 干燥柜顶 • 2×2 Gridfinity 抽屉箱)</text>')
+    svg.append('<text x="1060" y="72" fill="#f8fafc" font-family="-apple-system,sans-serif" font-size="20" font-weight="700">2. 后底仰视爆炸图：三面定位裙边 + 3根蝴蝶燕尾榫</text>')
+    svg.append('<text x="1060" y="657" fill="#f8fafc" font-family="-apple-system,sans-serif" font-size="20" font-weight="700">3. 单抽屉特写：3×5 Gridfinity 底座 + 正钩暗拉手</text>')
     svg.append("</svg>")
     svg_path = out_png.replace(".png", ".svg")
     with open(svg_path, "w", encoding="utf-8") as f:
         f.write("\n".join(svg))
-    subprocess.run(["sips", "-s", "format", "png", svg_path, "--out", out_png], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    print(f"  [RENDER] Saved CAD engineering render: {os.path.basename(out_png)}")
+    print(f"  [RENDER] Saved Z-buffered CAD PNG & SVG: {os.path.basename(out_png)}")
 
 
 # ============================================================================
