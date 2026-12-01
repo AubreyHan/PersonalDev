@@ -984,27 +984,57 @@ def build_gridfinity_bin(ux, uy, uz=6):
         ir = max(0.4, 3.75 - inset)
         base_r = rounded_rect_loop(0.0, 0.0, ihx, ihy, ir, n_arc=n_arc)
         stride = n_arc + 1
+        half_flat = 17.0  # 20.75 - 3.75 = 17.0 mm straight half-span of each Gridfinity foot
         pts = []
-        # Q0 (TR arc)
+
+        # Q0 (TR arc: ends at x = ihx - ir, y = +ihy)
         pts.extend(base_r[0:stride])
-        # Top internal points (right to left)
-        for i in range(ux - 1, 0, -1):
-            pts.append((txs[i], +ihy))
-        # Q1 (TL arc)
+        # Top edge (y = +ihy, moving right -> left across cells ux-1 .. 0):
+        if ux > 1:
+            for i in range(ux - 1, -1, -1):
+                cx_i = (-ux * 0.5 + i + 0.5) * GF_PITCH
+                if i < ux - 1:
+                    pts.append((cx_i + half_flat, +ihy))
+                if i > 0:
+                    pts.append((cx_i - half_flat, +ihy))
+                    pts.append((txs[i], +ihy))
+
+        # Q1 (TL arc: starts at x = -ihx + ir, y = +ihy; ends at x = -ihx, y = +ihy - ir)
         pts.extend(base_r[stride:2 * stride])
-        # Left internal points (top to bottom)
-        for j in range(uy - 1, 0, -1):
-            pts.append((-ihx, tys[j]))
+        # Left edge (x = -ihx, moving top -> bottom across cells uy-1 .. 0):
+        if uy > 1:
+            for j in range(uy - 1, -1, -1):
+                cy_j = (-uy * 0.5 + j + 0.5) * GF_PITCH
+                if j < uy - 1:
+                    pts.append((-ihx, cy_j + half_flat))
+                if j > 0:
+                    pts.append((-ihx, cy_j - half_flat))
+                    pts.append((-ihx, tys[j]))
+
         # Q2 (BL arc)
         pts.extend(base_r[2 * stride:3 * stride])
-        # Bottom internal points (left to right)
-        for i in range(1, ux):
-            pts.append((txs[i], -ihy))
+        # Bottom edge (y = -ihy, moving left -> right across cells 0 .. ux-1):
+        if ux > 1:
+            for i in range(ux):
+                cx_i = (-ux * 0.5 + i + 0.5) * GF_PITCH
+                if i > 0:
+                    pts.append((cx_i - half_flat, -ihy))
+                if i < ux - 1:
+                    pts.append((cx_i + half_flat, -ihy))
+                    pts.append((txs[i + 1], -ihy))
+
         # Q3 (BR arc)
         pts.extend(base_r[3 * stride:4 * stride])
-        # Right internal points (bottom to top)
-        for j in range(1, uy):
-            pts.append((+ihx, tys[j]))
+        # Right edge (x = +ihx, moving bottom -> top across cells 0 .. uy-1):
+        if uy > 1:
+            for j in range(uy):
+                cy_j = (-uy * 0.5 + j + 0.5) * GF_PITCH
+                if j > 0:
+                    pts.append((+ihx, cy_j - half_flat))
+                if j < uy - 1:
+                    pts.append((+ihx, cy_j + half_flat))
+                    pts.append((+ihx, tys[j + 1]))
+
         return pts
 
     out_body = unified_bin_outer_loop(0.0)
