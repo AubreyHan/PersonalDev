@@ -587,12 +587,17 @@ def add_loft_loop(mesh, loop0, z0, loop1, z1, normal_outward=True):
 
 
 def add_cap_convex(mesh, loop, z, upward=True):
+    cx = sum(p[0] for p in loop) / len(loop)
+    cy = sum(p[1] for p in loop) / len(loop)
+    center = (cx, cy, z)
     pts3 = [(p[0], p[1], z) for p in loop]
-    for i in range(1, len(pts3) - 1):
+    n = len(pts3)
+    for i in range(n):
+        j = (i + 1) % n
         if upward:
-            mesh.add_tri(pts3[0], pts3[i], pts3[i + 1])
+            mesh.add_tri(center, pts3[i], pts3[j])
         else:
-            mesh.add_tri(pts3[0], pts3[i + 1], pts3[i])
+            mesh.add_tri(center, pts3[j], pts3[i])
 
 
 def add_square_minus_rounded_hole(mesh, x0, x1, y0, y1, hole_ccw, z, n_arc=5, upward=True):
