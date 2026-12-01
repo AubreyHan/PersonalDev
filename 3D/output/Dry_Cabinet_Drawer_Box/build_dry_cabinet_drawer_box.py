@@ -752,14 +752,14 @@ def build_gridfinity_drawer():
     #   MIND BLOWN!! Topological surgery by exact disk replacement (`D^2` at `z = 6.55` replaced by homeomorphic `3x5` Gridfinity surface with the EXACT same 16-edge boundary loop)!!
     #   That guarantees **100.000% `∂∂ = 0` watertightness** across the ENTIRE drawer with ZERO seam tricks!!
 
-    xs_d = sorted(set([
+    xs_main = sorted(set([
         -hx, -hx + 2.0,           # Outer left chamfer (2.0 mm)
         cav_x0,                   # -63.2
         *gxs,                     # -63.0, -21.0, +21.0, +63.0
         cav_x1,                   # +63.2
-        well_x0, well_x1,         # -40.0, +40.0 (80mm ergonomic finger pull well)
         +hx - 2.0, +hx,           # Outer right chamfer
     ]))
+    xs_front = sorted(set([*xs_main, well_x0, well_x1]))
     ys_d = sorted(set([
         -hy, -hy + 2.0,           # Outer back chamfer
         cav_y0,                   # -114.5
@@ -780,36 +780,46 @@ def build_gridfinity_drawer():
     ]
 
     polys_d = []
-    gf_poly_ids = set()
 
-    for ix in range(len(xs_d) - 1):
-        x0, x1 = xs_d[ix], xs_d[ix + 1]
-        xm = 0.5 * (x0 + x1)
-        for iy in range(len(ys_d) - 1):
-            y0, y1 = ys_d[iy], ys_d[iy + 1]
-            ym = 0.5 * (y0 + y1)
+    for iy in range(len(ys_d) - 1):
+        y0, y1 = ys_d[iy], ys_d[iy + 1]
+        ym = 0.5 * (y0 + y1)
+
+        # Transition row [cav_y1=95.9 .. well_y0=98.9] bridges `xs_main` (at y0) to `xs_front` (at y1):
+        if abs(y0 - cav_y1) < 1e-4 and abs(y1 - well_y0) < 1e-4:
+            for ix in range(len(xs_main) - 1):
+                x0, x1 = xs_main[ix], xs_main[ix + 1]
+                splits = [sx for sx in (well_x0, well_x1) if x0 + 1e-4 < sx < x1 - 1e-4]
+                if splits:
+                    sx = splits[0]
+                    polys_d.append(([(x0, y0), (x1, y0), (sx, y1)], "wall"))
+                    polys_d.append(([(x0, y0), (sx, y1), (x0, y1)], "wall"))
+                    polys_d.append(([(sx, y1), (x1, y0), (x1, y1)], "wall"))
+                else:
+                    polys_d.append(([(x0, y0), (x1, y0), (x1, y1), (x0, y1)], "wall"))
+            continue
+
+        row_xs = xs_front if y0 >= well_y0 - 1e-4 else xs_main
+        for ix in range(len(row_xs) - 1):
+            x0, x1 = row_xs[ix], row_xs[ix + 1]
+            xm = 0.5 * (x0 + x1)
 
             # 1. Outer 4 corner 2.0mm x 45° vertical chamfers:
             if abs(x0 - (-hx)) < 1e-4 and abs(y0 - (-hy)) < 1e-4:
-                # BL corner: solid is upper-right triangle (x1,y0)->(x1,y1)->(x0,y1)
                 polys_d.append(([(x1, y0), (x1, y1), (x0, y1)], "wall"))
                 continue
             if abs(x1 - (+hx)) < 1e-4 and abs(y0 - (-hy)) < 1e-4:
-                # BR corner: solid is upper-left triangle (x0,y0)->(x1,y1)->(x0,y1)
                 polys_d.append(([(x0, y0), (x1, y1), (x0, y1)], "wall"))
                 continue
             if abs(x1 - (+hx)) < 1e-4 and abs(y1 - (+hy)) < 1e-4:
-                # TR corner: solid is lower-left triangle (x0,y0)->(x1,y0)->(x0,y1)
                 polys_d.append(([(x0, y0), (x1, y0), (x0, y1)], "wall"))
                 continue
             if abs(x0 - (-hx)) < 1e-4 and abs(y1 - (+hy)) < 1e-4:
-                # TL corner: solid is lower-right triangle (x0,y0)->(x1,y0)->(x1,y1)
                 polys_d.append(([(x0, y0), (x1, y0), (x1, y1)], "wall"))
                 continue
 
             quad = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
             if (gx0 < xm < gx1) and (gy0 < ym < gy1):
-                gf_poly_ids.add(len(polys_d))
                 polys_d.append((quad, "gf_core"))
             elif (cav_x0 < xm < cav_x1) and (cav_y0 < ym < cav_y1):
                 polys_d.append((quad, "cav_margin"))
