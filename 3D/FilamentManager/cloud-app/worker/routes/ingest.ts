@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { requireIngestAuth } from '../middleware/auth';
 import { handleHeartbeat, handleRfidScan, syncAmsSnapshot } from '../services/amsSync';
 import { ingestPrintJob } from '../services/jobIngest';
+import { handleFilamentRunoutEvent } from '../services/spoolReconcile';
 import type { AppEnv } from '../types';
 
 const amsUnitSchema = z.object({
@@ -99,6 +100,15 @@ const printJobSchema = z.object({
   usages: z.array(printJobUsageSchema),
 });
 
+const filamentRunoutSchema = z.object({
+  printer_serial: z.string().min(1),
+  tray_uuid: z.string().nullable().optional(),
+  ams_id: z.string().nullable().optional(),
+  slot_id: z.union([z.string(), z.number().int()]).transform((v) => String(v)).nullable().optional(),
+  hms_code: z.string().nullable().optional(),
+  reason: z.string().nullable().optional(),
+});
+
 export const ingestRoutes = new Hono<AppEnv>();
 ingestRoutes.use('*', requireIngestAuth);
 
@@ -143,5 +153,16 @@ ingestRoutes.post('/print-job', async (c) => {
   }
 
   const result = await ingestPrintJob(c.env.DB, parsed.data);
+  return c.json(result.body, result.status);
+});
+
+ingestRoutes.post('/filament-runout', async (c) => {
+  const body = await c.req.json().catch(() => null);
+  const parsed = filamentRunoutSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid filament runout payload', issues: parsed.error.issues }, 400);
+  }
+
+  const result = await handleFilamentRunoutEvent(c.env.DB, parsed.data);
   return c.json(result.body, result.status);
 });

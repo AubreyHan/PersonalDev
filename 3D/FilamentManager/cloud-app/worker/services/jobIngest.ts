@@ -206,7 +206,8 @@ export async function ingestPrintJob(db: D1Database, payload: PrintJobPayload) {
       .first<{ remaining_weight_g: number }>();
     if (!spool) continue;
 
-    const afterWeight = round2(Math.max(0, spool.remaining_weight_g - totalUsedG));
+    // 允许余量扣减至负数（记录超额使用量），待耗材真正用完时再统一回溯纠偏
+    const afterWeight = round2(spool.remaining_weight_g - totalUsedG);
     const actualDelta = round2(afterWeight - spool.remaining_weight_g);
     batchStmts.push(
       db

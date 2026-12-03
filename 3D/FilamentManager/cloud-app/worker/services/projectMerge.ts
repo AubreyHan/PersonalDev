@@ -407,8 +407,8 @@ export async function updateJobUsageWeight(
       .bind(usage.spool_id)
       .first<{ remaining_weight_g: number }>();
     if (spool) {
-      // diff > 0 表示消耗增多 -> 扣减余量；diff < 0 表示消耗调小 -> 回补余量
-      spoolRemainingG = round2(Math.max(0, spool.remaining_weight_g - diff));
+      // diff > 0 表示消耗增多 -> 扣减余量（允许扣为负数）；diff < 0 表示消耗调小 -> 回补余量
+      spoolRemainingG = round2(spool.remaining_weight_g - diff);
       const actualDelta = round2(spoolRemainingG - spool.remaining_weight_g);
       stmts.push(
         db

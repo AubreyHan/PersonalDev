@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import { requireUserAuth } from '../middleware/auth';
 import { formatSpoolCode, normalizeColorHex, round2 } from '../services/amsSync';
+import { reconcileSpoolRunout } from '../services/spoolReconcile';
 import type { AppEnv } from '../types';
 
 const createSpoolSchema = z.object({
@@ -37,7 +38,7 @@ const patchSpoolSchema = z.object({
   spool_type: z.enum(['spooled', 'refill']).optional(),
   tare_weight_g: z.number().min(0).nullable().optional(),
   initial_weight_g: z.number().positive().optional(),
-  remaining_weight_g: z.number().min(0).optional(),
+  remaining_weight_g: z.number().optional(),
   align_with_ams: z.boolean().optional(),
   confirm_weight: z.boolean().optional(),
   status: z.enum(['unopened', 'opened', 'empty']).optional(),
@@ -452,6 +453,16 @@ spoolsRoutes.patch('/:id', async (c) => {
     .bind(id)
     .first<JoinedSpoolRow>();
   return c.json({ ok: true, spool: updated ? enrichSpoolRow(updated) : null });
+});
+
+spoolsRoutes.post('/:id/reconcile-empty', async (c) => {
+  const id = Number(c.req.param('id'));
+  if (!Number.isInteger(id) || id <= 0) {
+    return c.json({ error: 'Invalid spool id' }, 400);
+  }
+
+  const result = await reconcileSpoolRunout(c.env.DB, id, { markEmpty: true });
+  return c.json(result.body, result.status);
 });
 
 spoolsRoutes.delete('/:id', async (c) => {
