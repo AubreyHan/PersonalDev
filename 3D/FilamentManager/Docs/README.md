@@ -1,6 +1,6 @@
 # FilamentManager — 拓竹 3D 打印耗材与打印项目管理系统
 
-> **当前状态**：全栈已上线运行（Docs v1.7，G-code 逐层精确计量 + 换盘即时结算 + 打印机用完信号门禁 + 初始容量回溯至总消耗 $a$）。  
+> **当前状态**：全栈已上线运行（Docs v1.8，P3C Swaptek 喷嘴端 `device.nozzle.info` `snow` 交叉校验过滤 AMS 3P 缓存残留 + 喷嘴解绑断料检测）。  
 > **默认适配机型**：拓竹 Bambu Lab P3C + AMS 3P（7 槽位），动态兼容多台拓竹打印机、多台 AMS 及外挂料架。
 
 ---
@@ -40,6 +40,7 @@ FilamentManager 是一套面向个人 3D 打印玩家的**两段式云边解耦*
 
 ## 变更日志 (Changelog)
 
+- **2026-12-04 (v1.8)**：针对拓竹 P3C + AMS 3P 无微动开关导致空槽保留旧 RFID 缓存的硬件特性，在 `edge-agent/src/mqtt_worker.py` 新增 **Swaptek 喷嘴端 `device.nozzle.info`（`snow`/`rfid`/`stat`）交叉校验**：自动识别 `snow=65023, rfid=0, stat=0` 已解绑通道并即时清除对应 AMS 3P 槽位缓存残留；同时新增打印中喷嘴解绑断料检测（`nozzle_unbound_runout`），补齐无 HMS 码静默换料/用完场景的即时结算。
 - **2026-12-03 (v1.7)**：重构精准计量与终盘纠偏闭环（D1 迁移 `0004`）：
   1. 边缘端 `ftps_parser.py` 新增 `.3mf` 内 `plate_X.gcode` 逐层挤出长度积分解析（兼容相对/绝对挤出、`M620`/`T<n>` 多色换料），按 `slice_info.config` 总克数归一化；
   2. 边缘端 `mqtt_worker.py` 在打印中断料/换盘当下即结合精确 `layer_num` 算出前卷消耗克数并即时上报 `/api/ingest/filament-runout`，整盘完成时通过 `already_deducted` 标志避免重复扣减，同时多色失败任务也按精确层号计量；
