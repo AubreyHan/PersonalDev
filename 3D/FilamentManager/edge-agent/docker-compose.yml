@@ -1,0 +1,21 @@
+services:
+  filament-edge-agent:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: filament-edge-agent:1.0.0
+    container_name: filament-edge-agent
+    restart: unless-stopped
+    # 无任何持久化写卷；仅只读挂载配置文件
+    volumes:
+      - ./config.yaml:/app/config.yaml:ro
+    environment:
+      AGENT_CONFIG_PATH: /app/config.yaml
+      LOG_LEVEL: INFO
+      # 可选：通过 .env 传入敏感密钥（供 config.yaml 中 ${...} 展开）
+      CLOUD_BASE_URL: ${CLOUD_BASE_URL:-}
+      INGEST_API_TOKEN: ${INGEST_API_TOKEN:-}
+      BAMBU_ACCESS_CODE: ${BAMBU_ACCESS_CODE:-}
+    # 在 ESXi Linux VM 上访问局域网 192.168.1.x 打印机最稳定方式
+    network_mode: host
+    mem_limit: 128m
