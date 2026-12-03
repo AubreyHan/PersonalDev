@@ -1,5 +1,6 @@
 .env
 .dev.vars
+edge-agent/config.yaml
 *.db
 *.sqlite3
 *_raw_report.json
