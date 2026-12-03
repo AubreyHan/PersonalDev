@@ -273,3 +273,32 @@ printers:
     cfg = load_config(cfg_file)
     assert cfg.cloud.base_url == "https://fm.example.workers.dev"
     assert cfg.printers[0].access_code == "fd15b892"
+    assert cfg.pushall_interval_sec == 300
+
+
+def test_periodic_pushall_triggers_after_interval():
+    published: list[tuple[str, str]] = []
+
+    class DummyMqtt:
+        def publish(self, topic: str, payload: str) -> None:
+            published.append((topic, payload))
+
+    cloud = CloudClient(CloudConfig(base_url="https://example.workers.dev", api_token="tok"))
+    worker = PrinterMqttWorker(printer=_make_printer(), cloud=cloud, pushall_interval_sec=300)
+    worker._client = DummyMqtt()  # type: ignore[assignment]
+    worker._connected = True
+
+    # 首次连接发送一次 (t=1000)
+    assert worker.request_pushall(now=1000.0) is True
+    assert len(published) == 1
+
+    # 未到 300 秒不重复发 (t=1200)
+    assert worker.maybe_request_periodic_pushall(now=1200.0) is False
+    assert len(published) == 1
+
+    # 到达 300 秒自动触发一次兜底 pushall (t=1305)
+    assert worker.maybe_request_periodic_pushall(now=1305.0) is True
+    assert len(published) == 2
+    assert published[1][0] == "device/331L9A01B6B0709682/request"
+    assert '"pushall"' in published[1][1]
+    cloud.close()

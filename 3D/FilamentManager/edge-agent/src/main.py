@@ -38,6 +38,7 @@ def main() -> None:
             printer=p,
             cloud=cloud,
             heartbeat_interval_sec=cfg.heartbeat_interval_sec,
+            pushall_interval_sec=cfg.pushall_interval_sec,
             debug_dump_raw=cfg.debug_dump_raw,
         )
         for p in cfg.printers

@@ -171,12 +171,14 @@ class PrinterMqttWorker:
         printer: PrinterConfig,
         cloud: CloudClient,
         heartbeat_interval_sec: int = 30,
+        pushall_interval_sec: int = 300,
         debug_dump_raw: bool = False,
         ftps_loader: FtpsLoader | None = None,
     ) -> None:
         self.printer = printer
         self.cloud = cloud
         self.heartbeat_interval_sec = heartbeat_interval_sec
+        self.pushall_interval_sec = pushall_interval_sec
         self.debug_dump_raw = debug_dump_raw
         self._ftps_loader = ftps_loader or (
             lambda ip, code, gfile, port: download_3mf_via_ftps(ip, code, gfile, port=port)
@@ -186,6 +188,7 @@ class PrinterMqttWorker:
         self._connected = False
         self._stop_event = threading.Event()
         self._heartbeat_thread: threading.Thread | None = None
+        self._last_pushall_ts: float = 0.0
 
         self._dumped_raw = False
         self._last_snapshot_sig: str | None = None
@@ -452,6 +455,24 @@ class PrinterMqttWorker:
         }
         self.cloud.post_print_job(job_payload, enqueue_on_failure=True)
 
+    def request_pushall(self, now: float | None = None) -> bool:
+        """主动向打印机请求一次全量状态（收到回包仍走签名去重，无变化不写云端）。"""
+        if not self._connected or self._client is None:
+            return False
+        topic_request = f"device/{self.printer.serial}/request"
+        self._client.publish(topic_request, json.dumps({"pushing": {"sequence_id": "0", "command": "pushall"}}))
+        self._last_pushall_ts = now if now is not None else time.monotonic()
+        logger.debug("[%s] 已发送兜底 pushall 同步请求", self.printer.name)
+        return True
+
+    def maybe_request_periodic_pushall(self, now: float | None = None) -> bool:
+        if not self._connected or self.pushall_interval_sec <= 0:
+            return False
+        current = now if now is not None else time.monotonic()
+        if (current - self._last_pushall_ts) >= self.pushall_interval_sec:
+            return self.request_pushall(now=current)
+        return False
+
     def _heartbeat_loop(self) -> None:
         while not self._stop_event.wait(self.heartbeat_interval_sec):
             if self._connected:
@@ -464,11 +485,11 @@ class PrinterMqttWorker:
                         "last_sync_error": self._last_sync_error,
                     }
                 )
+                self.maybe_request_periodic_pushall()
             self.cloud.flush_retries()
 
     def start(self) -> None:
         topic_report = f"device/{self.printer.serial}/report"
-        topic_request = f"device/{self.printer.serial}/request"
 
         client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
         client.username_pw_set("bblp", self.printer.access_code)
@@ -481,7 +502,7 @@ class PrinterMqttWorker:
                 self._connected = True
                 logger.info("[%s] MQTT 已连接 (%s:%d)", self.printer.name, self.printer.ip, self.printer.mqtt_port)
                 c.subscribe(topic_report)
-                c.publish(topic_request, json.dumps({"pushing": {"sequence_id": "0", "command": "pushall"}}))
+                self.request_pushall()
             else:
                 self._connected = False
                 self._last_sync_error = f"MQTT 鉴权/连接失败: rc={rc}"

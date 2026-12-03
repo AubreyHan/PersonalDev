@@ -46,6 +46,7 @@ class AgentConfig:
     cloud: CloudConfig
     printers: list[PrinterConfig] = field(default_factory=list)
     heartbeat_interval_sec: int = 30
+    pushall_interval_sec: int = 300
     debug_dump_raw: bool = False
 
 
@@ -88,6 +89,9 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
         if not printers:
             raise ValueError("配置中至少需要定义 1 台打印机")
 
+        raw_pushall = int(data.get("pushall_interval_sec", 300))
+        pushall_interval = 0 if raw_pushall <= 0 else max(60, raw_pushall)
+
         return AgentConfig(
             cloud=CloudConfig(
                 base_url=base_url,
@@ -97,6 +101,7 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
             ),
             printers=printers,
             heartbeat_interval_sec=max(10, int(data.get("heartbeat_interval_sec", 30))),
+            pushall_interval_sec=pushall_interval,
             debug_dump_raw=bool(data.get("debug_dump_raw", False))
             or os.environ.get("DEBUG_DUMP_RAW") == "1",
         )
@@ -113,6 +118,9 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
             "BAMBU_IP, BAMBU_SERIAL, BAMBU_ACCESS_CODE"
         )
 
+    raw_pushall_env = int(os.environ.get("PUSHALL_INTERVAL_SEC", "300"))
+    pushall_interval_env = 0 if raw_pushall_env <= 0 else max(60, raw_pushall_env)
+
     return AgentConfig(
         cloud=CloudConfig(base_url=base_url, api_token=api_token),
         printers=[
@@ -125,5 +133,6 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
             )
         ],
         heartbeat_interval_sec=max(10, int(os.environ.get("HEARTBEAT_INTERVAL_SEC", "30"))),
+        pushall_interval_sec=pushall_interval_env,
         debug_dump_raw=os.environ.get("DEBUG_DUMP_RAW") == "1",
     )

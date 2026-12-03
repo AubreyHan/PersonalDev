@@ -10,6 +10,8 @@ cloud:
   max_retry_queue: 50
 
 heartbeat_interval_sec: 30
+# 低频兜底主动拉取全量 AMS 状态间隔（秒，默认 300=5分钟；收到回包仍走变化去重，无变化不写云端；设 0 可禁用）
+pushall_interval_sec: 300
 # 设为 true 可在日志中打印首次收到的原始完整 MQTT 报文（便于新机型排错）
 debug_dump_raw: false
 
