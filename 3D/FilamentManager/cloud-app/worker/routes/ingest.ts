@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import { requireIngestAuth } from '../middleware/auth';
 import { handleHeartbeat, handleRfidScan, syncAmsSnapshot } from '../services/amsSync';
+import { ingestPrintJob } from '../services/jobIngest';
 import type { AppEnv } from '../types';
 
 const amsUnitSchema = z.object({
@@ -71,6 +72,33 @@ const rfidScanSchema = z.object({
   drying_time_h: z.number().int().nullable().optional(),
 });
 
+const printJobUsageSchema = z.object({
+  ams_id: z.string().optional(),
+  slot_id: z.union([z.string(), z.number().int()]).transform((v) => String(v)).optional(),
+  tray_uuid: z.string().nullable().optional(),
+  material: z.string().min(1),
+  color_hex: z.string().nullable().optional(),
+  planned_g: z.number().min(0),
+  used_g: z.number().min(0).optional(),
+});
+
+const printJobSchema = z.object({
+  printer_serial: z.string().min(1),
+  printer_name: z.string().min(1).max(40).optional(),
+  printer_model: z.string().min(1).max(40).optional(),
+  dedup_key: z.string().min(1).max(255),
+  plate_name: z.string().min(1).max(255),
+  gcode_file: z.string().max(512).optional(),
+  status: z.enum(['finished', 'failed', 'cancelled']),
+  progress_pct: z.number().min(0).max(100).default(100),
+  duration_sec: z.number().min(0).default(0),
+  usage_source: z.enum(['3mf', 'ams_estimate', 'manual']).default('3mf'),
+  thumbnail: z.string().max(60_000).nullable().optional(),
+  started_at: z.string().nullable().optional(),
+  finished_at: z.string().min(1),
+  usages: z.array(printJobUsageSchema),
+});
+
 export const ingestRoutes = new Hono<AppEnv>();
 ingestRoutes.use('*', requireIngestAuth);
 
@@ -107,5 +135,13 @@ ingestRoutes.post('/rfid-scan', async (c) => {
   return c.json(result.body, result.status);
 });
 
-// Phase 3 实现
-ingestRoutes.post('/print-job', (c) => c.json({ error: 'Not implemented (Phase 3)' }, 501));
+ingestRoutes.post('/print-job', async (c) => {
+  const body = await c.req.json().catch(() => null);
+  const parsed = printJobSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid print job payload', issues: parsed.error.issues }, 400);
+  }
+
+  const result = await ingestPrintJob(c.env.DB, parsed.data);
+  return c.json(result.body, result.status);
+});
