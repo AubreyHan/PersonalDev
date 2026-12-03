@@ -1,0 +1,30 @@
+# FilamentManager ESXi 无状态边缘采集端配置模板
+# 复制为 config.yaml 并填入真实信息（也支持 ${ENV_VAR} 从环境变量读取）
+
+cloud:
+  # 你的 Cloudflare Worker 线上地址（不要以 / 结尾）
+  base_url: "${CLOUD_BASE_URL}"
+  # 与 Cloudflare Secret 中设置的 INGEST_API_TOKEN 保持一致
+  api_token: "${INGEST_API_TOKEN}"
+  timeout_sec: 15
+  max_retry_queue: 50
+
+heartbeat_interval_sec: 30
+# 设为 true 可在日志中打印首次收到的原始完整 MQTT 报文（便于新机型排错）
+debug_dump_raw: false
+
+printers:
+  - name: "P3C"
+    model: "P3C"
+    ip: "192.168.1.21"
+    serial: "331L9A01B6B0709682"
+    access_code: "${BAMBU_ACCESS_CODE}"
+    ftps_enabled: true
+    ftps_port: 990
+  # 支持继续添加多台拓竹打印机：
+  # - name: "客厅 X1C"
+  #   model: "X1C"
+  #   ip: "192.168.1.22"
+  #   serial: "00M09A..."
+  #   access_code: "${X1C_ACCESS_CODE}"
+  #   ftps_enabled: true
