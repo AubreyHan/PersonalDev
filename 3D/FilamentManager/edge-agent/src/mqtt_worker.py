@@ -19,6 +19,112 @@ from ftps_parser import Parsed3mfResult, download_3mf_via_ftps, parse_3mf_bytes
 logger = logging.getLogger("edge.mqtt")
 
 ZERO_UUID = "00000000000000000000000000000000"
+NOZZLE_UNBOUND_MIN = 0xFD00  # 65023 (0xFDFF) / 65279 (0xFEFF) / 65535 (0xFFFF) 均为喷嘴未绑定哨兵值
+
+
+def extract_nozzle_info(print_data: dict[str, Any]) -> dict[int, dict[str, Any]]:
+    """
+    提取 P3C Swaptek 喷嘴端绑定信息（print.device.nozzle.info）：
+    - snow = (ams_unit_id << 8) | tray_idx，例如 AMS-33 Slot 1 -> 8448 (0x2100)，Slot 5 -> 8452 (0x2104)
+    - 已解绑空通道：snow = 65023 (0xFDFF), rfid = 0, stat = 0
+    """
+    raw_list: Any = None
+    device_block = print_data.get("device")
+    if isinstance(device_block, dict):
+        nozzle_block = device_block.get("nozzle")
+        if isinstance(nozzle_block, dict) and isinstance(nozzle_block.get("info"), list):
+            raw_list = nozzle_block["info"]
+    if raw_list is None and isinstance(print_data.get("nozzle_info"), list):
+        raw_list = print_data["nozzle_info"]
+    if not isinstance(raw_list, list):
+        return {}
+
+    result: dict[int, dict[str, Any]] = {}
+    for idx, item in enumerate(raw_list):
+        if not isinstance(item, dict):
+            continue
+        nozzle_id = _to_int(item.get("id"))
+        if nozzle_id is None:
+            nozzle_id = idx
+        result[nozzle_id] = {
+            "id": nozzle_id,
+            "snow": _to_int(item.get("snow")),
+            "rfid": _to_int(item.get("rfid")),
+            "stat": _to_int(item.get("stat")),
+        }
+    return result
+
+
+def decode_nozzle_snow(snow: int | None) -> tuple[int, int] | None:
+    """将喷嘴 snow 编码解码为 (ams_unit_id, 0-based tray_idx)；未绑定哨兵值返回 None。"""
+    if snow is None or snow < 0 or snow >= NOZZLE_UNBOUND_MIN:
+        return None
+    return (snow >> 8, snow & 0xFF)
+
+
+def is_nozzle_unbound(entry: dict[str, Any] | None) -> bool:
+    """判断 P3C Swaptek 喷嘴通道是否明确处于未绑定/空通道状态（snow>=0xFD00 且 stat=0 且 rfid=0）。"""
+    if not entry:
+        return False
+    snow = entry.get("snow")
+    stat = entry.get("stat")
+    rfid = entry.get("rfid")
+    return (
+        snow is not None
+        and (snow >= NOZZLE_UNBOUND_MIN or snow < 0)
+        and stat in (None, 0)
+        and rfid in (None, 0)
+    )
+
+
+def apply_nozzle_crosscheck(
+    slots: list[dict[str, Any]],
+    nozzle_info: dict[int, dict[str, Any]] | None,
+) -> list[dict[str, Any]]:
+    """
+    交叉校验 P3C AMS 3P 槽位与喷嘴端 device.nozzle.info 绑定状态：
+    AMS 3P 无机械微动开关，耗材用完/取出后 ams.tray 会保留旧缓存，但喷嘴端 snow 会立即变为 65023 (rfid=0, stat=0)。
+    仅对存在对应喷嘴通道且明确已解绑的 AMS 3P 槽位清除残留缓存，避免误伤外挂或无独立喷嘴通道的槽位。
+    """
+    if not nozzle_info:
+        return [dict(s) for s in slots]
+
+    bound_snows: set[int] = set()
+    bound_unit_ids: set[int] = set()
+    for entry in nozzle_info.values():
+        decoded = decode_nozzle_snow(entry.get("snow"))
+        if decoded is not None:
+            bound_snows.add(int(entry["snow"]))
+            bound_unit_ids.add(decoded[0])
+
+    cleaned: list[dict[str, Any]] = []
+    for raw_slot in slots:
+        slot = dict(raw_slot)
+        ams_id = str(slot.get("ams_id") or "")
+        slot_id_str = str(slot.get("slot_id") or "")
+        if (
+            not slot.get("is_empty")
+            and ams_id.startswith("AMS-")
+            and ams_id[4:].isdigit()
+            and slot_id_str.isdigit()
+        ):
+            unit_id = int(ams_id[4:])
+            tray_idx = int(slot_id_str) - 1
+            # 仅对 P3C 内置 AMS 3P (unit_id=33) 或已被喷嘴端 snow 绑定的 AMS 单元执行交叉校验
+            if unit_id == 33 or unit_id in bound_unit_ids:
+                expected_snow = (unit_id << 8) | tray_idx
+                paired_nozzle = nozzle_info.get(tray_idx)
+                if expected_snow not in bound_snows and is_nozzle_unbound(paired_nozzle):
+                    slot["is_empty"] = True
+                    slot["tray_uuid"] = None
+                    slot["tag_uid"] = None
+                    slot["material"] = None
+                    slot["sub_brand"] = None
+                    slot["tray_info_idx"] = None
+                    slot["color_hex"] = None
+                    slot["remain_pct"] = None
+        cleaned.append(slot)
+    return cleaned
 
 
 def _to_int(val: Any) -> int | None:
@@ -62,6 +168,7 @@ def extract_ams_payload(
     print_data: dict[str, Any],
     gcode_state: str | None = None,
     last_sync_error: str | None = None,
+    nozzle_info: dict[int, dict[str, Any]] | None = None,
 ) -> dict[str, Any] | None:
     """将拓竹 MQTT print 报文解析为符合 SPEC v1.2 的 /api/ingest/ams-snapshot 请求体。"""
     has_ams_section = any(k in print_data for k in ("ams", "vt_tray", "vir_slot"))
@@ -137,6 +244,9 @@ def extract_ams_payload(
     if not slots:
         return None
 
+    effective_nozzle_info = nozzle_info if nozzle_info is not None else extract_nozzle_info(print_data)
+    checked_slots = apply_nozzle_crosscheck(slots, effective_nozzle_info)
+
     return {
         "printer_serial": printer.serial,
         "printer_name": printer.name,
@@ -144,7 +254,7 @@ def extract_ams_payload(
         "gcode_state": gcode_state or print_data.get("gcode_state"),
         "last_sync_error": last_sync_error,
         "ams_units": ams_units,
-        "slots": slots,
+        "slots": checked_slots,
     }
 
 
@@ -217,8 +327,10 @@ class PrinterMqttWorker:
         self._last_snapshot_sig: str | None = None
         self._last_gcode_state: str | None = None
         self._last_sync_error: str | None = None
+        self._latest_raw_slots: list[dict[str, Any]] = []
         self._latest_slots: list[dict[str, Any]] = []
         self._latest_ams_units: list[dict[str, Any]] = []
+        self._latest_nozzle_info: dict[int, dict[str, Any]] = {}
         self._active_session: ActivePrintSession | None = None
         self._last_tray_now: int | None = None
         self._reported_runouts: set[str] = set()
@@ -273,18 +385,42 @@ class PrinterMqttWorker:
         if gcode_state:
             self._last_gcode_state = str(gcode_state).upper()
 
-        # 1. 解析并同步 AMS 全量快照（变化时才上报防刷屏）
+        # 1. 合并 P3C Swaptek 喷嘴端绑定信息（device.nozzle.info），并与 AMS 槽位交叉校验过滤缓存残留
         prev_slots_lookup = self._slot_index_lookup()
         prev_tray_now = self._last_tray_now
-        snap = extract_ams_payload(
+        prev_nozzle_info = {k: dict(v) for k, v in self._latest_nozzle_info.items()}
+
+        incoming_nozzle_info = extract_nozzle_info(print_data)
+        if incoming_nozzle_info:
+            self._latest_nozzle_info.update(incoming_nozzle_info)
+
+        raw_snap = extract_ams_payload(
             self.printer,
             print_data,
             gcode_state=self._last_gcode_state,
             last_sync_error=self._last_sync_error,
+            nozzle_info={},
         )
+        snap: dict[str, Any] | None = None
+        if raw_snap is not None:
+            self._latest_raw_slots = raw_snap["slots"]
+            self._latest_ams_units = raw_snap["ams_units"]
+            snap = dict(raw_snap)
+            snap["slots"] = apply_nozzle_crosscheck(self._latest_raw_slots, self._latest_nozzle_info)
+        elif incoming_nozzle_info and self._latest_raw_slots and self._latest_ams_units:
+            # 增量报文仅推送了 device.nozzle.info（不含 ams 字段）时，立即用最新喷嘴状态重算槽位
+            snap = {
+                "printer_serial": self.printer.serial,
+                "printer_name": self.printer.name,
+                "printer_model": self.printer.model,
+                "gcode_state": self._last_gcode_state,
+                "last_sync_error": self._last_sync_error,
+                "ams_units": self._latest_ams_units,
+                "slots": apply_nozzle_crosscheck(self._latest_raw_slots, self._latest_nozzle_info),
+            }
+
         if snap is not None:
             self._latest_slots = snap["slots"]
-            self._latest_ams_units = snap["ams_units"]
             sig = self._snapshot_signature(snap)
             if sig != self._last_snapshot_sig:
                 ok, err = self.cloud.post_ams_snapshot(snap)
@@ -297,14 +433,15 @@ class PrinterMqttWorker:
         # 2. 打印任务状态机追踪与结束结算
         self._track_print_lifecycle(print_data, prev_state, self._last_gcode_state)
 
-        # 3. 检测打印中耗材断料告警（HMS 断料码 / print_error / 自动续料耗尽当前槽位）
-        self._detect_filament_runout(print_data, prev_slots_lookup, prev_tray_now)
+        # 3. 检测打印中耗材断料告警（HMS 断料码 / print_error / 自动续料 / P3C 喷嘴端解绑）
+        self._detect_filament_runout(print_data, prev_slots_lookup, prev_tray_now, prev_nozzle_info)
 
     def _detect_filament_runout(
         self,
         print_data: dict[str, Any],
         prev_slots_lookup: dict[int, dict[str, Any]],
         prev_tray_now: int | None,
+        prev_nozzle_info: dict[int, dict[str, Any]] | None = None,
     ) -> None:
         ams_block = print_data.get("ams")
         curr_tray_now = _to_int(ams_block.get("tray_now")) if isinstance(ams_block, dict) else None
