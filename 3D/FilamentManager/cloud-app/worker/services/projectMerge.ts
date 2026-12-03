@@ -1,10 +1,14 @@
 import { round2 } from './amsSync';
 import { cleanProjectName } from './jobIngest';
 
+export const TRASH_RETENTION_DAYS = 7;
+const TRASH_RETENTION_MS = TRASH_RETENTION_DAYS * 24 * 60 * 60 * 1000;
+
 interface ProjectRow {
   id: number;
   name: string;
   cover_thumbnail: string | null;
+  deleted_at: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -51,6 +55,56 @@ export interface MaterialSummaryItem {
   used_g: number;
 }
 
+export function computeTrashExpiresAt(deletedAt: string | null): string | null {
+  if (!deletedAt) return null;
+  const ts = Date.parse(deletedAt);
+  if (Number.isNaN(ts)) return null;
+  return new Date(ts + TRASH_RETENTION_MS).toISOString();
+}
+
+async function hardDeleteProjectIds(db: D1Database, ids: number[]): Promise<number> {
+  if (ids.length === 0) return 0;
+  const placeholders = ids.map(() => '?').join(', ');
+  await db.batch([
+    db
+      .prepare(
+        `DELETE FROM print_job_usages
+         WHERE job_id IN (SELECT id FROM print_jobs WHERE project_id IN (${placeholders}))`,
+      )
+      .bind(...ids),
+    db.prepare(`DELETE FROM print_jobs WHERE project_id IN (${placeholders})`).bind(...ids),
+    db.prepare(`DELETE FROM print_projects WHERE id IN (${placeholders})`).bind(...ids),
+  ]);
+  return ids.length;
+}
+
+/**
+ * 清理回收站中已超过 7 天保留期的打印项目（绝不回补耗材余量）。
+ * 同时由每日 Cron Trigger 与访问项目/回收站接口时惰性触发，双重兜底。
+ */
+export async function purgeExpiredTrashedProjects(
+  db: D1Database,
+  nowDate = new Date(),
+): Promise<number> {
+  const cutoffIso = new Date(nowDate.getTime() - TRASH_RETENTION_MS).toISOString();
+  const expired = await db
+    .prepare('SELECT id FROM print_projects WHERE deleted_at IS NOT NULL AND deleted_at <= ?')
+    .bind(cutoffIso)
+    .all<{ id: number }>();
+  if (expired.results.length === 0) return 0;
+  return hardDeleteProjectIds(
+    db,
+    expired.results.map((row) => row.id),
+  );
+}
+
+export async function countTrashedProjects(db: D1Database): Promise<number> {
+  const row = await db
+    .prepare('SELECT COUNT(*) AS cnt FROM print_projects WHERE deleted_at IS NOT NULL')
+    .first<{ cnt: number }>();
+  return Number(row?.cnt ?? 0);
+}
+
 function aggregateMaterialSummary(usages: UsageJoinRow[]): MaterialSummaryItem[] {
   const map = new Map<string, MaterialSummaryItem>();
   for (const u of usages) {
@@ -93,14 +147,26 @@ export async function refreshProjectCover(db: D1Database, projectId: number): Pr
   return nextCover;
 }
 
-export async function listProjects(db: D1Database) {
+export async function listProjects(db: D1Database, options?: { trashed?: boolean }) {
+  await purgeExpiredTrashedProjects(db);
+  const trashed = Boolean(options?.trashed);
+  const deletedFilter = trashed ? 'IS NOT NULL' : 'IS NULL';
+
   const [projectsRes, jobsRes, usagesRes] = await Promise.all([
-    db.prepare('SELECT * FROM print_projects ORDER BY updated_at DESC, id DESC').all<ProjectRow>(),
+    db
+      .prepare(
+        `SELECT * FROM print_projects
+         WHERE deleted_at ${deletedFilter}
+         ORDER BY ${trashed ? 'deleted_at DESC, id DESC' : 'updated_at DESC, id DESC'}`,
+      )
+      .all<ProjectRow>(),
     db
       .prepare(
         `SELECT j.*, p.name AS printer_name
          FROM print_jobs j
+         JOIN print_projects pr ON pr.id = j.project_id
          JOIN printers p ON p.id = j.printer_id
+         WHERE pr.deleted_at ${deletedFilter}
          ORDER BY j.finished_at DESC, j.id DESC`,
       )
       .all<JobJoinRow>(),
@@ -111,8 +177,10 @@ export async function listProjects(db: D1Database) {
                 u.material_snapshot, u.color_hex_snapshot, u.planned_g, u.used_g
          FROM print_job_usages u
          JOIN print_jobs j ON j.id = u.job_id
+         JOIN print_projects pr ON pr.id = j.project_id
          LEFT JOIN spools sp ON sp.id = u.spool_id
-         LEFT JOIN ams_units au ON au.printer_id = j.printer_id AND au.ams_id = u.ams_id`,
+         LEFT JOIN ams_units au ON au.printer_id = j.printer_id AND au.ams_id = u.ams_id
+         WHERE pr.deleted_at ${deletedFilter}`,
       )
       .all<UsageJoinRow>(),
   ]);
@@ -153,16 +221,25 @@ export async function listProjects(db: D1Database) {
       last_printed_at: lastPrintedAt,
       printer_names: printerNames,
       material_summary: aggregateMaterialSummary(usages),
+      deleted_at: proj.deleted_at,
+      expires_at: computeTrashExpiresAt(proj.deleted_at),
       created_at: proj.created_at,
       updated_at: proj.updated_at,
     };
   });
 
-  projects.sort((a, b) => b.last_printed_at.localeCompare(a.last_printed_at) || b.id - a.id);
+  if (trashed) {
+    projects.sort(
+      (a, b) => (b.deleted_at ?? '').localeCompare(a.deleted_at ?? '') || b.id - a.id,
+    );
+  } else {
+    projects.sort((a, b) => b.last_printed_at.localeCompare(a.last_printed_at) || b.id - a.id);
+  }
   return projects;
 }
 
 export async function getProjectDetail(db: D1Database, projectId: number) {
+  await purgeExpiredTrashedProjects(db);
   const proj = await db
     .prepare('SELECT * FROM print_projects WHERE id = ?')
     .bind(projectId)
@@ -248,9 +325,97 @@ export async function getProjectDetail(db: D1Database, projectId: number) {
     total_duration_sec: jobs.reduce((sum, j) => sum + j.duration_sec, 0),
     material_summary: aggregateMaterialSummary(usagesRes.results),
     jobs,
+    deleted_at: proj.deleted_at,
+    expires_at: computeTrashExpiresAt(proj.deleted_at),
     created_at: proj.created_at,
     updated_at: proj.updated_at,
   };
+}
+
+export async function softDeleteProject(db: D1Database, projectId: number) {
+  const proj = await db
+    .prepare('SELECT id, deleted_at FROM print_projects WHERE id = ?')
+    .bind(projectId)
+    .first<{ id: number; deleted_at: string | null }>();
+  if (!proj) {
+    return { status: 404 as const, body: { error: 'Project not found' } };
+  }
+  if (proj.deleted_at) {
+    return {
+      status: 200 as const,
+      body: {
+        ok: true,
+        id: proj.id,
+        deleted_at: proj.deleted_at,
+        expires_at: computeTrashExpiresAt(proj.deleted_at),
+      },
+    };
+  }
+
+  const now = new Date().toISOString();
+  await db
+    .prepare('UPDATE print_projects SET deleted_at = ?, updated_at = ? WHERE id = ?')
+    .bind(now, now, projectId)
+    .run();
+
+  return {
+    status: 200 as const,
+    body: {
+      ok: true,
+      id: projectId,
+      deleted_at: now,
+      expires_at: computeTrashExpiresAt(now),
+    },
+  };
+}
+
+export async function restoreProject(db: D1Database, projectId: number) {
+  await purgeExpiredTrashedProjects(db);
+  const proj = await db
+    .prepare('SELECT id, deleted_at FROM print_projects WHERE id = ?')
+    .bind(projectId)
+    .first<{ id: number; deleted_at: string | null }>();
+  if (!proj) {
+    return { status: 404 as const, body: { error: 'Project not found or already expired' } };
+  }
+
+  const now = new Date().toISOString();
+  await db
+    .prepare('UPDATE print_projects SET deleted_at = NULL, updated_at = ? WHERE id = ?')
+    .bind(now, projectId)
+    .run();
+
+  return { status: 200 as const, body: { ok: true, id: projectId } };
+}
+
+export async function permanentlyDeleteProject(db: D1Database, projectId: number) {
+  const proj = await db
+    .prepare('SELECT id, deleted_at FROM print_projects WHERE id = ?')
+    .bind(projectId)
+    .first<{ id: number; deleted_at: string | null }>();
+  if (!proj) {
+    return { status: 404 as const, body: { error: 'Project not found' } };
+  }
+  if (!proj.deleted_at) {
+    return {
+      status: 400 as const,
+      body: { error: 'Project must be moved to recycle bin before permanent deletion' },
+    };
+  }
+
+  await hardDeleteProjectIds(db, [projectId]);
+  return { status: 200 as const, body: { ok: true, id: projectId } };
+}
+
+export async function emptyTrash(db: D1Database) {
+  const rows = await db
+    .prepare('SELECT id FROM print_projects WHERE deleted_at IS NOT NULL')
+    .all<{ id: number }>();
+  const deletedCount = await hardDeleteProjectIds(
+    db,
+    rows.results.map((r) => r.id),
+  );
+  return { status: 200 as const, body: { ok: true, deleted_count: deletedCount } };
 }
 
 export async function mergeProjects(db: D1Database, projectIds: number[], targetName: string) {
@@ -261,7 +426,7 @@ export async function mergeProjects(db: D1Database, projectIds: number[], target
 
   const placeholders = uniqueIds.map(() => '?').join(', ');
   const existing = await db
-    .prepare(`SELECT id FROM print_projects WHERE id IN (${placeholders})`)
+    .prepare(`SELECT id FROM print_projects WHERE id IN (${placeholders}) AND deleted_at IS NULL`)
     .bind(...uniqueIds)
     .all<{ id: number }>();
 
@@ -300,7 +465,12 @@ export async function detachJob(
   options: { targetProjectId?: number; newProjectName?: string },
 ) {
   const job = await db
-    .prepare('SELECT id, project_id, plate_name, gcode_file, thumbnail FROM print_jobs WHERE id = ?')
+    .prepare(
+      `SELECT j.id, j.project_id, j.plate_name, j.gcode_file, j.thumbnail, p.deleted_at
+       FROM print_jobs j
+       JOIN print_projects p ON p.id = j.project_id
+       WHERE j.id = ?`,
+    )
     .bind(jobId)
     .first<{
       id: number;
@@ -308,9 +478,10 @@ export async function detachJob(
       plate_name: string;
       gcode_file: string;
       thumbnail: string | null;
+      deleted_at: string | null;
     }>();
 
-  if (!job) {
+  if (!job || job.deleted_at) {
     return { status: 404 as const, body: { error: 'Print job not found' } };
   }
 
@@ -329,7 +500,7 @@ export async function detachJob(
       return { status: 400 as const, body: { error: 'Job is already in target project' } };
     }
     const targetExists = await db
-      .prepare('SELECT id FROM print_projects WHERE id = ?')
+      .prepare('SELECT id FROM print_projects WHERE id = ? AND deleted_at IS NULL')
       .bind(options.targetProjectId)
       .first();
     if (!targetExists) {
@@ -440,75 +611,59 @@ export async function updateJobUsageWeight(
   };
 }
 
-export async function deleteJob(db: D1Database, jobId: number, refundWeight: boolean) {
+/**
+ * 删除单盘打印记录（绝不退回耗材库存余量）。
+ * - 若该分盘为所属项目的唯一记录：直接将整个项目移入回收站（保留分盘数据，以便 7 天内随时恢复）；
+ * - 若所属项目还有其他分盘：仅移除该分盘并刷新项目封面图。
+ */
+export async function deleteJob(db: D1Database, jobId: number) {
   const job = await db
-    .prepare('SELECT id, project_id FROM print_jobs WHERE id = ?')
+    .prepare(
+      `SELECT j.id, j.project_id, p.deleted_at
+       FROM print_jobs j
+       JOIN print_projects p ON p.id = j.project_id
+       WHERE j.id = ?`,
+    )
     .bind(jobId)
-    .first<{ id: number; project_id: number }>();
-  if (!job) {
+    .first<{ id: number; project_id: number; deleted_at: string | null }>();
+  if (!job || job.deleted_at) {
     return { status: 404 as const, body: { error: 'Print job not found' } };
   }
 
-  const now = new Date().toISOString();
-  const stmts: D1PreparedStatement[] = [];
-
-  if (refundWeight) {
-    const usages = await db
-      .prepare('SELECT spool_id, used_g FROM print_job_usages WHERE job_id = ? AND spool_id IS NOT NULL')
-      .bind(jobId)
-      .all<{ spool_id: number; used_g: number }>();
-
-    const refundBySpool = new Map<number, number>();
-    for (const u of usages.results) {
-      if (u.used_g > 0) {
-        refundBySpool.set(u.spool_id, round2((refundBySpool.get(u.spool_id) ?? 0) + u.used_g));
-      }
-    }
-
-    for (const [spoolId, refundG] of refundBySpool.entries()) {
-      const spool = await db
-        .prepare('SELECT remaining_weight_g FROM spools WHERE id = ?')
-        .bind(spoolId)
-        .first<{ remaining_weight_g: number }>();
-      if (!spool) continue;
-
-      const afterWeight = round2(spool.remaining_weight_g + refundG);
-      stmts.push(
-        db
-          .prepare('UPDATE spools SET remaining_weight_g = ?, updated_at = ? WHERE id = ?')
-          .bind(afterWeight, now, spoolId),
-        db
-          .prepare(
-            `INSERT INTO spool_weight_logs (spool_id, delta_g, after_weight_g, reason, ref_job_id, created_at)
-             VALUES (?, ?, ?, 'job_edit', ?, ?)`,
-          )
-          .bind(spoolId, refundG, afterWeight, jobId, now),
-      );
-    }
-  }
-
-  stmts.push(db.prepare('DELETE FROM print_jobs WHERE id = ?').bind(jobId));
-  await db.batch(stmts);
-
-  // 检查所属项目是否为空：空则删除，非空则重算封面图
-  const remaining = await db
+  const siblingRow = await db
     .prepare('SELECT COUNT(*) AS cnt FROM print_jobs WHERE project_id = ?')
     .bind(job.project_id)
     .first<{ cnt: number }>();
+  const siblingCount = Number(siblingRow?.cnt ?? 0);
 
-  let projectDeleted = false;
-  if (Number(remaining?.cnt ?? 0) === 0) {
-    await db.prepare('DELETE FROM print_projects WHERE id = ?').bind(job.project_id).run();
-    projectDeleted = true;
-  } else {
-    await refreshProjectCover(db, job.project_id);
+  if (siblingCount <= 1) {
+    const now = new Date().toISOString();
+    await db
+      .prepare('UPDATE print_projects SET deleted_at = ?, updated_at = ? WHERE id = ?')
+      .bind(now, now, job.project_id)
+      .run();
+    return {
+      status: 200 as const,
+      body: {
+        ok: true,
+        project_deleted: true,
+        moved_to_trash: true,
+      },
+    };
   }
+
+  await db.batch([
+    db.prepare('DELETE FROM print_job_usages WHERE job_id = ?').bind(jobId),
+    db.prepare('DELETE FROM print_jobs WHERE id = ?').bind(jobId),
+  ]);
+  await refreshProjectCover(db, job.project_id);
 
   return {
     status: 200 as const,
     body: {
       ok: true,
-      project_deleted: projectDeleted,
+      project_deleted: false,
+      moved_to_trash: false,
     },
   };
 }

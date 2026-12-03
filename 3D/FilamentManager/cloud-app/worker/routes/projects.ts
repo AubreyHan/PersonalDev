@@ -2,11 +2,16 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import { requireUserAuth } from '../middleware/auth';
 import {
+  countTrashedProjects,
   deleteJob,
   detachJob,
+  emptyTrash,
   getProjectDetail,
   listProjects,
   mergeProjects,
+  permanentlyDeleteProject,
+  restoreProject,
+  softDeleteProject,
   updateJobUsageWeight,
 } from '../services/projectMerge';
 import type { AppEnv } from '../types';
@@ -36,8 +41,19 @@ export const projectsRoutes = new Hono<AppEnv>();
 projectsRoutes.use('*', requireUserAuth);
 
 projectsRoutes.get('/', async (c) => {
-  const projects = await listProjects(c.env.DB);
+  const projects = await listProjects(c.env.DB, { trashed: false });
+  const trashCount = await countTrashedProjects(c.env.DB);
+  return c.json({ projects, trash_count: trashCount });
+});
+
+projectsRoutes.get('/trash', async (c) => {
+  const projects = await listProjects(c.env.DB, { trashed: true });
   return c.json({ projects });
+});
+
+projectsRoutes.delete('/trash', async (c) => {
+  const result = await emptyTrash(c.env.DB);
+  return c.json(result.body, result.status);
 });
 
 projectsRoutes.post('/merge', async (c) => {
@@ -73,7 +89,9 @@ projectsRoutes.patch('/:id', async (c) => {
     return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid name' }, 400);
   }
 
-  const existing = await c.env.DB.prepare('SELECT id FROM print_projects WHERE id = ?')
+  const existing = await c.env.DB.prepare(
+    'SELECT id FROM print_projects WHERE id = ? AND deleted_at IS NULL',
+  )
     .bind(id)
     .first();
   if (!existing) {
@@ -86,6 +104,33 @@ projectsRoutes.patch('/:id', async (c) => {
     .run();
 
   return c.json({ ok: true, id, name: parsed.data.name });
+});
+
+projectsRoutes.delete('/:id', async (c) => {
+  const id = Number(c.req.param('id'));
+  if (!Number.isInteger(id) || id <= 0) {
+    return c.json({ error: 'Invalid project id' }, 400);
+  }
+  const result = await softDeleteProject(c.env.DB, id);
+  return c.json(result.body, result.status);
+});
+
+projectsRoutes.post('/:id/restore', async (c) => {
+  const id = Number(c.req.param('id'));
+  if (!Number.isInteger(id) || id <= 0) {
+    return c.json({ error: 'Invalid project id' }, 400);
+  }
+  const result = await restoreProject(c.env.DB, id);
+  return c.json(result.body, result.status);
+});
+
+projectsRoutes.delete('/:id/permanent', async (c) => {
+  const id = Number(c.req.param('id'));
+  if (!Number.isInteger(id) || id <= 0) {
+    return c.json({ error: 'Invalid project id' }, 400);
+  }
+  const result = await permanentlyDeleteProject(c.env.DB, id);
+  return c.json(result.body, result.status);
 });
 
 export const jobsRoutes = new Hono<AppEnv>();
@@ -128,8 +173,6 @@ jobsRoutes.delete('/:jobId', async (c) => {
   if (!Number.isInteger(jobId) || jobId <= 0) {
     return c.json({ error: 'Invalid job id' }, 400);
   }
-  const refundParam = c.req.query('refund_weight');
-  const refundWeight = refundParam === '1' || refundParam === 'true';
-  const result = await deleteJob(c.env.DB, jobId, refundWeight);
+  const result = await deleteJob(c.env.DB, jobId);
   return c.json(result.body, result.status);
 });

@@ -4,7 +4,8 @@ import { ingestRoutes } from './routes/ingest';
 import { printersRoutes } from './routes/printers';
 import { jobsRoutes, projectsRoutes } from './routes/projects';
 import { spoolsRoutes } from './routes/spools';
-import type { AppEnv } from './types';
+import { purgeExpiredTrashedProjects } from './services/projectMerge';
+import type { AppEnv, Env } from './types';
 
 export const app = new Hono<AppEnv>();
 
@@ -33,4 +34,9 @@ app.all('*', async (c) => {
   return c.json({ error: 'Not Found' }, 404);
 });
 
-export default app;
+export default {
+  fetch: app.fetch,
+  async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext) {
+    ctx.waitUntil(purgeExpiredTrashedProjects(env.DB));
+  },
+};
