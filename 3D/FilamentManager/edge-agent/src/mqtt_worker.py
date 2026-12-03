@@ -160,7 +160,7 @@ class ActivePrintSession:
     active_tray_indices: set[int] = field(default_factory=set)
 
 
-FtpsLoader = Callable[[str, str, str, int], bytes]
+FtpsLoader = Callable[..., bytes]
 
 
 class PrinterMqttWorker:
@@ -181,8 +181,11 @@ class PrinterMqttWorker:
         self.pushall_interval_sec = pushall_interval_sec
         self.debug_dump_raw = debug_dump_raw
         self._ftps_loader = ftps_loader or (
-            lambda ip, code, gfile, port: download_3mf_via_ftps(ip, code, gfile, port=port)
+            lambda ip, code, gfile, port, subtask_name="": download_3mf_via_ftps(
+                ip, code, gfile, port=port, subtask_name=subtask_name
+            )
         )
+        self._custom_ftps_loader = ftps_loader is not None
 
         self._client: mqtt.Client | None = None
         self._connected = False
@@ -368,14 +371,23 @@ class PrinterMqttWorker:
         plate_name = sess.plate_name
 
         # 1. 优先通过局域网 FTPS 读取 .3mf 精确克数与缩略图
-        if self.printer.ftps_enabled and sess.gcode_file:
+        if self.printer.ftps_enabled and (sess.gcode_file or sess.plate_name):
             try:
-                raw_3mf = self._ftps_loader(
-                    self.printer.ip,
-                    self.printer.access_code,
-                    sess.gcode_file,
-                    self.printer.ftps_port,
-                )
+                if self._custom_ftps_loader:
+                    raw_3mf = self._ftps_loader(
+                        self.printer.ip,
+                        self.printer.access_code,
+                        sess.gcode_file,
+                        self.printer.ftps_port,
+                    )
+                else:
+                    raw_3mf = self._ftps_loader(
+                        self.printer.ip,
+                        self.printer.access_code,
+                        sess.gcode_file,
+                        self.printer.ftps_port,
+                        subtask_name=sess.plate_name,
+                    )
                 parsed = parse_3mf_bytes(raw_3mf, gcode_file=sess.gcode_file, fallback_plate_name=plate_name)
                 thumbnail = parsed.thumbnail_data_url
                 if parsed.plate_name:

@@ -6,7 +6,12 @@ import zipfile
 
 from PIL import Image, ImageDraw
 
-from ftps_parser import MAX_THUMBNAIL_BYTES, compress_thumbnail_to_webp_data_url, parse_3mf_bytes
+from ftps_parser import (
+    MAX_THUMBNAIL_BYTES,
+    build_3mf_candidate_paths,
+    compress_thumbnail_to_webp_data_url,
+    parse_3mf_bytes,
+)
 
 
 def _make_sample_png(width: int = 800, height: int = 800) -> bytes:
@@ -79,3 +84,14 @@ def test_parse_3mf_selects_plate2_by_filename():
 
 def test_compress_thumbnail_handles_corrupt_bytes_gracefully():
     assert compress_thumbnail_to_webp_data_url(b"not-a-valid-png") is None
+
+
+def test_build_3mf_candidate_paths_prioritizes_subtask_name_over_plate_gcode():
+    paths = build_3mf_candidate_paths(
+        gcode_file="/data/Metadata/plate_1.gcode",
+        subtask_name="plate4_base_back_right",
+    )
+    assert paths[0] == "/cache/plate4_base_back_right.3mf"
+    assert "/cache/plate4_base_back_right.gcode.3mf" in paths
+    assert "/plate4_base_back_right.3mf" in paths
+    assert "/data/Metadata/plate_1.3mf" in paths

@@ -264,7 +264,11 @@ export function SpoolsPage({ spools, printers, onRefresh, onToast }: SpoolsPageP
                                       </div>
                                       <div className="truncate text-[11px] text-slate-500">
                                         {slot.spool
-                                          ? `${slot.spool.spool_code} · ${Math.round(slot.spool.remaining_weight_g)}g`
+                                          ? `${slot.spool.spool_code} · ${Math.round(slot.spool.remaining_weight_g)}g${
+                                              slot.remain_pct !== null && slot.remain_pct >= 0
+                                                ? ` · AMS ${slot.remain_pct}%`
+                                                : ''
+                                            }`
                                           : '点击绑定非拓竹'}
                                       </div>
                                     </div>
@@ -407,14 +411,24 @@ export function SpoolsPage({ spools, printers, onRefresh, onToast }: SpoolsPageP
 
                 {/* 余量进度条 */}
                 <div className="mt-3 w-full">
-                  <div className="mb-1 flex items-center justify-between text-xs">
+                  <div className="mb-1 flex items-center justify-between gap-2 text-xs">
                     <span className="font-semibold text-slate-900">
                       {Math.round(sp.remaining_weight_g)}g
                       <span className="ml-1 font-normal text-slate-400">
                         / {Math.round(sp.initial_weight_g)}g
                       </span>
                     </span>
-                    <span className="text-slate-500">{pct}%</span>
+                    <div className="flex items-center gap-1.5">
+                      {sp.ams_remain_pct !== null && (
+                        <span
+                          className="rounded bg-sky-50 px-1.5 py-0.5 text-[11px] font-medium text-sky-700"
+                          title={`AMS 估算约 ${sp.ams_est_g ?? '-'}g`}
+                        >
+                          AMS {sp.ams_remain_pct}%
+                        </span>
+                      )}
+                      <span className="font-medium text-slate-500">{pct}%</span>
+                    </div>
                   </div>
                   <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100">
                     <div

@@ -230,24 +230,49 @@ def parse_3mf_bytes(
         )
 
 
+def build_3mf_candidate_paths(gcode_file: str, subtask_name: str = "") -> list[str]:
+    """
+    构造拓竹打印机 FTPS 上的 .3mf 候选路径：
+    拓竹 MQTT 的 gcode_file 常为 /data/Metadata/plate_1.gcode，
+    真实 .3mf 文件名通常位于 /cache/<subtask_name>.3mf 或 /<subtask_name>.3mf。
+    """
+    candidates: list[str] = []
+
+    def add(p: str) -> None:
+        if p and p not in candidates:
+            candidates.append(p)
+
+    clean_sub = (subtask_name or "").strip()
+    if clean_sub:
+        base_sub = PurePosixPath(clean_sub).name
+        stem = re.sub(r"(\.gcode)?\.3mf$", "", base_sub, flags=re.IGNORECASE).strip()
+        if stem:
+            for d in ("/cache", "", "/model"):
+                prefix = f"{d}/" if d else "/"
+                add(f"{prefix}{stem}.3mf")
+                add(f"{prefix}{stem}.gcode.3mf")
+
+    cleaned = (gcode_file or "").strip()
+    if cleaned:
+        basename = PurePosixPath(cleaned).name
+        for p in (cleaned, f"/cache/{basename}", f"/{basename}", f"/model/{basename}"):
+            if p.endswith(".gcode"):
+                add(p[: -len(".gcode")] + ".3mf")
+            add(p)
+
+    return candidates
+
+
 def download_3mf_via_ftps(
     ip: str,
     access_code: str,
     gcode_file: str,
     port: int = 990,
     timeout: float = 20.0,
+    subtask_name: str = "",
 ) -> bytes:
     """通过打印机局域网隐式 FTPS (990) 只读下载对应 .3mf 至内存 BytesIO。"""
-    cleaned = gcode_file.strip()
-    basename = PurePosixPath(cleaned).name
-    candidates = []
-    for p in (cleaned, f"/cache/{basename}", f"/{basename}", f"/model/{basename}"):
-        if p and p not in candidates:
-            candidates.append(p)
-        if p.endswith(".gcode"):
-            alt = p[: -len(".gcode")] + ".3mf"
-            if alt not in candidates:
-                candidates.append(alt)
+    candidates = build_3mf_candidate_paths(gcode_file, subtask_name=subtask_name)
 
     ftp = ImplicitFTPTLS()
     ftp.connect(host=ip, port=port, timeout=timeout)
@@ -255,7 +280,9 @@ def download_3mf_via_ftps(
         ftp.login(user="bblp", passwd=access_code)
         ftp.prot_p()
         last_err: Exception | None = None
-        for remote_path in candidates:
+
+        def try_retrieve(remote_path: str) -> bytes | None:
+            nonlocal last_err
             buf = io.BytesIO()
             try:
                 ftp.retrbinary(f"RETR {remote_path}", buf.write)
@@ -264,7 +291,29 @@ def download_3mf_via_ftps(
                     return raw
             except Exception as exc:
                 last_err = exc
-                continue
+            return None
+
+        for remote_path in candidates:
+            raw = try_retrieve(remote_path)
+            if raw is not None:
+                return raw
+
+        # 兜底：列举 /cache 与 / 目录，按 subtask_name 模糊匹配 .3mf 文件
+        stem = re.sub(r"(\.gcode)?\.3mf$", "", PurePosixPath((subtask_name or "").strip()).name, flags=re.IGNORECASE).lower()
+        if stem:
+            for directory in ("/cache", "/"):
+                try:
+                    entries = ftp.nlst(directory)
+                except Exception:
+                    continue
+                for entry in entries:
+                    name_lower = PurePosixPath(entry).name.lower()
+                    if name_lower.endswith(".3mf") and stem in name_lower:
+                        full_path = entry if entry.startswith("/") else f"{directory.rstrip('/')}/{entry}"
+                        raw = try_retrieve(full_path)
+                        if raw is not None:
+                            return raw
+
         raise FileNotFoundError(f"未能通过 FTPS 读取有效 .3mf ({candidates}): {last_err}")
     finally:
         try:
