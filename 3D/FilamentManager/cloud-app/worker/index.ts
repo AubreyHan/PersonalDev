@@ -10,7 +10,7 @@ export const app = new Hono<AppEnv>();
 
 // 公开健康检查
 app.get('/api/health', (c) => {
-  return c.json({ ok: true, service: 'filament-manager', phase: 3 });
+  return c.json({ ok: true, service: 'filament-manager', phase: 4 });
 });
 
 // 鉴权路由
