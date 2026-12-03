@@ -15,6 +15,7 @@ export interface Spool {
   diameter_mm: number;
   spool_type: 'spooled' | 'refill';
   tare_weight_g: number | null;
+  nominal_weight_g: number;
   initial_weight_g: number;
   remaining_weight_g: number;
   weight_needs_verify: number;
@@ -85,6 +86,7 @@ export interface AmsSlot {
     color_name: string;
     color_hex: string;
     remaining_weight_g: number;
+    nominal_weight_g: number | null;
     initial_weight_g: number;
     status: SpoolStatus;
   } | null;

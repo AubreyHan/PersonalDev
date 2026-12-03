@@ -7,27 +7,17 @@ import {
   Droplets,
   Link2,
   Plus,
-  RotateCcw,
-  Scale,
   Search,
   Thermometer,
-  Trash2,
 } from 'lucide-react';
-import {
-  api,
-  type AmsSlot,
-  type Printer,
-  type Spool,
-  type SpoolRecentJob,
-  type WeightLog,
-} from '../api/client';
+import { api, type AmsSlot, type Printer, type Spool } from '../api/client';
+import { SpoolDetailModal } from '../components/SpoolDetailModal';
 import { Modal, SpoolSwatch, StatusBadge } from '../components/SpoolSwatch';
 import {
   COMMON_BRANDS,
   COMMON_COLORS,
   formatDateTime,
   MATERIAL_PRESETS,
-  WEIGHT_REASON_LABEL,
 } from '../constants/presets';
 
 interface SpoolsPageProps {
@@ -48,16 +38,18 @@ export function SpoolsPage({ spools, printers, onRefresh, onToast }: SpoolsPageP
   const [bindTarget, setBindTarget] = useState<{ printer: Printer; amsName: string; slot: AmsSlot } | null>(null);
   const [detailSpoolId, setDetailSpoolId] = useState<number | null>(null);
 
+  // 现有库存页严格排除已物理用完的耗材（status === 'empty' 归档在独立「已用完」页）
+  const activeSpools = useMemo(() => spools.filter((s) => s.status !== 'empty'), [spools]);
+
   const materials = useMemo(() => {
     const set = new Set<string>();
-    spools.forEach((s) => set.add(s.material));
+    activeSpools.forEach((s) => set.add(s.material));
     return Array.from(set).sort();
-  }, [spools]);
+  }, [activeSpools]);
 
   const filteredSpools = useMemo(() => {
-    return spools.filter((s) => {
-      if (statusFilter === 'active' && s.status === 'empty') return false;
-      if (statusFilter !== 'all' && statusFilter !== 'active' && s.status !== statusFilter) return false;
+    return activeSpools.filter((s) => {
+      if (statusFilter !== 'active' && s.status !== statusFilter) return false;
       if (materialFilter && s.material !== materialFilter) return false;
       if (search.trim()) {
         const q = search.trim().toLowerCase();
@@ -66,19 +58,18 @@ export function SpoolsPage({ spools, printers, onRefresh, onToast }: SpoolsPageP
       }
       return true;
     });
-  }, [spools, statusFilter, materialFilter, search]);
+  }, [activeSpools, statusFilter, materialFilter, search]);
 
   const stats = useMemo(() => {
-    const active = spools.filter((s) => s.status !== 'empty');
-    const inUse = active.filter((s) => s.status === 'in_use').length;
-    const totalRemaining = active.reduce((acc, s) => acc + s.remaining_weight_g, 0);
-    const driftCount = active.filter((s) => s.weight_drift_warning).length;
-    return { activeCount: active.length, inUse, totalRemaining, driftCount };
-  }, [spools]);
+    const inUse = activeSpools.filter((s) => s.status === 'in_use').length;
+    const totalRemaining = activeSpools.reduce((acc, s) => acc + Math.max(0, s.remaining_weight_g), 0);
+    const driftCount = activeSpools.filter((s) => s.weight_drift_warning).length;
+    return { activeCount: activeSpools.length, inUse, totalRemaining, driftCount };
+  }, [activeSpools]);
 
   const bindableNonOfficialSpools = useMemo(
-    () => spools.filter((s) => s.status !== 'empty' && s.is_official === 0),
-    [spools],
+    () => activeSpools.filter((s) => s.is_official === 0),
+    [activeSpools],
   );
 
   async function handleBindSlot(spoolId: number | null) {
@@ -255,8 +246,10 @@ export function SpoolsPage({ spools, printers, onRefresh, onToast }: SpoolsPageP
                                     <SpoolSwatch
                                       colorHex={slot.spool?.color_hex ?? slot.raw_color_hex}
                                       percent={
-                                        slot.spool && slot.spool.initial_weight_g > 0
-                                          ? (slot.spool.remaining_weight_g / slot.spool.initial_weight_g) * 100
+                                        slot.spool
+                                          ? (slot.spool.remaining_weight_g /
+                                              (slot.spool.nominal_weight_g || slot.spool.initial_weight_g || 1000)) *
+                                            100
                                           : slot.remain_pct !== null && slot.remain_pct >= 0
                                             ? slot.remain_pct
                                             : 100
@@ -304,8 +297,6 @@ export function SpoolsPage({ spools, printers, onRefresh, onToast }: SpoolsPageP
             { key: 'in_use', label: '使用中' },
             { key: 'opened', label: '已拆封' },
             { key: 'unopened', label: '未拆封' },
-            { key: 'empty', label: '已用完' },
-            { key: 'all', label: '全部' },
           ].map((tab) => (
             <button
               key={tab.key}
@@ -366,10 +357,8 @@ export function SpoolsPage({ spools, printers, onRefresh, onToast }: SpoolsPageP
       ) : (
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {filteredSpools.map((sp) => {
-            const pct =
-              sp.initial_weight_g > 0
-                ? Math.min(100, Math.max(0, Math.round((sp.remaining_weight_g / sp.initial_weight_g) * 100)))
-                : 0;
+            const nominalBase = sp.nominal_weight_g > 0 ? sp.nominal_weight_g : 1000;
+            const pct = Math.min(100, Math.max(0, Math.round((sp.remaining_weight_g / nominalBase) * 100)));
             const locText =
               sp.loc_printer !== '无'
                 ? `${sp.loc_printer} / ${sp.loc_ams} / 槽位${sp.loc_slot}`
@@ -432,7 +421,7 @@ export function SpoolsPage({ spools, printers, onRefresh, onToast }: SpoolsPageP
                     >
                       {Math.round(sp.remaining_weight_g)}g
                       <span className="ml-1 font-normal text-slate-400">
-                        / {Math.round(sp.initial_weight_g)}g
+                        / {Math.round(nominalBase)}g
                       </span>
                       {sp.remaining_weight_g < 0 && (
                         <span className="ml-1.5 rounded bg-rose-50 px-1 py-0.5 text-[10px] font-medium text-rose-600 ring-1 ring-rose-200">
@@ -540,9 +529,7 @@ export function SpoolsPage({ spools, printers, onRefresh, onToast }: SpoolsPageP
                         <SpoolSwatch
                           colorHex={sp.color_hex}
                           percent={
-                            sp.initial_weight_g > 0
-                              ? (sp.remaining_weight_g / sp.initial_weight_g) * 100
-                              : 100
+                            (sp.remaining_weight_g / (sp.nominal_weight_g || 1000)) * 100
                           }
                           isNegative={sp.remaining_weight_g < 0}
                           size="sm"
