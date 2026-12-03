@@ -13,14 +13,15 @@
 ## 执行步骤（请按顺序执行）
 
 1. **定位 ESXi 上现有的 `edge-agent` 目录**（包含 `docker-compose.yml`、`config.yaml` 和 `src/` 目录，通常位于宿主机或 Linux VM 的 `FilamentManager/edge-agent` 或 `/opt/filament-edge-agent`）。
-2. **完整覆盖以下两个文件**（使用本文档第 2、3 节的完整源码，**不要修改 `config.yaml` 或 `docker-compose.yml`**）：
+2. **完整覆盖以下两个文件**（使用本文档第 2、3 节的完整源码，保留末尾换行，**不要修改 `config.yaml` 或 `docker-compose.yml`**）：
    - `src/ftps_parser.py`（SHA-256: `f58ea5be3268a929266053977102e34225adb14de0367dbc5d7a38c9cb0c4bc3`）
    - `src/mqtt_worker.py`（SHA-256: `d1e2e57a0ff195b8ebe89ffe2537c52e0fa623d15f6f260863108b08de9f3cf4`）
-3. **校验文件完整性**（可选但推荐）：
+3. **校验语法与文件完整性**（可选但推荐）：
    ```bash
+   python3 -m py_compile src/ftps_parser.py src/mqtt_worker.py
    sha256sum src/ftps_parser.py src/mqtt_worker.py
    ```
-   确认与上方 SHA-256 一致。
+   确认语法无误且与上方 SHA-256 一致。
 4. **重新构建并重启 Docker 容器**：
    ```bash
    docker compose up -d --build
