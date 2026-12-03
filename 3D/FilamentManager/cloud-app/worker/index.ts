@@ -1,38 +1,32 @@
 import { Hono } from 'hono';
-import { requireIngestAuth, requireUserAuth } from './middleware/auth';
+import { requireUserAuth } from './middleware/auth';
 import { authRoutes } from './routes/auth';
+import { ingestRoutes } from './routes/ingest';
+import { printersRoutes } from './routes/printers';
+import { spoolsRoutes } from './routes/spools';
 import type { AppEnv } from './types';
 
 export const app = new Hono<AppEnv>();
 
 // 公开健康检查
 app.get('/api/health', (c) => {
-  return c.json({ ok: true, service: 'filament-manager', phase: 1 });
+  return c.json({ ok: true, service: 'filament-manager', phase: 2 });
 });
 
 // 鉴权路由
 app.route('/api/auth', authRoutes);
 
-// 边缘采集路由：统一强制校验 Bearer Token（具体业务逻辑在 Phase 2 / 3 实现）
-const ingestPlaceholder = new Hono<AppEnv>();
-ingestPlaceholder.use('*', requireIngestAuth);
-ingestPlaceholder.post('/ams-snapshot', (c) => c.json({ error: 'Not implemented (Phase 2)' }, 501));
-ingestPlaceholder.post('/heartbeat', (c) => c.json({ error: 'Not implemented (Phase 2)' }, 501));
-ingestPlaceholder.post('/rfid-scan', (c) => c.json({ error: 'Not implemented (Phase 2)' }, 501));
-ingestPlaceholder.post('/print-job', (c) => c.json({ error: 'Not implemented (Phase 3)' }, 501));
-app.route('/api/ingest', ingestPlaceholder);
+// 边缘采集路由（Bearer Token 鉴权）
+app.route('/api/ingest', ingestRoutes);
 
-// PWA 业务路由：统一强制校验登录 Cookie（具体业务逻辑在 Phase 2 / 3 实现）
-app.use('/api/spools/*', requireUserAuth);
-app.use('/api/spools', requireUserAuth);
-app.use('/api/printers/*', requireUserAuth);
-app.use('/api/printers', requireUserAuth);
+// PWA 业务路由（Cookie JWT 鉴权）
+app.route('/api/spools', spoolsRoutes);
+app.route('/api/printers', printersRoutes);
+
+// Phase 3 打印项目占位路由
 app.use('/api/projects/*', requireUserAuth);
 app.use('/api/projects', requireUserAuth);
 app.use('/api/jobs/*', requireUserAuth);
-
-app.get('/api/spools', (c) => c.json({ error: 'Not implemented (Phase 2)' }, 501));
-app.get('/api/printers', (c) => c.json({ error: 'Not implemented (Phase 2)' }, 501));
 app.get('/api/projects', (c) => c.json({ error: 'Not implemented (Phase 3)' }, 501));
 
 export default app;
