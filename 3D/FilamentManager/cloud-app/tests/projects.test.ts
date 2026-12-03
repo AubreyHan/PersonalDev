@@ -262,4 +262,164 @@ describe('Phase 3.2: Print Projects Aggregation, Rename, Merge, Detach & Cover R
     });
     expect(badDetach.status).toBe(400);
   });
+
+  it('soft-deletes projects to recycle bin without refunding filament, supports restore/permanent delete/empty trash, and auto-purges after 7 days', async () => {
+    await postIngest('/ams-snapshot', {
+      printer_serial: PRINTER_SERIAL,
+      printer_name: 'P3C',
+      ams_units: [{ ams_id: 'AMS-0', slot_count: 7 }],
+      slots: [
+        {
+          ams_id: 'AMS-0',
+          slot_id: '1',
+          is_empty: false,
+          tray_uuid: UUID_BLACK,
+          material: 'PETG',
+          color_hex: '000000FF',
+          tray_weight_g: 1000,
+          remain_pct: 100,
+        },
+      ],
+    });
+
+    const p1 = (await (
+      await postIngest('/print-job', {
+        printer_serial: PRINTER_SERIAL,
+        dedup_key: `${PRINTER_SERIAL}:trash-1`,
+        plate_name: 'Project_Alpha',
+        status: 'finished',
+        progress_pct: 100,
+        duration_sec: 600,
+        usage_source: '3mf',
+        finished_at: '2026-12-03T10:00:00Z',
+        usages: [
+          { ams_id: 'AMS-0', slot_id: '1', tray_uuid: UUID_BLACK, material: 'PETG', color_hex: '000000FF', planned_g: 50 },
+        ],
+      })
+    ).json()) as { project_id: number; job_id: number };
+
+    const p2 = (await (
+      await postIngest('/print-job', {
+        printer_serial: PRINTER_SERIAL,
+        dedup_key: `${PRINTER_SERIAL}:trash-2`,
+        plate_name: 'Project_Beta',
+        status: 'finished',
+        progress_pct: 100,
+        duration_sec: 900,
+        usage_source: '3mf',
+        finished_at: '2026-12-03T11:00:00Z',
+        usages: [
+          { ams_id: 'AMS-0', slot_id: '1', tray_uuid: UUID_BLACK, material: 'PETG', color_hex: '000000FF', planned_g: 30 },
+        ],
+      })
+    ).json()) as { project_id: number; job_id: number };
+
+    // Remaining spool weight after 50g + 30g = 920g
+    const beforeDeleteSpool = await env.DB.prepare(
+      'SELECT remaining_weight_g FROM spools WHERE tray_uuid = ?',
+    )
+      .bind(UUID_BLACK)
+      .first<{ remaining_weight_g: number }>();
+    expect(beforeDeleteSpool?.remaining_weight_g).toBe(920);
+
+    // 1. Soft-delete Project_Alpha -> moves to recycle bin, spool stays 920g
+    const delRes = await SELF.fetch(`https://example.com/api/projects/${p1.project_id}`, {
+      method: 'DELETE',
+      headers: { cookie },
+    });
+    expect(delRes.status).toBe(200);
+    const delBody = (await delRes.json()) as { ok: boolean; deleted_at: string; expires_at: string };
+    expect(delBody.ok).toBe(true);
+    expect(delBody.deleted_at).toBeTruthy();
+    expect(delBody.expires_at).toBeTruthy();
+
+    const activeList = (await (
+      await SELF.fetch('https://example.com/api/projects', { headers: { cookie } })
+    ).json()) as { projects: Array<{ id: number }>; trash_count: number };
+    expect(activeList.projects.map((x) => x.id)).toEqual([p2.project_id]);
+    expect(activeList.trash_count).toBe(1);
+
+    const trashList = (await (
+      await SELF.fetch('https://example.com/api/projects/trash', { headers: { cookie } })
+    ).json()) as { projects: Array<{ id: number; deleted_at: string | null }> };
+    expect(trashList.projects.map((x) => x.id)).toEqual([p1.project_id]);
+
+    // Spool weight MUST remain 920g (never refunded)
+    const afterSoftDeleteSpool = await env.DB.prepare(
+      'SELECT remaining_weight_g FROM spools WHERE tray_uuid = ?',
+    )
+      .bind(UUID_BLACK)
+      .first<{ remaining_weight_g: number }>();
+    expect(afterSoftDeleteSpool?.remaining_weight_g).toBe(920);
+
+    // 2. Restore Project_Alpha -> back to active list with job intact
+    const restoreRes = await SELF.fetch(
+      `https://example.com/api/projects/${p1.project_id}/restore`,
+      { method: 'POST', headers: { cookie } },
+    );
+    expect(restoreRes.status).toBe(200);
+
+    const afterRestoreList = (await (
+      await SELF.fetch('https://example.com/api/projects', { headers: { cookie } })
+    ).json()) as { projects: Array<{ id: number }>; trash_count: number };
+    expect(afterRestoreList.projects.length).toBe(2);
+    expect(afterRestoreList.trash_count).toBe(0);
+
+    // 3. Soft-delete both, backdate Project_Alpha by 8 days and Project_Beta by 2 days -> auto-purge removes ONLY Alpha
+    await SELF.fetch(`https://example.com/api/projects/${p1.project_id}`, {
+      method: 'DELETE',
+      headers: { cookie },
+    });
+    await SELF.fetch(`https://example.com/api/projects/${p2.project_id}`, {
+      method: 'DELETE',
+      headers: { cookie },
+    });
+
+    const eightDaysAgo = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000).toISOString();
+    const twoDaysAgo = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString();
+    await env.DB.batch([
+      env.DB.prepare('UPDATE print_projects SET deleted_at = ? WHERE id = ?').bind(
+        eightDaysAgo,
+        p1.project_id,
+      ),
+      env.DB.prepare('UPDATE print_projects SET deleted_at = ? WHERE id = ?').bind(
+        twoDaysAgo,
+        p2.project_id,
+      ),
+    ]);
+
+    const trashAfterExpiry = (await (
+      await SELF.fetch('https://example.com/api/projects/trash', { headers: { cookie } })
+    ).json()) as { projects: Array<{ id: number }> };
+    expect(trashAfterExpiry.projects.map((x) => x.id)).toEqual([p2.project_id]);
+
+    // Verify Alpha's jobs and usages were also purged cleanly
+    const alphaJob = await env.DB.prepare('SELECT id FROM print_jobs WHERE id = ?')
+      .bind(p1.job_id)
+      .first();
+    const alphaUsage = await env.DB.prepare('SELECT id FROM print_job_usages WHERE job_id = ?')
+      .bind(p1.job_id)
+      .first();
+    expect(alphaJob).toBeNull();
+    expect(alphaUsage).toBeNull();
+
+    // 4. Permanent delete Beta -> recycle bin becomes empty, spool weight STILL 920g
+    const permRes = await SELF.fetch(
+      `https://example.com/api/projects/${p2.project_id}/permanent`,
+      { method: 'DELETE', headers: { cookie } },
+    );
+    expect(permRes.status).toBe(200);
+
+    const finalTrash = (await (
+      await SELF.fetch('https://example.com/api/projects/trash', { headers: { cookie } })
+    ).json()) as { projects: Array<{ id: number }> };
+    expect(finalTrash.projects).toHaveLength(0);
+
+    const finalSpool = await env.DB.prepare(
+      'SELECT remaining_weight_g FROM spools WHERE tray_uuid = ?',
+    )
+      .bind(UUID_BLACK)
+      .first<{ remaining_weight_g: number }>();
+    expect(finalSpool?.remaining_weight_g).toBe(920);
+  });
 });

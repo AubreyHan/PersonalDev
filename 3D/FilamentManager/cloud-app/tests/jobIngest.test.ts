@@ -181,7 +181,7 @@ describe('Phase 3.1: Print Job Ingest, Idempotency & Ledger Deduction', () => {
     expect(proj?.name).toBe('MINISO_Car_Holder_plate_1');
   });
 
-  it('prorates cancelled/failed job by progress_pct, refunds/adjusts ledger on usage edit, and supports refund on job delete', async () => {
+  it('prorates cancelled/failed job by progress_pct, adjusts ledger on usage edit, and moves single-job project to recycle bin without refunding weight on job delete', async () => {
     await postIngest('/ams-snapshot', {
       printer_serial: PRINTER_SERIAL,
       printer_name: 'P3C',
@@ -249,24 +249,25 @@ describe('Phase 3.1: Print Job Ingest, Idempotency & Ledger Deduction', () => {
     const editBody = (await editRes.json()) as { spool_remaining_g: number };
     expect(editBody.spool_remaining_g).toBe(862);
 
-    // Delete job with refund_weight=1 -> refunds +38g back to 900g and deletes empty project
-    const delRes = await SELF.fetch(`https://example.com/api/jobs/${job_id}?refund_weight=1`, {
+    // Delete the only job -> moves project into recycle bin WITHOUT refunding filament weight (remains 862g)
+    const delRes = await SELF.fetch(`https://example.com/api/jobs/${job_id}`, {
       method: 'DELETE',
       headers: { cookie },
     });
     expect(delRes.status).toBe(200);
-    expect(await delRes.json()).toEqual({ ok: true, project_deleted: true });
+    expect(await delRes.json()).toEqual({ ok: true, project_deleted: true, moved_to_trash: true });
 
-    const afterRefund = await env.DB
+    const afterDelete = await env.DB
       .prepare('SELECT remaining_weight_g FROM spools WHERE tray_uuid = ?')
       .bind(UUID_BLACK)
       .first<{ remaining_weight_g: number }>();
-    expect(afterRefund?.remaining_weight_g).toBe(900);
+    expect(afterDelete?.remaining_weight_g).toBe(862);
 
-    const projGone = await env.DB
-      .prepare('SELECT id FROM print_projects WHERE id = ?')
+    const projInTrash = await env.DB
+      .prepare('SELECT id, deleted_at FROM print_projects WHERE id = ?')
       .bind(project_id)
-      .first();
-    expect(projGone).toBeNull();
+      .first<{ id: number; deleted_at: string | null }>();
+    expect(projInTrash?.id).toBe(project_id);
+    expect(projInTrash?.deleted_at).not.toBeNull();
   });
 });

@@ -447,8 +447,17 @@ CREATE INDEX idx_job_usages_spool ON print_job_usages(spool_id);
 
 8. **`PATCH /api/jobs/:jobId/usages/:usageId`（修正单盘耗材克数）**
    - Request：`{ "used_g": 38.0 }`（`>= 0`）
-   - 规则：计算 `diff = new_used_g - old_used_g`；若关联了 `spool_id`，同步调整 `spools.remaining_weight_g = MAX(0, round(remaining_weight_g - diff, 2))` 并写入 `spool_weight_logs(delta_g = -diff, reason = 'job_edit', ref_job_id = jobId)`。
+   - 规则：计算 `diff = new_used_g - old_used_g`；若关联了 `spool_id`，同步调整 `spools.remaining_weight_g = round(remaining_weight_g - diff, 2)`（允许扣为负数）并写入 `spool_weight_logs(delta_g = -diff, reason = 'job_edit', ref_job_id = jobId)`。
    - Response `200`：`{ "ok": true, "usage": { ... }, "spool_remaining_g": 862.0 }`
+
+9. **打印项目删除与回收站（v1.6，绝不退回耗材余量，7 天自动清除）**
+   - `print_projects` 新增 `deleted_at TEXT DEFAULT NULL`（Migration `0003_project_recycle_bin.sql`）。
+   - **`DELETE /api/projects/:id`**：软删除项目（写入 `deleted_at = now`），移入回收站，保留全部分盘与消耗快照，**绝不退回耗材余量**。Response `200`：`{ "ok": true, "id": 12, "deleted_at": "...", "expires_at": "..." }`。
+   - **`DELETE /api/jobs/:jobId`**：删除单盘记录（绝不退回耗材余量）；若该分盘为所属项目的唯一记录，直接将整个项目移入回收站并保留分盘以便 7 天内恢复（`moved_to_trash: true`）；否则移除该分盘并刷新项目封面图。
+   - **`GET /api/projects/trash`**：先清理超 7 天过期记录，再返回回收站内项目列表（含 `deleted_at` 与 `expires_at`）；`GET /api/projects` 同步返回 `trash_count`。
+   - **`POST /api/projects/:id/restore`**：将未过期的回收站项目恢复至正常项目列表（`deleted_at = NULL`）。
+   - **`DELETE /api/projects/:id/permanent`** / **`DELETE /api/projects/trash`**：立即彻底删除单个回收站项目或清空回收站（级联清除 `print_jobs` 与 `print_job_usages`，不影响耗材库存）。
+   - **7 天自动清除双重兜底**：每日 Cloudflare Workers Cron Trigger（`0 3 * * *`）调用 `purgeExpiredTrashedProjects`，同时访问项目/回收站/详情接口时惰性清理 `deleted_at <= now - 7d` 的记录。
 
 ---
 
