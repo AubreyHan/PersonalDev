@@ -445,7 +445,7 @@ export function SpoolsPage({ spools, printers, onRefresh, onToast }: SpoolsPageP
                     <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
                     {sp.weight_drift_warning
                       ? `与 AMS 估算(${sp.ams_est_g}g)偏差 >15%，点此校准`
-                      : '首次入库未获取余量，建议称重核实'}
+                      : '新识别卷待核实：旧料可点此毛重去皮，或待 AMS 首测自动纠偏'}
                   </div>
                 )}
               </button>
@@ -855,7 +855,10 @@ function SpoolDetailModal({
   const [logs, setLogs] = useState<WeightLog[]>([]);
   const [jobs, setJobs] = useState<SpoolRecentJob[]>([]);
   const [loading, setLoading] = useState(false);
+  const [calMode, setCalMode] = useState<'net' | 'gross'>('net');
   const [calWeight, setCalWeight] = useState('');
+  const [grossWeight, setGrossWeight] = useState('');
+  const [tareWeight, setTareWeight] = useState('250');
   const [notes, setNotes] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -871,7 +874,11 @@ function SpoolDetailModal({
         setSpool(res.spool);
         setLogs(res.weight_logs);
         setJobs(res.recent_jobs);
+        const tare = res.spool.tare_weight_g ?? 250;
         setCalWeight(String(res.spool.remaining_weight_g));
+        setTareWeight(String(tare));
+        setGrossWeight(String(Math.round((res.spool.remaining_weight_g + tare) * 100) / 100));
+        setCalMode('net');
         setNotes(res.spool.notes ?? '');
       })
       .finally(() => setLoading(false));
@@ -883,18 +890,47 @@ function SpoolDetailModal({
     setSpool(res.spool);
     setLogs(res.weight_logs);
     setJobs(res.recent_jobs);
+    const tare = res.spool.tare_weight_g ?? 250;
     setCalWeight(String(res.spool.remaining_weight_g));
+    setTareWeight(String(tare));
+    setGrossWeight(String(Math.round((res.spool.remaining_weight_g + tare) * 100) / 100));
   }
+
+  const computedGrossNet = Math.max(
+    0,
+    Math.round(((Number(grossWeight) || 0) - (Number(tareWeight) || 0)) * 100) / 100,
+  );
 
   async function handleCalibrate() {
     if (!spool) return;
-    const val = Number(calWeight);
+    const tareNum = Number(tareWeight);
+    const val = calMode === 'gross' ? computedGrossNet : Number(calWeight);
     if (!Number.isFinite(val) || val < 0) return;
     setBusy(true);
     try {
-      await api.spools.update(spool.id, { remaining_weight_g: val, notes });
+      await api.spools.update(spool.id, {
+        remaining_weight_g: val,
+        ...(Number.isFinite(tareNum) && tareNum >= 0 ? { tare_weight_g: tareNum } : {}),
+        notes,
+      });
       await reloadDetail();
-      await onMutated('已保存余量校准与备注');
+      await onMutated(
+        calMode === 'gross'
+          ? `已按毛重去皮校准剩余净重为 ${val}g`
+          : '已保存余量校准与备注',
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleConfirmFull() {
+    if (!spool) return;
+    setBusy(true);
+    try {
+      await api.spools.update(spool.id, { confirm_weight: true });
+      await reloadDetail();
+      await onMutated(`已确认 ${spool.spool_code} 为满卷 (${spool.remaining_weight_g}g)`);
     } finally {
       setBusy(false);
     }
@@ -964,38 +1000,103 @@ function SpoolDetailModal({
 
           {/* 称重校准与 AMS 对齐 */}
           <div className="rounded-xl border border-slate-200 p-3.5 space-y-2.5">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1 font-semibold text-slate-800">
                 <Scale className="h-3.5 w-3.5 text-emerald-600" />
                 余量校准与备注
               </span>
-              {spool.ams_remain_pct !== null && (
-                <span className="text-slate-500">
-                  AMS 估算：{spool.ams_remain_pct}%（~{spool.ams_est_g}g）
-                </span>
-              )}
+              <div className="inline-flex rounded-lg bg-slate-100 p-0.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setCalMode('net')}
+                  className={`rounded-md px-2 py-0.5 font-medium transition ${
+                    calMode === 'net' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-500'
+                  }`}
+                >
+                  直接填净重
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCalMode('gross')}
+                  className={`rounded-md px-2 py-0.5 font-medium transition ${
+                    calMode === 'gross' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-500'
+                  }`}
+                >
+                  电子秤毛重去皮
+                </button>
+              </div>
             </div>
-            <div className="flex items-center gap-2">
-              <input
-                type="number"
-                step="0.5"
-                min={0}
-                value={calWeight}
-                onChange={(e) => setCalWeight(e.target.value)}
-                className="w-28 rounded-lg border border-slate-200 px-2.5 py-1.5 font-mono text-sm"
-              />
-              <span className="text-slate-500">g / 标称 {spool.initial_weight_g}g</span>
-              {spool.ams_remain_pct !== null && (
+
+            {spool.weight_needs_verify === 1 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-amber-50 px-2.5 py-2 text-[11px] text-amber-900">
+                <span>
+                  该卷首次由 AMS 识别，若是其他设备用过的旧料，请切换「电子秤毛重去皮」称重或等 AMS 首测自动纠偏。
+                </span>
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={handleAlignAms}
-                  className="ml-auto rounded-lg bg-amber-50 px-2.5 py-1.5 font-medium text-amber-800 ring-1 ring-amber-200 hover:bg-amber-100"
+                  onClick={handleConfirmFull}
+                  className="shrink-0 rounded-lg bg-amber-600 px-2.5 py-1 font-semibold text-white hover:bg-amber-700"
                 >
-                  一键对齐 AMS
+                  确认为满卷 ({Math.round(spool.remaining_weight_g)}g)
                 </button>
-              )}
-            </div>
+              </div>
+            )}
+
+            {calMode === 'net' ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="number"
+                  step="0.5"
+                  min={0}
+                  value={calWeight}
+                  onChange={(e) => setCalWeight(e.target.value)}
+                  className="w-28 rounded-lg border border-slate-200 px-2.5 py-1.5 font-mono text-sm"
+                />
+                <span className="text-slate-500">g / 标称 {spool.initial_weight_g}g</span>
+                {spool.ams_remain_pct !== null && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={handleAlignAms}
+                    className="ml-auto rounded-lg bg-amber-50 px-2.5 py-1.5 font-medium text-amber-800 ring-1 ring-amber-200 hover:bg-amber-100"
+                  >
+                    一键对齐 AMS ({spool.ams_remain_pct}%)
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-2 rounded-lg bg-slate-50 p-2.5">
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="mb-1 block text-[11px] text-slate-500">整卷毛重 (电子秤读数 g)</label>
+                    <input
+                      type="number"
+                      step="1"
+                      min={0}
+                      value={grossWeight}
+                      onChange={(e) => setGrossWeight(e.target.value)}
+                      className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] text-slate-500">空盘重量 (拓竹默认 250g)</label>
+                    <input
+                      type="number"
+                      step="1"
+                      min={0}
+                      value={tareWeight}
+                      onChange={(e) => setTareWeight(e.target.value)}
+                      className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-sm"
+                    />
+                  </div>
+                </div>
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-slate-500">自动去皮计算剩余净重：</span>
+                  <span className="font-mono text-sm font-bold text-emerald-700">{computedGrossNet}g</span>
+                </div>
+              </div>
+            )}
             <input
               type="text"
               value={notes}

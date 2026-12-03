@@ -133,6 +133,7 @@ interface SpoolRow {
   opened_at: string | null;
   initial_weight_g: number;
   remaining_weight_g: number;
+  weight_needs_verify: number;
 }
 
 interface ExistingSlotRow {
@@ -369,7 +370,8 @@ export async function syncAmsSnapshot(db: D1Database, payload: AmsSnapshotPayloa
       const existingSpool = await db
         .prepare(
           `SELECT id, spool_code, tray_uuid, status, loc_printer_id, loc_ams_id,
-                  loc_printer, loc_ams, loc_slot, opened_at, initial_weight_g, remaining_weight_g
+                  loc_printer, loc_ams, loc_slot, opened_at,
+                  initial_weight_g, remaining_weight_g, weight_needs_verify
            FROM spools WHERE tray_uuid = ?`,
         )
         .bind(trayUuid)
@@ -384,7 +386,9 @@ export async function syncAmsSnapshot(db: D1Database, payload: AmsSnapshotPayloa
             : 1000;
         const remainingWeight =
           remainPct !== null ? round2((initialWeight * remainPct) / 100) : initialWeight;
-        const weightNeedsVerify = remainPct === null ? 1 : 0;
+        // 首次由 AMS 自动入库时，若 remain 未知(-1)或默认满卷(100%)，标记为待核实，
+        // 以便旧耗材在 AMS 首次拉料测算出 <100% 时自动纠偏，或由用户称重去皮/确认满卷
+        const weightNeedsVerify = remainPct === null || remainPct >= 100 ? 1 : 0;
         const tempCode = `TMP-${crypto.randomUUID()}`;
 
         const insertRes = await db
@@ -467,6 +471,16 @@ export async function syncAmsSnapshot(db: D1Database, payload: AmsSnapshotPayloa
           );
         } else {
           const openedAt = existingSpool.opened_at ?? now;
+          const shouldAutoInitSync =
+            existingSpool.weight_needs_verify === 1 &&
+            remainPct !== null &&
+            remainPct < 100 &&
+            existingSpool.initial_weight_g > 0;
+          const nextRemainingWeight = shouldAutoInitSync
+            ? round2((existingSpool.initial_weight_g * remainPct) / 100)
+            : existingSpool.remaining_weight_g;
+          const nextNeedsVerify = shouldAutoInitSync ? 0 : existingSpool.weight_needs_verify;
+
           const locationChanged =
             existingSpool.status !== 'in_use' ||
             existingSpool.loc_printer_id !== printerId ||
@@ -482,6 +496,7 @@ export async function syncAmsSnapshot(db: D1Database, payload: AmsSnapshotPayloa
                  SET status = 'in_use',
                      loc_printer_id = ?, loc_ams_id = ?,
                      loc_printer = ?, loc_ams = ?, loc_slot = ?,
+                     remaining_weight_g = ?, weight_needs_verify = ?,
                      ams_remain_pct = COALESCE(?, ams_remain_pct),
                      tag_uid = COALESCE(?, tag_uid),
                      opened_at = ?, updated_at = ?
@@ -493,6 +508,8 @@ export async function syncAmsSnapshot(db: D1Database, payload: AmsSnapshotPayloa
                 effectivePrinterName,
                 effectiveAmsName,
                 slotId,
+                nextRemainingWeight,
+                nextNeedsVerify,
                 remainPct,
                 rawSlot.tag_uid ?? null,
                 openedAt,
@@ -500,7 +517,18 @@ export async function syncAmsSnapshot(db: D1Database, payload: AmsSnapshotPayloa
                 spoolId,
               ),
           );
-          if (locationChanged) {
+          if (shouldAutoInitSync) {
+            const delta = round2(nextRemainingWeight - existingSpool.remaining_weight_g);
+            batchStmts.push(
+              db
+                .prepare(
+                  `INSERT INTO spool_weight_logs (spool_id, delta_g, after_weight_g, reason, created_at)
+                   VALUES (?, ?, ?, 'ams_init_sync', ?)`,
+                )
+                .bind(spoolId, delta, nextRemainingWeight, now),
+            );
+          }
+          if (locationChanged || shouldAutoInitSync) {
             updatedSpools.push(existingSpool.spool_code);
           }
           activeSpoolIds.add(spoolId);

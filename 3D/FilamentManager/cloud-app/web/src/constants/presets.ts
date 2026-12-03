@@ -147,6 +147,7 @@ export const STATUS_META: Record<
 
 export const WEIGHT_REASON_LABEL: Record<string, string> = {
   init: '入库初始化',
+  ams_init_sync: 'AMS 首次测算自动纠偏',
   print_job: '打印自动扣减',
   job_edit: '打印用量修正/回补',
   manual_calibrate: '手动称重校准',

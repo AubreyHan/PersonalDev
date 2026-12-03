@@ -379,4 +379,69 @@ describe('Phase 2.1: AMS Full Snapshot Idempotent Sync Engine', () => {
     const invalidZero = await postIngest('/rfid-scan', { mode: 'register', tray_uuid: ZERO_UUID });
     expect(invalidZero.status).toBe(400);
   });
+
+  it('auto-corrects weight on first real AMS measurement (<100%) for newly discovered used spools, and locks weight after confirm_weight', async () => {
+    // 1. Used spool from another printer inserted into P3C -> P3C initially reports remain_pct=100
+    await postIngest(
+      '/ams-snapshot',
+      make7SlotSnapshot({
+        1: { is_empty: false, tray_uuid: UUID_1, material: 'PLA', color_hex: '0078BFFF', tray_weight_g: 1000, remain_pct: 100 },
+        2: { is_empty: false, tray_uuid: UUID_2, material: 'PLA', color_hex: 'FFFFFFFF', tray_weight_g: 1000, remain_pct: 100 },
+      }),
+    );
+
+    const init1 = await env.DB
+      .prepare('SELECT id, remaining_weight_g, weight_needs_verify FROM spools WHERE tray_uuid = ?')
+      .bind(UUID_1)
+      .first<{ id: number; remaining_weight_g: number; weight_needs_verify: number }>();
+    const init2 = await env.DB
+      .prepare('SELECT id, remaining_weight_g, weight_needs_verify FROM spools WHERE tray_uuid = ?')
+      .bind(UUID_2)
+      .first<{ id: number; remaining_weight_g: number; weight_needs_verify: number }>();
+    expect(init1?.weight_needs_verify).toBe(1);
+    expect(init2?.weight_needs_verify).toBe(1);
+
+    // Confirm spool 2 as genuinely full via API -> clears weight_needs_verify
+    const cookie = await loginAsAdmin();
+    const confirmRes = await SELF.fetch(`https://example.com/api/spools/${init2!.id}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ confirm_weight: true }),
+    });
+    expect(confirmRes.status).toBe(200);
+
+    // 2. AMS pulls filament and reports true estimates: spool 1 -> 45%, spool 2 -> 95%
+    await postIngest(
+      '/ams-snapshot',
+      make7SlotSnapshot({
+        1: { is_empty: false, tray_uuid: UUID_1, material: 'PLA', color_hex: '0078BFFF', tray_weight_g: 1000, remain_pct: 45 },
+        2: { is_empty: false, tray_uuid: UUID_2, material: 'PLA', color_hex: 'FFFFFFFF', tray_weight_g: 1000, remain_pct: 95 },
+      }),
+    );
+
+    // Spool 1 auto-corrects to 450g and clears weight_needs_verify; spool 2 keeps 1000g (confirmed)
+    const after1 = await env.DB
+      .prepare('SELECT remaining_weight_g, weight_needs_verify FROM spools WHERE id = ?')
+      .bind(init1!.id)
+      .first<{ remaining_weight_g: number; weight_needs_verify: number }>();
+    const after2 = await env.DB
+      .prepare('SELECT remaining_weight_g, weight_needs_verify FROM spools WHERE id = ?')
+      .bind(init2!.id)
+      .first<{ remaining_weight_g: number; weight_needs_verify: number }>();
+    expect(after1).toEqual({ remaining_weight_g: 450, weight_needs_verify: 0 });
+    expect(after2).toEqual({ remaining_weight_g: 1000, weight_needs_verify: 0 });
+
+    // 3. Subsequent AMS estimate drop (45% -> 40%) does NOT overwrite spool 1 ledger anymore
+    await postIngest(
+      '/ams-snapshot',
+      make7SlotSnapshot({
+        1: { is_empty: false, tray_uuid: UUID_1, material: 'PLA', color_hex: '0078BFFF', tray_weight_g: 1000, remain_pct: 40 },
+      }),
+    );
+    const locked1 = await env.DB
+      .prepare('SELECT remaining_weight_g, ams_remain_pct FROM spools WHERE id = ?')
+      .bind(init1!.id)
+      .first<{ remaining_weight_g: number; ams_remain_pct: number }>();
+    expect(locked1).toEqual({ remaining_weight_g: 450, ams_remain_pct: 40 });
+  });
 });

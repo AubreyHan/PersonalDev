@@ -39,6 +39,7 @@ const patchSpoolSchema = z.object({
   initial_weight_g: z.number().positive().optional(),
   remaining_weight_g: z.number().min(0).optional(),
   align_with_ams: z.boolean().optional(),
+  confirm_weight: z.boolean().optional(),
   status: z.enum(['unopened', 'opened', 'empty']).optional(),
   nozzle_temp_min: z.number().int().min(0).max(500).nullable().optional(),
   nozzle_temp_max: z.number().int().min(0).max(500).nullable().optional(),
@@ -332,6 +333,8 @@ spoolsRoutes.patch('/:id', async (c) => {
     if (nextRemaining !== existing.remaining_weight_g) {
       weightLogReason = 'manual_calibrate';
     }
+    nextWeightNeedsVerify = 0;
+  } else if (data.confirm_weight) {
     nextWeightNeedsVerify = 0;
   }
 

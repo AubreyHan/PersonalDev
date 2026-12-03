@@ -1,6 +1,6 @@
 # 详细设计与接口规范 (SPEC) — FilamentManager
 
-> **版本**：v1.2  
+> **版本**：v1.3  
 > **日期**：2026-12-03
 
 ---
@@ -208,9 +208,9 @@ CREATE INDEX idx_job_usages_spool ON print_job_usages(spool_id);
 2. **遍历本次快照中的每个槽位 `(ams_id, slot_id)`**：
    - **情况 A：官方 RFID 槽位（`tray_uuid` 非空且不等于 32 个 `0`）**
      - 查询 `spools WHERE tray_uuid = ?`：
-       - **不存在**：自动新建线轴（基于自增 `id` 生成 `spool_code`、`is_official = 1`、初始净重取芯片 `tray_weight_g` 默认 `1000`；若 `remain_pct >= 0` 则 `remaining_weight_g = round(initial * remain_pct / 100, 2)`，否则 `remaining_weight_g = initial` 且 `weight_needs_verify = 1`；`status = 'in_use'`、`loc_printer_id = printer_id`、`loc_ams_id = ams_id`、`loc_printer = effective_printer_name`、`loc_ams = effective_ams_name`、`loc_slot = slot_id`、`opened_at = now()`），并写 `spool_weight_logs(reason='init')`。
+       - **不存在**：自动新建线轴（基于自增 `id` 生成 `spool_code`、`is_official = 1`、初始净重取芯片 `tray_weight_g` 默认 `1000`；若 `remain_pct >= 0` 则 `remaining_weight_g = round(initial * remain_pct / 100, 2)`，否则 `remaining_weight_g = initial`；**当 `remain_pct` 为空或 `>= 100` 时置 `weight_needs_verify = 1`** 防止其他设备用过的旧卷被永久错锁为 1000g；`status = 'in_use'`、`loc_printer_id = printer_id`、`loc_ams_id = ams_id`、`loc_printer = effective_printer_name`、`loc_ams = effective_ams_name`、`loc_slot = slot_id`、`opened_at = now()`），并写 `spool_weight_logs(reason='init')`。
        - **已存在且 `status == 'empty'`**：**不复活为 `in_use`**，保持 `status = 'empty'` 与 `无/无/无`；在 `ams_slots` 写入 `binding_mode = 'auto_rfid', spool_id = spool.id`，供前端识别为空盘待取出。
-       - **已存在且 `status != 'empty'`**：更新 `status = 'in_use'`、`loc_printer_id / loc_ams_id` 与展示名 `loc_printer = effective_printer_name / loc_ams = effective_ams_name / loc_slot = slot_id`、`ams_remain_pct = remain_pct`；若原 `status == 'unopened'` 则设置 `opened_at = now()`；**不覆盖** `remaining_weight_g`。
+       - **已存在且 `status != 'empty'`**：更新 `status = 'in_use'`、`loc_printer_id / loc_ams_id` 与展示名 `loc_printer = effective_printer_name / loc_ams = effective_ams_name / loc_slot = slot_id`、`ams_remain_pct = remain_pct`；若原 `status == 'unopened'` 则设置 `opened_at = now()`；**若当前 `weight_needs_verify == 1` 且新上报 `remain_pct < 100`，自动执行首次纠偏**（将 `remaining_weight_g` 更新为 `round(initial * remain_pct / 100, 2)`、`weight_needs_verify = 0` 并记 `spool_weight_logs(reason='ams_init_sync')`）；其余已核实线轴**绝不覆盖** `remaining_weight_g`。
      - **跨机/同机移卷去重**：先将 `ams_slots` 中其他指向该 `spool.id` 的旧槽位清空（`WHERE spool_id = ? AND NOT (printer_id = ? AND ams_id = ? AND slot_id = ?)`），再 Upsert 当前槽位 `binding_mode = 'auto_rfid', spool_id = spool.id`。
    - **情况 B：无 RFID 但有料槽位（`tray_uuid` 为空或全 0，但 `material` 或 `color_hex` 非空）**
      - 检查 `ams_slots` 原记录：如果 `binding_mode == 'manual'` 且原绑定 `spool_id` 存在且 `status != 'empty'`，**保留该手动绑定关系**；仅刷新 `raw_material`、`raw_color_hex`、`remain_pct`。
@@ -380,9 +380,9 @@ CREATE INDEX idx_job_usages_spool ON print_job_usages(spool_id);
    - 必填字段：`brand`、`material`、`color_hex`、`initial_weight_g`（其余选填，`quantity` 默认 `1`，范围 `1..20`）。
    - Response `201`：`{ "ok": true, "spools": [ { "id": 5, "spool_code": "SP-005", ... } ] }`
 
-2. **`PATCH /api/spools/:id`（编辑 / 余量校准 / 一键对齐 AMS / 状态切换）**
-   - Request（全字段可选）：`{ "brand"?, "material"?, "sub_brand"?, "color_name"?, "color_hex"?, "initial_weight_g"?, "remaining_weight_g"?, "align_with_ams"?: true, "status"?: "unopened" | "opened" | "empty", "tare_weight_g"?, "nozzle_temp_min"?, "nozzle_temp_max"?, "bed_temp"?, "drying_temp"?, "drying_time_h"?, "price"?, "notes"? }`
-   - 规则：传入 `align_with_ams: true` 时以 `round(initial_weight_g * ams_remain_pct / 100, 2)` 覆盖 `remaining_weight_g` 并记 `reason='ams_align'`；传 `status: 'empty'` 时同步清空在机位置、写 `finished_at` 并在 `ams_slots` 解除手绑；传 `status: 'opened'` 从 `empty` 恢复时清空 `finished_at`。
+2. **`PATCH /api/spools/:id`（编辑 / 余量校准 / 毛重去皮 / 确认满卷 / 一键对齐 AMS / 状态切换）**
+   - Request（全字段可选）：`{ "brand"?, "material"?, "sub_brand"?, "color_name"?, "color_hex"?, "initial_weight_g"?, "remaining_weight_g"?, "align_with_ams"?: true, "confirm_weight"?: true, "status"?: "unopened" | "opened" | "empty", "tare_weight_g"?, "nozzle_temp_min"?, "nozzle_temp_max"?, "bed_temp"?, "drying_temp"?, "drying_time_h"?, "price"?, "notes"? }`
+   - 规则：传入 `align_with_ams: true` 时以 `round(initial_weight_g * ams_remain_pct / 100, 2)` 覆盖 `remaining_weight_g` 并记 `reason='ams_align'`；传入 `confirm_weight: true` 时直接清除 `weight_needs_verify = 0`（锁定当前满卷克数）；传 `status: 'empty'` 时同步清空在机位置、写 `finished_at` 并在 `ams_slots` 解除手绑；传 `status: 'opened'` 从 `empty` 恢复时清空 `finished_at`。
    - Response `200`：`{ "ok": true, "spool": { ... } }`
 
 3. **`PATCH /api/printers/:id` 与 `PATCH /api/printers/:id/ams/:amsId`（打印机与 AMS 重命名，自动同步已有库存）**
