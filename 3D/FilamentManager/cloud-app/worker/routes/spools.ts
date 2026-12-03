@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import { requireUserAuth } from '../middleware/auth';
 import { formatSpoolCode, normalizeColorHex, round2 } from '../services/amsSync';
-import { reconcileSpoolRunout } from '../services/spoolReconcile';
+import { reconcileSpoolRunout, reconcileSpoolToWeight } from '../services/spoolReconcile';
 import type { AppEnv } from '../types';
 
 const createSpoolSchema = z.object({
@@ -67,6 +67,7 @@ interface JoinedSpoolRow {
   diameter_mm: number;
   spool_type: string;
   tare_weight_g: number | null;
+  nominal_weight_g: number;
   initial_weight_g: number;
   remaining_weight_g: number;
   weight_needs_verify: number;
@@ -97,17 +98,21 @@ export function enrichSpoolRow(row: JoinedSpoolRow) {
   const { live_printer_name, live_ams_name, ...base } = row;
   const locPrinter = base.loc_printer_id ? live_printer_name ?? base.loc_printer : '无';
   const locAms = base.loc_printer_id && base.loc_ams_id ? live_ams_name ?? base.loc_ams : '无';
+  // AMS remain_pct 永远相对于出厂标称满盘容量 nominal_weight_g（不受入库初始容量纠偏影响）
+  const nominalWeight =
+    base.nominal_weight_g > 0 ? base.nominal_weight_g : base.initial_weight_g > 0 ? base.initial_weight_g : 1000;
   const amsEstG =
-    base.ams_remain_pct !== null && base.initial_weight_g > 0
-      ? round2((base.initial_weight_g * base.ams_remain_pct) / 100)
+    base.ams_remain_pct !== null && nominalWeight > 0
+      ? round2((nominalWeight * base.ams_remain_pct) / 100)
       : null;
   const weightDriftWarning =
     amsEstG !== null &&
-    base.initial_weight_g > 0 &&
-    Math.abs(base.remaining_weight_g - amsEstG) / base.initial_weight_g > 0.15;
+    nominalWeight > 0 &&
+    Math.abs(base.remaining_weight_g - amsEstG) / nominalWeight > 0.15;
 
   return {
     ...base,
+    nominal_weight_g: nominalWeight,
     loc_printer: locPrinter,
     loc_ams: locAms,
     ams_est_g: amsEstG,
@@ -175,8 +180,9 @@ spoolsRoutes.post('/', async (c) => {
 
   const data = parsed.data;
   const now = new Date().toISOString();
-  const initialWeight = round2(data.initial_weight_g);
-  const remainingWeight = round2(data.remaining_weight_g ?? initialWeight);
+  const nominalWeight = round2(data.initial_weight_g);
+  const remainingWeight = round2(data.remaining_weight_g ?? nominalWeight);
+  const initialWeight = remainingWeight;
   const colorHex = normalizeColorHex(data.color_hex);
   const openedAt = data.status === 'opened' ? now : null;
   const createdIds: number[] = [];
@@ -187,7 +193,7 @@ spoolsRoutes.post('/', async (c) => {
       `INSERT INTO spools (
         spool_code, tray_uuid, is_official,
         brand, material, sub_brand, color_name, color_hex, diameter_mm,
-        spool_type, tare_weight_g, initial_weight_g, remaining_weight_g,
+        spool_type, tare_weight_g, nominal_weight_g, initial_weight_g, remaining_weight_g,
         weight_needs_verify, status,
         loc_printer_id, loc_ams_id, loc_printer, loc_ams, loc_slot,
         nozzle_temp_min, nozzle_temp_max, bed_temp, drying_temp, drying_time_h,
@@ -195,7 +201,7 @@ spoolsRoutes.post('/', async (c) => {
       ) VALUES (
         ?, NULL, 0,
         ?, ?, ?, ?, ?, ?,
-        ?, ?, ?, ?,
+        ?, ?, ?, ?, ?,
         0, ?,
         NULL, NULL, '无', '无', '无',
         ?, ?, ?, ?, ?,
@@ -212,6 +218,7 @@ spoolsRoutes.post('/', async (c) => {
         data.diameter_mm,
         data.spool_type,
         data.tare_weight_g,
+        nominalWeight,
         initialWeight,
         remainingWeight,
         data.status,
@@ -316,23 +323,26 @@ spoolsRoutes.patch('/:id', async (c) => {
   const data = parsed.data;
   const now = new Date().toISOString();
 
+  const nominalBase =
+    existing.nominal_weight_g > 0 ? existing.nominal_weight_g : existing.initial_weight_g || 1000;
   const nextInitial =
     data.initial_weight_g !== undefined ? round2(data.initial_weight_g) : existing.initial_weight_g;
-  let nextRemaining = existing.remaining_weight_g;
-  let weightLogReason: 'manual_calibrate' | 'ams_align' | null = null;
+  let midwayReconcile: { targetG: number; reason: 'manual_calibrate' | 'ams_align' } | null = null;
   let nextWeightNeedsVerify = existing.weight_needs_verify;
 
   if (data.align_with_ams) {
     if (existing.ams_remain_pct === null) {
       return c.json({ error: 'No AMS remain percentage available to align with' }, 400);
     }
-    nextRemaining = round2((nextInitial * existing.ams_remain_pct) / 100);
-    weightLogReason = 'ams_align';
+    midwayReconcile = {
+      targetG: round2((nominalBase * existing.ams_remain_pct) / 100),
+      reason: 'ams_align',
+    };
     nextWeightNeedsVerify = 0;
   } else if (data.remaining_weight_g !== undefined) {
-    nextRemaining = round2(data.remaining_weight_g);
-    if (nextRemaining !== existing.remaining_weight_g) {
-      weightLogReason = 'manual_calibrate';
+    const requestedG = round2(data.remaining_weight_g);
+    if (requestedG !== existing.remaining_weight_g) {
+      midwayReconcile = { targetG: requestedG, reason: 'manual_calibrate' };
     }
     nextWeightNeedsVerify = 0;
   } else if (data.confirm_weight) {
@@ -388,7 +398,7 @@ spoolsRoutes.patch('/:id', async (c) => {
       `UPDATE spools
        SET brand = ?, material = ?, sub_brand = ?, color_name = ?, color_hex = ?,
            diameter_mm = ?, spool_type = ?, tare_weight_g = ?,
-           initial_weight_g = ?, remaining_weight_g = ?, weight_needs_verify = ?,
+           initial_weight_g = ?, weight_needs_verify = ?,
            status = ?, loc_printer_id = ?, loc_ams_id = ?, loc_printer = ?, loc_ams = ?, loc_slot = ?,
            nozzle_temp_min = ?, nozzle_temp_max = ?, bed_temp = ?, drying_temp = ?, drying_time_h = ?,
            price = ?, purchased_at = ?, notes = ?,
@@ -404,7 +414,6 @@ spoolsRoutes.patch('/:id', async (c) => {
       data.spool_type ?? existing.spool_type,
       data.tare_weight_g !== undefined ? data.tare_weight_g : existing.tare_weight_g,
       nextInitial,
-      nextRemaining,
       nextWeightNeedsVerify,
       nextStatus,
       nextLocPrinterId,
@@ -427,16 +436,6 @@ spoolsRoutes.patch('/:id', async (c) => {
     ),
   ];
 
-  if (weightLogReason) {
-    const delta = round2(nextRemaining - existing.remaining_weight_g);
-    stmts.push(
-      c.env.DB.prepare(
-        `INSERT INTO spool_weight_logs (spool_id, delta_g, after_weight_g, reason, created_at)
-         VALUES (?, ?, ?, ?, ?)`,
-      ).bind(id, delta, nextRemaining, weightLogReason, now),
-    );
-  }
-
   if (unbindManualSlot) {
     stmts.push(
       c.env.DB.prepare(
@@ -448,6 +447,14 @@ spoolsRoutes.patch('/:id', async (c) => {
   }
 
   await c.env.DB.batch(stmts);
+
+  // 第 3 条：人工校准或对齐 AMS 识别到实际余量时，同步反向回溯修正初始容量与历史每次打印后余量
+  if (midwayReconcile) {
+    await reconcileSpoolToWeight(c.env.DB, id, midwayReconcile.targetG, {
+      reason: midwayReconcile.reason,
+      markEmpty: false,
+    });
+  }
 
   const updated = await c.env.DB.prepare(`${SPOOL_SELECT_SQL} WHERE s.id = ?`)
     .bind(id)

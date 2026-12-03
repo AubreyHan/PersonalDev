@@ -3,6 +3,7 @@ import { normalizeTrayUuid, round2 } from './amsSync';
 interface SpoolRow {
   id: number;
   spool_code: string;
+  nominal_weight_g: number;
   initial_weight_g: number;
   remaining_weight_g: number;
   status: string;
@@ -18,21 +19,37 @@ interface WeightLogRow {
 const CONSUMPTION_REASONS = new Set(['print_job', 'job_edit']);
 const ESTIMATION_REASONS = new Set(['ams_init_sync', 'manual_calibrate', 'ams_align']);
 
+export type ReconcileReason =
+  | 'ams_init_sync'
+  | 'manual_calibrate'
+  | 'ams_align'
+  | 'reconcile_empty';
+
 /**
- * 耗材终盘回溯纠偏引擎（方案 1）：
- * 1) 保持历次打印消耗克数 (used_g / print_job delta_g) 不变；
- * 2) 从最终 0g 反向倒推重算历史每条流水执行后的真实余量 after_weight_g，一直穿透回溯至初始入库容量；
- * 3) 更新 spools.initial_weight_g 为回溯后的真实初始容量，remaining_weight_g 置 0；
- * 4) 追加一条 reconcile_empty 审计流水记录本次平账差额。
+ * 统一耗材余量反向回溯纠偏引擎（同时覆盖逻辑第 3 条与第 4 条）：
+ * 1) 保持历次打印消耗克数 (print_job / job_edit 的 delta_g) 严格不变；
+ * 2) 以此刻确认的真实剩余重量 targetRemainingG 为锚点（中途实测 T 或用完 0），
+ *    倒序重算此前每一次打印后的余量 after_weight_g，一直穿透回溯修正至初始入库容量 initial_weight_g；
+ * 3) 不改动 nominal_weight_g（出厂标称满盘容量），确保 AMS remain% 换算始终准确；
+ * 4) 追加一条审计流水记录本次纠偏差额。
  */
-export async function reconcileSpoolRunout(
+export async function reconcileSpoolToWeight(
   db: D1Database,
   spoolId: number,
-  options: { markEmpty?: boolean } = {},
+  targetRemainingG: number,
+  options: {
+    reason: ReconcileReason;
+    markEmpty?: boolean;
+  },
 ) {
-  const markEmpty = options.markEmpty ?? true;
+  const markEmpty = options.markEmpty ?? false;
+  const targetRemaining = round2(targetRemainingG);
+
   const spool = await db
-    .prepare('SELECT id, spool_code, initial_weight_g, remaining_weight_g, status FROM spools WHERE id = ?')
+    .prepare(
+      `SELECT id, spool_code, nominal_weight_g, initial_weight_g, remaining_weight_g, status
+       FROM spools WHERE id = ?`,
+    )
     .bind(spoolId)
     .first<SpoolRow>();
 
@@ -40,8 +57,8 @@ export async function reconcileSpoolRunout(
     return { status: 404 as const, body: { error: 'Spool not found' } };
   }
 
-  // 幂等保护：若已为 empty 且余量已精确归 0，直接返回不重复记账
-  if (spool.status === 'empty' && round2(spool.remaining_weight_g) === 0) {
+  // 终盘幂等保护：若已为 empty 且余量已归 0，直接返回不重复记账
+  if (markEmpty && spool.status === 'empty' && round2(spool.remaining_weight_g) === 0) {
     return {
       status: 200 as const,
       body: {
@@ -53,6 +70,7 @@ export async function reconcileSpoolRunout(
         new_initial_weight_g: spool.initial_weight_g,
         old_remaining_weight_g: 0,
         new_remaining_weight_g: 0,
+        reconcile_delta_g: 0,
         updated_logs_count: 0,
       },
     };
@@ -72,10 +90,9 @@ export async function reconcileSpoolRunout(
   const now = new Date().toISOString();
   const batchStmts: D1PreparedStatement[] = [];
 
-  // 反向倒推：从最终余量 0g 往回推导每个时间点的真实余量
-  let expectedAfter = 0;
+  // 从目标余量 targetRemaining 反向倒推每个历史时间点的真实余量
+  let expectedAfter = targetRemaining;
   let updatedLogsCount = 0;
-  let initLogFound = false;
 
   for (let i = effectiveLogs.length - 1; i >= 0; i--) {
     const log = effectiveLogs[i];
@@ -93,7 +110,6 @@ export async function reconcileSpoolRunout(
       // after = before + delta => before = after - delta
       expectedAfter = round2(expectedAfter - log.delta_g);
     } else if (log.reason === 'init') {
-      initLogFound = true;
       const correctedInit = round2(Math.max(0, newAfter));
       batchStmts.push(
         db
@@ -103,7 +119,7 @@ export async function reconcileSpoolRunout(
       updatedLogsCount++;
       expectedAfter = correctedInit;
     } else if (ESTIMATION_REASONS.has(log.reason)) {
-      // 中途称重/对齐本身不增减物理耗材，纠偏后 delta 归 0 并继续把真实余量穿透回溯到更早记录
+      // 中途校准/估算点不增减物理耗材，纠偏后 delta 归 0 并继续把真实余量穿透回溯到更早记录
       batchStmts.push(
         db
           .prepare('UPDATE spool_weight_logs SET delta_g = 0, after_weight_g = ? WHERE id = ?')
@@ -121,11 +137,7 @@ export async function reconcileSpoolRunout(
   }
 
   const correctedInitial = round2(Math.max(0, expectedAfter));
-  const auditDelta = round2(0 - spool.remaining_weight_g);
-
-  if (!initLogFound && effectiveLogs.length === 0) {
-    // 极端兜底：无任何流水记录，直接修正 initial_weight_g 为 0
-  }
+  const auditDelta = round2(targetRemaining - spool.remaining_weight_g);
 
   if (markEmpty) {
     batchStmts.push(
@@ -133,7 +145,7 @@ export async function reconcileSpoolRunout(
         .prepare(
           `UPDATE spools
            SET initial_weight_g = ?,
-               remaining_weight_g = 0,
+               remaining_weight_g = ?,
                weight_needs_verify = 0,
                status = 'empty',
                loc_printer_id = NULL,
@@ -145,7 +157,7 @@ export async function reconcileSpoolRunout(
                updated_at = ?
            WHERE id = ?`,
         )
-        .bind(correctedInitial, now, now, spoolId),
+        .bind(correctedInitial, targetRemaining, now, now, spoolId),
       db
         .prepare(
           `UPDATE ams_slots
@@ -160,12 +172,12 @@ export async function reconcileSpoolRunout(
         .prepare(
           `UPDATE spools
            SET initial_weight_g = ?,
-               remaining_weight_g = 0,
+               remaining_weight_g = ?,
                weight_needs_verify = 0,
                updated_at = ?
            WHERE id = ?`,
         )
-        .bind(correctedInitial, now, spoolId),
+        .bind(correctedInitial, targetRemaining, now, spoolId),
     );
   }
 
@@ -173,9 +185,9 @@ export async function reconcileSpoolRunout(
     db
       .prepare(
         `INSERT INTO spool_weight_logs (spool_id, delta_g, after_weight_g, reason, created_at)
-         VALUES (?, ?, 0, 'reconcile_empty', ?)`,
+         VALUES (?, ?, ?, ?, ?)`,
       )
-      .bind(spoolId, auditDelta, now),
+      .bind(spoolId, auditDelta, targetRemaining, options.reason, now),
   );
 
   await db.batch(batchStmts);
@@ -190,11 +202,23 @@ export async function reconcileSpoolRunout(
       old_initial_weight_g: spool.initial_weight_g,
       new_initial_weight_g: correctedInitial,
       old_remaining_weight_g: spool.remaining_weight_g,
-      new_remaining_weight_g: 0,
+      new_remaining_weight_g: targetRemaining,
       reconcile_delta_g: auditDelta,
       updated_logs_count: updatedLogsCount,
     },
   };
+}
+
+/** 终盘用完纠偏便捷封装（目标余量 = 0g 且标记 empty） */
+export async function reconcileSpoolRunout(
+  db: D1Database,
+  spoolId: number,
+  options: { markEmpty?: boolean } = {},
+) {
+  return reconcileSpoolToWeight(db, spoolId, 0, {
+    reason: 'reconcile_empty',
+    markEmpty: options.markEmpty ?? true,
+  });
 }
 
 export async function handleFilamentRunoutEvent(

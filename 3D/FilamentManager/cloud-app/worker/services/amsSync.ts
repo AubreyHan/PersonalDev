@@ -1,3 +1,5 @@
+import { reconcileSpoolToWeight } from './spoolReconcile';
+
 export const ZERO_TRAY_UUID = '00000000000000000000000000000000';
 
 export interface AmsUnitInput {
@@ -131,6 +133,7 @@ interface SpoolRow {
   loc_ams: string;
   loc_slot: string;
   opened_at: string | null;
+  nominal_weight_g: number;
   initial_weight_g: number;
   remaining_weight_g: number;
   weight_needs_verify: number;
@@ -346,6 +349,7 @@ export async function syncAmsSnapshot(db: D1Database, payload: AmsSnapshotPayloa
   const removedSpools: string[] = [];
   const activeSpoolIds = new Set<number>();
   const currentSlotKeys = new Set<string>();
+  const pendingMidwayReconciles: Array<{ spoolId: number; targetRemainingG: number }> = [];
   const batchStmts: D1PreparedStatement[] = [];
 
   for (const rawSlot of payload.slots) {
@@ -371,7 +375,7 @@ export async function syncAmsSnapshot(db: D1Database, payload: AmsSnapshotPayloa
         .prepare(
           `SELECT id, spool_code, tray_uuid, status, loc_printer_id, loc_ams_id,
                   loc_printer, loc_ams, loc_slot, opened_at,
-                  initial_weight_g, remaining_weight_g, weight_needs_verify
+                  nominal_weight_g, initial_weight_g, remaining_weight_g, weight_needs_verify
            FROM spools WHERE tray_uuid = ?`,
         )
         .bind(trayUuid)
@@ -379,15 +383,15 @@ export async function syncAmsSnapshot(db: D1Database, payload: AmsSnapshotPayloa
 
       let spoolId: number;
       if (!existingSpool) {
-        // 自动新建线轴：使用临时唯一占位符拿到自增 id 后立即回填 SP-xxx
-        const initialWeight =
+        // 自动新建线轴：nominal_weight_g 保存芯片出厂标称满盘容量(如1000g)，
+        // initial_weight_g 保存本次入库起算容量（随后可被第3/4条反向回溯纠偏）
+        const nominalWeight =
           typeof rawSlot.tray_weight_g === 'number' && rawSlot.tray_weight_g > 0
             ? round2(rawSlot.tray_weight_g)
             : 1000;
         const remainingWeight =
-          remainPct !== null ? round2((initialWeight * remainPct) / 100) : initialWeight;
-        // 首次由 AMS 自动入库时，若 remain 未知(-1)或默认满卷(100%)，标记为待核实，
-        // 以便旧耗材在 AMS 首次拉料测算出 <100% 时自动纠偏，或由用户称重去皮/确认满卷
+          remainPct !== null ? round2((nominalWeight * remainPct) / 100) : nominalWeight;
+        const initialWeight = remainingWeight;
         const weightNeedsVerify = remainPct === null || remainPct >= 100 ? 1 : 0;
         const tempCode = `TMP-${crypto.randomUUID()}`;
 
@@ -396,7 +400,7 @@ export async function syncAmsSnapshot(db: D1Database, payload: AmsSnapshotPayloa
             `INSERT INTO spools (
               spool_code, tray_uuid, tag_uid, is_official,
               brand, material, sub_brand, tray_info_idx, color_name, color_hex, diameter_mm,
-              spool_type, tare_weight_g, initial_weight_g, remaining_weight_g,
+              spool_type, tare_weight_g, nominal_weight_g, initial_weight_g, remaining_weight_g,
               weight_needs_verify, ams_remain_pct, status,
               loc_printer_id, loc_ams_id, loc_printer, loc_ams, loc_slot,
               nozzle_temp_min, nozzle_temp_max, bed_temp, drying_temp, drying_time_h,
@@ -404,7 +408,7 @@ export async function syncAmsSnapshot(db: D1Database, payload: AmsSnapshotPayloa
             ) VALUES (
               ?, ?, ?, 1,
               'Bambu Lab', ?, ?, ?, ?, ?, ?,
-              'spooled', 250.0, ?, ?,
+              'spooled', 250.0, ?, ?, ?,
               ?, ?, 'in_use',
               ?, ?, ?, ?, ?,
               ?, ?, ?, ?, ?,
@@ -421,6 +425,7 @@ export async function syncAmsSnapshot(db: D1Database, payload: AmsSnapshotPayloa
             (rawSlot.color_name || '').trim(),
             normalizeColorHex(rawSlot.color_hex),
             rawSlot.diameter_mm ?? 1.75,
+            nominalWeight,
             initialWeight,
             remainingWeight,
             weightNeedsVerify,
@@ -471,15 +476,14 @@ export async function syncAmsSnapshot(db: D1Database, payload: AmsSnapshotPayloa
           );
         } else {
           const openedAt = existingSpool.opened_at ?? now;
+          const nominalBase =
+            existingSpool.nominal_weight_g > 0
+              ? existingSpool.nominal_weight_g
+              : existingSpool.initial_weight_g > 0
+                ? existingSpool.initial_weight_g
+                : 1000;
           const shouldAutoInitSync =
-            existingSpool.weight_needs_verify === 1 &&
-            remainPct !== null &&
-            remainPct < 100 &&
-            existingSpool.initial_weight_g > 0;
-          const nextRemainingWeight = shouldAutoInitSync
-            ? round2((existingSpool.initial_weight_g * remainPct) / 100)
-            : existingSpool.remaining_weight_g;
-          const nextNeedsVerify = shouldAutoInitSync ? 0 : existingSpool.weight_needs_verify;
+            existingSpool.weight_needs_verify === 1 && remainPct !== null && remainPct < 100;
 
           const locationChanged =
             existingSpool.status !== 'in_use' ||
@@ -496,7 +500,6 @@ export async function syncAmsSnapshot(db: D1Database, payload: AmsSnapshotPayloa
                  SET status = 'in_use',
                      loc_printer_id = ?, loc_ams_id = ?,
                      loc_printer = ?, loc_ams = ?, loc_slot = ?,
-                     remaining_weight_g = ?, weight_needs_verify = ?,
                      ams_remain_pct = COALESCE(?, ams_remain_pct),
                      tag_uid = COALESCE(?, tag_uid),
                      opened_at = ?, updated_at = ?
@@ -508,8 +511,6 @@ export async function syncAmsSnapshot(db: D1Database, payload: AmsSnapshotPayloa
                 effectivePrinterName,
                 effectiveAmsName,
                 slotId,
-                nextRemainingWeight,
-                nextNeedsVerify,
                 remainPct,
                 rawSlot.tag_uid ?? null,
                 openedAt,
@@ -518,15 +519,10 @@ export async function syncAmsSnapshot(db: D1Database, payload: AmsSnapshotPayloa
               ),
           );
           if (shouldAutoInitSync) {
-            const delta = round2(nextRemainingWeight - existingSpool.remaining_weight_g);
-            batchStmts.push(
-              db
-                .prepare(
-                  `INSERT INTO spool_weight_logs (spool_id, delta_g, after_weight_g, reason, created_at)
-                   VALUES (?, ?, ?, 'ams_init_sync', ?)`,
-                )
-                .bind(spoolId, delta, nextRemainingWeight, now),
-            );
+            pendingMidwayReconciles.push({
+              spoolId,
+              targetRemainingG: round2((nominalBase * remainPct) / 100),
+            });
           }
           if (locationChanged || shouldAutoInitSync) {
             updatedSpools.push(existingSpool.spool_code);
@@ -700,6 +696,15 @@ export async function syncAmsSnapshot(db: D1Database, payload: AmsSnapshotPayloa
     await db.batch(batchStmts);
   }
 
+  // 第 3 条：中途首次由 AMS 识别到实际余量 (<100%) 时，执行统一反向回溯纠偏
+  // （修改初始入库容量 initial_weight_g 与之前历次打印后余量，不改打印用量）
+  for (const item of pendingMidwayReconciles) {
+    await reconcileSpoolToWeight(db, item.spoolId, item.targetRemainingG, {
+      reason: 'ams_init_sync',
+      markEmpty: false,
+    });
+  }
+
   return {
     ok: true,
     printer_id: printerId,
@@ -787,7 +792,7 @@ export async function handleRfidScan(db: D1Database, payload: RfidScanPayload) {
       `INSERT INTO spools (
         spool_code, tray_uuid, tag_uid, is_official,
         brand, material, sub_brand, tray_info_idx, color_name, color_hex, diameter_mm,
-        spool_type, tare_weight_g, initial_weight_g, remaining_weight_g,
+        spool_type, tare_weight_g, nominal_weight_g, initial_weight_g, remaining_weight_g,
         weight_needs_verify, status,
         loc_printer_id, loc_ams_id, loc_printer, loc_ams, loc_slot,
         nozzle_temp_min, nozzle_temp_max, bed_temp, drying_temp, drying_time_h,
@@ -795,7 +800,7 @@ export async function handleRfidScan(db: D1Database, payload: RfidScanPayload) {
       ) VALUES (
         ?, ?, ?, 1,
         ?, ?, ?, ?, ?, ?, ?,
-        ?, 250.0, ?, ?,
+        ?, 250.0, ?, ?, ?,
         0, 'unopened',
         NULL, NULL, '无', '无', '无',
         ?, ?, ?, ?, ?,
@@ -814,6 +819,7 @@ export async function handleRfidScan(db: D1Database, payload: RfidScanPayload) {
       normalizeColorHex(payload.color_hex),
       payload.diameter_mm ?? 1.75,
       payload.spool_type ?? 'spooled',
+      initialWeight,
       initialWeight,
       initialWeight,
       payload.nozzle_temp_min ?? null,

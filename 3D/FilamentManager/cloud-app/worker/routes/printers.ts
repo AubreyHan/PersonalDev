@@ -58,6 +58,7 @@ interface SlotJoinRow {
   spool_color_name: string | null;
   spool_color_hex: string | null;
   spool_remaining_weight_g: number | null;
+  spool_nominal_weight_g: number | null;
   spool_initial_weight_g: number | null;
   spool_status: string | null;
 }
@@ -74,6 +75,7 @@ printersRoutes.get('/', async (c) => {
               sp.spool_code, sp.brand AS spool_brand, sp.material AS spool_material,
               sp.sub_brand AS spool_sub_brand, sp.color_name AS spool_color_name,
               sp.color_hex AS spool_color_hex, sp.remaining_weight_g AS spool_remaining_weight_g,
+              sp.nominal_weight_g AS spool_nominal_weight_g,
               sp.initial_weight_g AS spool_initial_weight_g, sp.status AS spool_status
        FROM ams_slots sl
        LEFT JOIN spools sp ON sp.id = sl.spool_id
@@ -114,6 +116,7 @@ printersRoutes.get('/', async (c) => {
             color_name: s.spool_color_name,
             color_hex: s.spool_color_hex,
             remaining_weight_g: s.spool_remaining_weight_g,
+            nominal_weight_g: s.spool_nominal_weight_g,
             initial_weight_g: s.spool_initial_weight_g,
             status: s.spool_status,
           }
