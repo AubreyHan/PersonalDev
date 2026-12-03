@@ -13,8 +13,8 @@ def _make_sample_png(width: int = 800, height: int = 800) -> bytes:
     """生成一张含彩色渐变与几何细节的高分辨率测试 PNG（模拟 Bambu Studio 切片预览图）。"""
     img = Image.new("RGBA", (width, height), (245, 248, 250, 255))
     draw = ImageDraw.Draw(img)
-    for i in range(0, width, 12):
-        draw.rectangle([i, i // 2, width - i, height - i // 2], outline=((i * 7) % 255, (i * 3) % 255, 160, 255), width=4)
+    for i in range(0, min(width, height) // 2, 12):
+        draw.rectangle([i, i, width - i, height - i], outline=((i * 7) % 255, (i * 3) % 255, 160, 255), width=4)
     buf = io.BytesIO()
     img.save(buf, format="PNG")
     return buf.getvalue()
