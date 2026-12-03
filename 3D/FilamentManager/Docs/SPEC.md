@@ -385,12 +385,13 @@ CREATE INDEX idx_job_usages_spool ON print_job_usages(spool_id);
    - 规则：传入 `align_with_ams: true` 时以 `round(initial_weight_g * ams_remain_pct / 100, 2)` 覆盖 `remaining_weight_g` 并记 `reason='ams_align'`；传 `status: 'empty'` 时同步清空在机位置、写 `finished_at` 并在 `ams_slots` 解除手绑；传 `status: 'opened'` 从 `empty` 恢复时清空 `finished_at`。
    - Response `200`：`{ "ok": true, "spool": { ... } }`
 
-3. **`PATCH /api/printers/:id` 与 `PATCH /api/printers/:id/ams/:amsId`（打印机与 AMS 重命名）**
+3. **`PATCH /api/printers/:id` 与 `PATCH /api/printers/:id/ams/:amsId`（打印机与 AMS 重命名，自动同步已有库存）**
    - Request：`{ "name": "书房 P3C" }`（非空，长度 `1..40` 字符）
-   - 规则：
-     - 重命名打印机：更新 `printers SET name = ?, name_customized = 1`，并在同一 `env.DB.batch()` 中执行 `UPDATE spools SET loc_printer = ? WHERE loc_printer_id = ?`。
-     - 重命名 AMS：更新 `ams_units SET name = ?, name_customized = 1`，并在同一 `env.DB.batch()` 中执行 `UPDATE spools SET loc_ams = ? WHERE loc_printer_id = ? AND loc_ams_id = ?`。
-   - Response `200`：`{ "ok": true, "name": "书房 P3C" }`
+   - 规则（不依赖边缘上报，改名瞬间通过 `env.DB.batch()` 原子同步全部已有库存）：
+     - 重命名打印机：更新 `printers SET name = ?, name_customized = 1, updated_at = ?`，并在同一 `batch` 中执行 `UPDATE spools SET loc_printer = ?, updated_at = ? WHERE loc_printer_id = ?`。
+     - 重命名 AMS：更新 `ams_units SET name = ?, name_customized = 1, updated_at = ?`，并在同一 `batch` 中执行 `UPDATE spools SET loc_ams = ?, updated_at = ? WHERE loc_printer_id = ? AND loc_ams_id = ?`。
+   - 读取兜底：`GET /api/spools` 与 `GET /api/projects` 均关联 `printers` / `ams_units` 最新名称，确保已有库存与历史统计永不出现旧名残留。
+   - Response `200`：`{ "ok": true, "name": "书房 P3C", "updated_spools_count": 3 }`
 
 4. **`POST /api/printers/:id/slots/:amsId/:slotId/bind`（非拓竹手动绑定/解绑）**
    - Request：`{ "spool_id": 5 }`（传 `null` 为解绑）
