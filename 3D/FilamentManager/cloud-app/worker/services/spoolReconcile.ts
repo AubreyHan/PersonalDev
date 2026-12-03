@@ -40,9 +40,11 @@ export async function reconcileSpoolToWeight(
   options: {
     reason: ReconcileReason;
     markEmpty?: boolean;
+    force?: boolean;
   },
 ) {
   const markEmpty = options.markEmpty ?? false;
+  const force = options.force ?? false;
   const targetRemaining = round2(targetRemainingG);
 
   const spool = await db
@@ -57,8 +59,8 @@ export async function reconcileSpoolToWeight(
     return { status: 404 as const, body: { error: 'Spool not found' } };
   }
 
-  // 终盘幂等保护：若已为 empty 且余量已归 0，直接返回不重复记账
-  if (markEmpty && spool.status === 'empty' && round2(spool.remaining_weight_g) === 0) {
+  // 终盘幂等保护：若已为 empty 且余量已归 0（且非强制二次回溯），直接返回不重复记账
+  if (!force && markEmpty && spool.status === 'empty' && round2(spool.remaining_weight_g) === 0) {
     return {
       status: 200 as const,
       body: {
@@ -140,7 +142,11 @@ export async function reconcileSpoolToWeight(
   const auditDelta = round2(targetRemaining - spool.remaining_weight_g);
 
   if (markEmpty) {
+    // 若此前在打印中途已触发过一次 reconcile_empty，清除旧的中间归零流水，仅保留最终完整回溯后的归零流水
     batchStmts.push(
+      db
+        .prepare("DELETE FROM spool_weight_logs WHERE spool_id = ? AND reason = 'reconcile_empty'")
+        .bind(spoolId),
       db
         .prepare(
           `UPDATE spools
@@ -213,11 +219,12 @@ export async function reconcileSpoolToWeight(
 export async function reconcileSpoolRunout(
   db: D1Database,
   spoolId: number,
-  options: { markEmpty?: boolean } = {},
+  options: { markEmpty?: boolean; force?: boolean } = {},
 ) {
   return reconcileSpoolToWeight(db, spoolId, 0, {
     reason: 'reconcile_empty',
     markEmpty: options.markEmpty ?? true,
+    force: options.force ?? false,
   });
 }
 

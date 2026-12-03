@@ -1,5 +1,6 @@
 import { round2 } from './amsSync';
 import { cleanProjectName } from './jobIngest';
+import { reconcileSpoolRunout } from './spoolReconcile';
 
 export const TRASH_RETENTION_DAYS = 7;
 const TRASH_RETENTION_MS = TRASH_RETENTION_DAYS * 24 * 60 * 60 * 1000;
@@ -572,11 +573,12 @@ export async function updateJobUsageWeight(
   ];
 
   let spoolRemainingG: number | null = null;
+  let shouldReconcileEmptySpool = false;
   if (usage.spool_id !== null && diff !== 0) {
     const spool = await db
-      .prepare('SELECT remaining_weight_g FROM spools WHERE id = ?')
+      .prepare('SELECT remaining_weight_g, status FROM spools WHERE id = ?')
       .bind(usage.spool_id)
-      .first<{ remaining_weight_g: number }>();
+      .first<{ remaining_weight_g: number; status: string }>();
     if (spool) {
       // diff > 0 表示消耗增多 -> 扣减余量（允许扣为负数）；diff < 0 表示消耗调小 -> 回补余量
       spoolRemainingG = round2(spool.remaining_weight_g - diff);
@@ -592,10 +594,17 @@ export async function updateJobUsageWeight(
           )
           .bind(usage.spool_id, actualDelta, spoolRemainingG, jobId, now),
       );
+      if (spool.status === 'empty') {
+        shouldReconcileEmptySpool = true;
+      }
     }
   }
 
   await db.batch(stmts);
+  if (shouldReconcileEmptySpool && usage.spool_id !== null) {
+    await reconcileSpoolRunout(db, usage.spool_id, { markEmpty: true, force: true });
+    spoolRemainingG = 0;
+  }
   const updatedUsage = await db
     .prepare('SELECT * FROM print_job_usages WHERE id = ?')
     .bind(usageId)

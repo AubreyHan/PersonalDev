@@ -1,4 +1,5 @@
 import { normalizeColorHex, normalizeTrayUuid, round2, upsertPrinterRecord } from './amsSync';
+import { reconcileSpoolRunout } from './spoolReconcile';
 import type { PrintJobStatus, UsageSource } from '../types';
 
 export interface PrintJobUsageInput {
@@ -199,11 +200,13 @@ export async function ingestPrintJob(db: D1Database, payload: PrintJobPayload) {
     }
   }
 
+  const emptySpoolsToReconcile: number[] = [];
+
   for (const [spoolId, totalUsedG] of deductBySpool.entries()) {
     const spool = await db
-      .prepare('SELECT remaining_weight_g FROM spools WHERE id = ?')
+      .prepare('SELECT remaining_weight_g, status FROM spools WHERE id = ?')
       .bind(spoolId)
-      .first<{ remaining_weight_g: number }>();
+      .first<{ remaining_weight_g: number; status: string }>();
     if (!spool) continue;
 
     // 允许余量扣减至负数（记录超额使用量），待耗材真正用完时再统一回溯纠偏
@@ -220,10 +223,18 @@ export async function ingestPrintJob(db: D1Database, payload: PrintJobPayload) {
         )
         .bind(spoolId, actualDelta, afterWeight, jobId, now),
     );
+    // 若该卷耗材在打印中途已先行被标记为物理用完 (empty)，本盘用量滞后到达后须自动二次回溯纠偏
+    if (spool.status === 'empty') {
+      emptySpoolsToReconcile.push(spoolId);
+    }
   }
 
   if (batchStmts.length > 0) {
     await db.batch(batchStmts);
+  }
+
+  for (const spoolId of emptySpoolsToReconcile) {
+    await reconcileSpoolRunout(db, spoolId, { markEmpty: true, force: true });
   }
 
   return {
