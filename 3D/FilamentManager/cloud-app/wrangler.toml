@@ -13,3 +13,6 @@ binding = "DB"
 database_name = "filament-db"
 database_id = "23d0a776-f541-4bc0-96c2-06aa118040df"
 migrations_dir = "migrations"
+
+[triggers]
+crons = ["0 3 * * *"]
