@@ -9,7 +9,7 @@ import socket
 import ssl
 import xml.etree.ElementTree as ET
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 from typing import Any
 
@@ -35,6 +35,190 @@ class Parsed3mfResult:
     plate_name: str
     usages: list[ParsedFilamentUsage]
     thumbnail_data_url: str | None
+    layer_extrusions: dict[int, dict[int, float]] = field(default_factory=dict)
+    total_layers: int = 0
+
+    @property
+    def has_gcode_layers(self) -> bool:
+        return self.total_layers > 0 and any(bool(v) for v in self.layer_extrusions.values())
+
+    def get_usage(self, filament_index: int) -> ParsedFilamentUsage | None:
+        for u in self.usages:
+            if u.filament_index == filament_index:
+                return u
+        return None
+
+    def _cum_extrusion_at(self, filament_index: int, layer: int) -> float:
+        by_layer = self.layer_extrusions.get(filament_index)
+        if not by_layer or layer <= 0:
+            return 0.0
+        val = 0.0
+        for ly, cum_e in by_layer.items():
+            if ly <= layer:
+                val = cum_e
+            else:
+                break
+        return val
+
+    def _total_extrusion(self, filament_index: int) -> float:
+        by_layer = self.layer_extrusions.get(filament_index)
+        if not by_layer:
+            return 0.0
+        return next(reversed(by_layer.values()))
+
+    def grams_for_layer_range(
+        self,
+        filament_index: int,
+        start_layer_exclusive: int = 0,
+        end_layer_inclusive: int | None = None,
+        fallback_start_pct: int = 0,
+        fallback_end_pct: int = 100,
+    ) -> float:
+        """
+        基于 .3mf 内 plate_X.gcode 的逐层挤出长度积分 + slice_info.config 总克数校准，
+        计算指定耗材在 (start_layer_exclusive, end_layer_inclusive] 层区间的精确消耗克数。
+        若 .3mf 缺失 G-code 或该耗材无逐层记录，则平滑降级为按进度百分比区间估算。
+        """
+        usage = self.get_usage(filament_index)
+        if usage is None or usage.used_g <= 0:
+            return 0.0
+
+        total_e = self._total_extrusion(filament_index)
+        if self.has_gcode_layers and total_e > 0:
+            e_start = self._cum_extrusion_at(filament_index, start_layer_exclusive) if start_layer_exclusive > 0 else 0.0
+            e_end = total_e if end_layer_inclusive is None else self._cum_extrusion_at(filament_index, end_layer_inclusive)
+            delta_e = max(0.0, e_end - e_start)
+            return round(usage.used_g * (delta_e / total_e), 2)
+
+        pct_span = max(0, min(100, fallback_end_pct) - max(0, fallback_start_pct))
+        return round(usage.used_g * (pct_span / 100.0), 2)
+
+
+_RE_LAYER_COUNT = re.compile(r";\s*layer\s+num/total_layer_count\s*:\s*(\d+)\s*/\s*(\d+)", re.IGNORECASE)
+_RE_M620 = re.compile(r"^M620\s+S(\d+)", re.IGNORECASE)
+_RE_TOOL = re.compile(r"^T(\d+)(?:\s|$)")
+_RE_MOVE_E = re.compile(r"^G[0123]\b.*\bE([+-]?\d+(?:\.\d+)?)", re.IGNORECASE)
+_RE_G92_E = re.compile(r"^G92\b.*\bE([+-]?\d+(?:\.\d+)?)", re.IGNORECASE)
+
+
+def parse_gcode_layer_extrusions(
+    gcode_text: str,
+    default_filament_index: int = 1,
+) -> tuple[dict[int, dict[int, float]], int]:
+    """
+    解析拓竹切片 G-code（Metadata/plate_X.gcode），按层累计每种耗材的净挤出毫米数：
+    - 兼容相对挤出 M83（拓竹默认）与绝对挤出 M82 + G92 E 重置；
+    - 兼容 ; layer num/total_layer_count: N/Total 与 ; CHANGE_LAYER 层边界标记；
+    - 兼容 M620 S<n>[A] 与 T<n> 多色换料指令（忽略 255 退料与 1000 冲刷伪工具号）。
+    返回 (cumulative_e_by_filament_and_layer, total_layers)。
+    """
+    relative_e = True
+    abs_e = 0.0
+    active_filament = max(1, default_filament_index)
+    current_layer = 0
+    total_layers = 0
+    pending_change_layer = False
+
+    running_e: dict[int, float] = {}
+    layer_cum: dict[int, dict[int, float]] = {}
+
+    def snapshot_layer(layer_no: int) -> None:
+        if layer_no <= 0:
+            return
+        for f_idx, val in running_e.items():
+            by_ly = layer_cum.setdefault(f_idx, {})
+            prev_val = next(reversed(by_ly.values()), 0.0) if by_ly else 0.0
+            # 单调非减，抵消回抽瞬间负值波动
+            by_ly[layer_no] = round(max(prev_val, val), 5)
+
+    for raw_line in gcode_text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+
+        if line.startswith(";"):
+            m_lc = _RE_LAYER_COUNT.match(line)
+            if m_lc:
+                new_layer = int(m_lc.group(1))
+                total_layers = max(total_layers, int(m_lc.group(2)), new_layer)
+                if current_layer > 0 and new_layer > current_layer:
+                    snapshot_layer(current_layer)
+                current_layer = new_layer
+                pending_change_layer = False
+            elif line.upper().startswith("; CHANGE_LAYER"):
+                if pending_change_layer:
+                    snapshot_layer(current_layer)
+                    current_layer += 1
+                    total_layers = max(total_layers, current_layer)
+                pending_change_layer = True
+            continue
+
+        if pending_change_layer:
+            if current_layer > 0:
+                snapshot_layer(current_layer)
+            current_layer += 1
+            total_layers = max(total_layers, current_layer)
+            pending_change_layer = False
+
+        # 去掉行尾注释
+        semi = line.find(";")
+        cmd = line[:semi].strip() if semi != -1 else line
+        if not cmd:
+            continue
+
+        upper_prefix = cmd[:4].upper()
+        if upper_prefix.startswith("M83"):
+            relative_e = True
+            continue
+        if upper_prefix.startswith("M82"):
+            relative_e = False
+            continue
+
+        if upper_prefix.startswith("G92"):
+            m_g92 = _RE_G92_E.match(cmd)
+            if m_g92:
+                abs_e = float(m_g92.group(1))
+            continue
+
+        if upper_prefix.startswith("M620"):
+            m_620 = _RE_M620.match(cmd)
+            if m_620:
+                slot_idx = int(m_620.group(1))
+                if 0 <= slot_idx < 64:
+                    active_filament = slot_idx + 1
+            continue
+
+        if cmd[0] in ("T", "t"):
+            m_t = _RE_TOOL.match(cmd)
+            if m_t:
+                slot_idx = int(m_t.group(1))
+                if 0 <= slot_idx < 64:
+                    active_filament = slot_idx + 1
+            continue
+
+        if cmd[0] in ("G", "g"):
+            m_e = _RE_MOVE_E.match(cmd)
+            if m_e:
+                e_val = float(m_e.group(1))
+                if relative_e:
+                    delta_e = e_val
+                else:
+                    delta_e = e_val - abs_e
+                    abs_e = e_val
+                running_e[active_filament] = running_e.get(active_filament, 0.0) + delta_e
+
+    if pending_change_layer:
+        if current_layer > 0:
+            snapshot_layer(current_layer)
+        current_layer += 1
+        total_layers = max(total_layers, current_layer)
+
+    final_layer = max(current_layer, total_layers, 1 if running_e else 0)
+    if final_layer > 0:
+        snapshot_layer(final_layer)
+        total_layers = max(total_layers, final_layer)
+
+    return layer_cum, total_layers
 
 
 class ImplicitFTPTLS(ftplib.FTP_TLS):
@@ -222,11 +406,42 @@ def parse_3mf_bytes(
 
         thumb_url = compress_thumbnail_to_webp_data_url(thumb_bytes) if thumb_bytes else None
 
+        # 解析对应 plate 的 G-code 逐层挤出长度（用于中途换盘/多色失败的精确克数拆分）
+        gcode_candidates = [
+            f"Metadata/plate_{chosen_plate_idx}.gcode",
+            f"Metadata/plate_{target_plate_idx}.gcode",
+            "Metadata/plate_1.gcode",
+        ]
+        gcode_bytes: bytes | None = None
+        for cand in gcode_candidates:
+            if cand in names:
+                gcode_bytes = zf.read(cand)
+                break
+        if gcode_bytes is None:
+            for n in sorted(names):
+                if re.match(r"Metadata/plate_\d+\.gcode$", n, re.IGNORECASE):
+                    gcode_bytes = zf.read(n)
+                    break
+
+        layer_extrusions: dict[int, dict[int, float]] = {}
+        total_layers = 0
+        if gcode_bytes:
+            default_fil = usages[0].filament_index if usages else 1
+            try:
+                layer_extrusions, total_layers = parse_gcode_layer_extrusions(
+                    gcode_bytes.decode("utf-8", errors="ignore"),
+                    default_filament_index=default_fil,
+                )
+            except Exception as exc:
+                logger.warning("解析 .3mf 内 G-code 逐层挤出量失败，将回退进度估算: %s", exc)
+
         return Parsed3mfResult(
             plate_index=chosen_plate_idx,
             plate_name=plate_name or fallback_plate_name or f"plate_{chosen_plate_idx}",
             usages=usages,
             thumbnail_data_url=thumb_url,
+            layer_extrusions=layer_extrusions,
+            total_layers=total_layers,
         )
 
 

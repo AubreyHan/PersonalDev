@@ -576,9 +576,9 @@ export async function updateJobUsageWeight(
   let shouldReconcileEmptySpool = false;
   if (usage.spool_id !== null && diff !== 0) {
     const spool = await db
-      .prepare('SELECT remaining_weight_g, status FROM spools WHERE id = ?')
+      .prepare('SELECT remaining_weight_g, status, runout_confirmed FROM spools WHERE id = ?')
       .bind(usage.spool_id)
-      .first<{ remaining_weight_g: number; status: string }>();
+      .first<{ remaining_weight_g: number; status: string; runout_confirmed: number }>();
     if (spool) {
       // diff > 0 表示消耗增多 -> 扣减余量（允许扣为负数）；diff < 0 表示消耗调小 -> 回补余量
       spoolRemainingG = round2(spool.remaining_weight_g - diff);
@@ -594,7 +594,7 @@ export async function updateJobUsageWeight(
           )
           .bind(usage.spool_id, actualDelta, spoolRemainingG, jobId, now),
       );
-      if (spool.status === 'empty') {
+      if (spool.status === 'empty' && spool.runout_confirmed === 1) {
         shouldReconcileEmptySpool = true;
       }
     }
