@@ -218,18 +218,36 @@ describe('Spool Negative Weight & Back-Propagation Reconcile Engine', () => {
       .first<{ remaining_weight_g: number }>();
     expect(negState?.remaining_weight_g).toBe(-30);
 
-    // Trigger reconcile-empty (either via device or PWA manual button)
-    const recRes = await SELF.fetch(`https://example.com/api/spools/${sp!.id}/reconcile-empty`, {
+    // Security gate: BEFORE printer reports runout, manual reconcile-empty & status='empty' MUST be rejected with 400!
+    const blockedRec = await SELF.fetch(`https://example.com/api/spools/${sp!.id}/reconcile-empty`, {
       method: 'POST',
       headers: { cookie },
+    });
+    expect(blockedRec.status).toBe(400);
+    const blockedPatch = await SELF.fetch(`https://example.com/api/spools/${sp!.id}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ status: 'empty' }),
+    });
+    expect(blockedPatch.status).toBe(400);
+
+    // Printer reports real runout -> sets runout_confirmed = 1 and reconciles initial_weight_g = a = 1030g
+    const recRes = await postIngest('/filament-runout', {
+      printer_serial: PRINTER_SERIAL,
+      tray_uuid: UUID_B,
+      ams_id: 'AMS-33',
+      slot_id: '2',
+      hms_code: '07008011',
     });
     expect(recRes.status).toBe(200);
     const recBody = (await recRes.json()) as {
       new_initial_weight_g: number;
       new_remaining_weight_g: number;
+      total_consumed_g: number;
       reconcile_delta_g: number;
     };
     expect(recBody.new_initial_weight_g).toBe(1030);
+    expect(recBody.total_consumed_g).toBe(1030);
     expect(recBody.new_remaining_weight_g).toBe(0);
     expect(recBody.reconcile_delta_g).toBe(30);
 
@@ -475,5 +493,157 @@ describe('Spool Negative Weight & Back-Propagation Reconcile Engine', () => {
       initial_weight_g: 136.63,
       remaining_weight_g: 0,
     });
+  });
+
+  it('Scenario 5: instant mid-print runout with consumed_g_before_runout reconciles immediately, and subsequent print-job with already_deducted=true avoids double deduction', async () => {
+    await postIngest('/ams-snapshot', {
+      printer_serial: PRINTER_SERIAL,
+      printer_name: 'P3C',
+      ams_units: [{ ams_id: 'AMS-33', slot_count: 7 }],
+      slots: [
+        {
+          ams_id: 'AMS-33',
+          slot_id: '1',
+          is_empty: false,
+          tray_uuid: UUID_A,
+          material: 'PLA',
+          sub_brand: 'PLA Matte',
+          color_hex: '0078BFFF',
+          tray_weight_g: 1000,
+          remain_pct: 100,
+        },
+        {
+          ams_id: 'AMS-33',
+          slot_id: '3',
+          is_empty: false,
+          tray_uuid: UUID_B,
+          material: 'PLA',
+          sub_brand: 'PLA Matte',
+          color_hex: '0078BFFF',
+          tray_weight_g: 1000,
+          remain_pct: 50,
+        },
+      ],
+    });
+
+    // Previous small print of 1.63g on UUID_A
+    await postIngest('/print-job', {
+      printer_serial: PRINTER_SERIAL,
+      dedup_key: 'inst-small-1',
+      plate_name: 'Small_1',
+      status: 'finished',
+      progress_pct: 100,
+      duration_sec: 180,
+      usage_source: '3mf',
+      finished_at: '2026-12-03T09:00:00Z',
+      usages: [{ ams_id: 'AMS-33', slot_id: '1', tray_uuid: UUID_A, material: 'PLA Matte', color_hex: '0078BFFF', planned_g: 1.63 }],
+    });
+
+    // Mid-print runout arrives IMMEDIATELY with G-code exact consumed_g_before_runout = 130.42g
+    const runoutKey = `${PRINTER_SERIAL}:big-subtask:runout:${UUID_A}`;
+    const runoutRes = await postIngest('/filament-runout', {
+      printer_serial: PRINTER_SERIAL,
+      tray_uuid: UUID_A,
+      ams_id: 'AMS-33',
+      slot_id: '1',
+      reason: 'auto_refill_exhausted',
+      consumed_g_before_runout: 130.42,
+      runout_dedup_key: runoutKey,
+    });
+    expect(runoutRes.status).toBe(200);
+    const runoutBody = (await runoutRes.json()) as {
+      new_initial_weight_g: number;
+      new_remaining_weight_g: number;
+      pre_settled_g: number;
+    };
+    expect(runoutBody.pre_settled_g).toBe(130.42);
+    expect(runoutBody.new_initial_weight_g).toBe(132.05);
+    expect(runoutBody.new_remaining_weight_g).toBe(0);
+
+    // Duplicate runout delivery with same runout_dedup_key MUST remain idempotent (still 132.05g)
+    const dupRunout = await postIngest('/filament-runout', {
+      printer_serial: PRINTER_SERIAL,
+      tray_uuid: UUID_A,
+      ams_id: 'AMS-33',
+      slot_id: '1',
+      reason: 'auto_refill_exhausted',
+      consumed_g_before_runout: 130.42,
+      runout_dedup_key: runoutKey,
+    });
+    expect(dupRunout.status).toBe(200);
+
+    const spAImmediate = await env.DB
+      .prepare('SELECT id, status, runout_confirmed, initial_weight_g, remaining_weight_g FROM spools WHERE tray_uuid = ?')
+      .bind(UUID_A)
+      .first<Record<string, unknown>>();
+    expect(spAImmediate).toMatchObject({
+      status: 'empty',
+      runout_confirmed: 1,
+      initial_weight_g: 132.05,
+      remaining_weight_g: 0,
+    });
+
+    // Later the print finishes: print-job records BOTH UUID_A (already_deducted=true) and UUID_B (69.58g)
+    const finishRes = await postIngest('/print-job', {
+      printer_serial: PRINTER_SERIAL,
+      dedup_key: 'inst-big-2',
+      plate_name: 'Big_AutoRefill_Part',
+      status: 'finished',
+      progress_pct: 100,
+      duration_sec: 7200,
+      usage_source: '3mf',
+      finished_at: '2026-12-03T12:00:00Z',
+      usages: [
+        {
+          ams_id: 'AMS-33',
+          slot_id: '1',
+          tray_uuid: UUID_A,
+          material: 'PLA Matte',
+          color_hex: '0078BFFF',
+          planned_g: 130.42,
+          used_g: 130.42,
+          already_deducted: true,
+          runout_dedup_key: runoutKey,
+        },
+        {
+          ams_id: 'AMS-33',
+          slot_id: '3',
+          tray_uuid: UUID_B,
+          material: 'PLA Matte',
+          color_hex: '0078BFFF',
+          planned_g: 69.58,
+          used_g: 69.58,
+        },
+      ],
+    });
+    expect(finishRes.status).toBe(201);
+    const { project_id, job_id } = (await finishRes.json()) as { project_id: number; job_id: number };
+
+    // UUID_A MUST NOT be double-deducted (remains 132.05 / 0), and its pre-settled log now links ref_job_id!
+    const spAFinal = await env.DB
+      .prepare('SELECT status, initial_weight_g, remaining_weight_g FROM spools WHERE tray_uuid = ?')
+      .bind(UUID_A)
+      .first<Record<string, unknown>>();
+    expect(spAFinal).toEqual({ status: 'empty', initial_weight_g: 132.05, remaining_weight_g: 0 });
+
+    const linkedLog = await env.DB
+      .prepare('SELECT ref_job_id, delta_g FROM spool_weight_logs WHERE runout_dedup_key = ?')
+      .bind(runoutKey)
+      .first<{ ref_job_id: number; delta_g: number }>();
+    expect(linkedLog).toEqual({ ref_job_id: job_id, delta_g: -130.42 });
+
+    // UUID_B deducted exactly 69.58g from 500g -> 430.42g
+    const spBFinal = await env.DB
+      .prepare('SELECT remaining_weight_g FROM spools WHERE tray_uuid = ?')
+      .bind(UUID_B)
+      .first<{ remaining_weight_g: number }>();
+    expect(spBFinal?.remaining_weight_g).toBe(430.42);
+
+    // Project summary shows full 200g total across both spools
+    const projRes = await SELF.fetch(`https://example.com/api/projects/${project_id}`, {
+      headers: { cookie },
+    });
+    const projBody = (await projRes.json()) as { project: { total_used_g: number } };
+    expect(projBody.project.total_used_g).toBe(200);
   });
 });

@@ -304,7 +304,7 @@ def test_periodic_pushall_triggers_after_interval():
     cloud.close()
 
 
-def test_worker_detects_filament_runout_via_print_error_and_posts_after_print_job():
+def test_worker_detects_filament_runout_via_print_error_and_settles_immediately_without_double_deduct():
     posted: list[tuple[str, dict[str, Any]]] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -334,7 +334,7 @@ def test_worker_detects_filament_runout_via_print_error_and_posts_after_print_jo
     running_msg["print"]["ams"]["tray_now"] = "0"
     worker.handle_report_payload(running_msg)
 
-    # Printer pauses with AMS filament runout print_error = 0x07008011 (decimal 117473297)
+    # Printer pauses with AMS filament runout print_error = 0x07008011 -> settles 130g IMMEDIATELY
     runout_msg = _make_p3c_report(
         "PAUSE",
         extra_print={
@@ -344,16 +344,20 @@ def test_worker_detects_filament_runout_via_print_error_and_posts_after_print_jo
         },
     )
     runout_msg["print"]["ams"]["tray_now"] = "0"
-    # Slot 1 empties upon runout
     runout_msg["print"]["ams"]["ams"][0]["tray"][0] = {"id": "0"}
     worker.handle_report_payload(runout_msg)
     # Second identical runout frame must be deduplicated
     worker.handle_report_payload(runout_msg)
 
-    # During active print, runout is held until print finalizes (so 130g isn't missed!)
-    assert [path for path, _ in posted if path == "/api/ingest/filament-runout"] == []
+    runouts = [body for path, body in posted if path == "/api/ingest/filament-runout"]
+    assert len(runouts) == 1
+    assert runouts[0]["tray_uuid"] == UUID_BLACK
+    assert runouts[0]["hms_code"] == "07008011"
+    assert runouts[0]["reason"] == "print_error_runout"
+    assert runouts[0]["consumed_g_before_runout"] == 130.0
+    assert runouts[0]["runout_dedup_key"]
 
-    # User cancels print (FAILED at 65%) -> print-job (130g) posted FIRST with preserved UUID, runout posted SECOND
+    # User cancels print (FAILED at 65%) -> print-job marks UUID_BLACK usage as already_deducted=True
     failed_msg = _make_p3c_report(
         "FAILED",
         extra_print={"subtask_id": "runout-job-1", "mc_percent": 65},
@@ -361,20 +365,17 @@ def test_worker_detects_filament_runout_via_print_error_and_posts_after_print_jo
     failed_msg["print"]["ams"]["ams"][0]["tray"][0] = {"id": "0"}
     worker.handle_report_payload(failed_msg)
 
-    events = [(path, body) for path, body in posted if path in ("/api/ingest/print-job", "/api/ingest/filament-runout")]
-    assert [path for path, _ in events] == ["/api/ingest/print-job", "/api/ingest/filament-runout"]
-    job = events[0][1]
-    assert len(job["usages"]) == 1
-    assert job["usages"][0]["tray_uuid"] == UUID_BLACK
-    assert job["usages"][0]["used_g"] == 130.0
-    runout = events[1][1]
-    assert runout["tray_uuid"] == UUID_BLACK
-    assert runout["hms_code"] == "07008011"
-    assert runout["reason"] == "print_error_runout"
+    jobs = [body for path, body in posted if path == "/api/ingest/print-job"]
+    assert len(jobs) == 1
+    assert len(jobs[0]["usages"]) == 1
+    assert jobs[0]["usages"][0]["tray_uuid"] == UUID_BLACK
+    assert jobs[0]["usages"][0]["used_g"] == 130.0
+    assert jobs[0]["usages"][0]["already_deducted"] is True
+    assert jobs[0]["usages"][0]["runout_dedup_key"] == runouts[0]["runout_dedup_key"]
     cloud.close()
 
 
-def test_worker_mid_print_auto_refill_splits_usage_and_posts_job_before_runout():
+def test_worker_mid_print_auto_refill_uses_exact_gcode_layers_and_settles_at_handover():
     posted: list[tuple[str, dict[str, Any]]] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -383,18 +384,35 @@ def test_worker_mid_print_auto_refill_splits_usage_and_posts_job_before_runout()
         posted.append((request.url.path, json.loads(request.content.decode("utf-8"))))
         return httpx.Response(200, json={"ok": True})
 
-    def make_single_color_3mf(used_g: float) -> bytes:
-        xml = f"""<?xml version="1.0" encoding="UTF-8"?>
+    # Asymmetric G-code: total 200g, layers 1-2 use 140mm (70% -> 140g!) even though mc_percent is only 50%!
+    def make_single_color_3mf_with_gcode() -> bytes:
+        xml = """<?xml version="1.0" encoding="UTF-8"?>
 <config>
   <plate>
     <metadata key="index" value="1"/>
     <metadata key="name" value="AutoRefill_Big_Part"/>
-    <filament id="1" type="PLA Matte" color="#0078BF" used_m="60.0" used_g="{used_g}"/>
+    <filament id="1" type="PLA Matte" color="#0078BF" used_m="60.0" used_g="200.0"/>
   </plate>
 </config>"""
+        gcode = """M83
+M620 S0A
+; CHANGE_LAYER
+; layer num/total_layer_count: 1/4
+G1 X10 Y10 E80.0
+; CHANGE_LAYER
+; layer num/total_layer_count: 2/4
+G1 X20 Y20 E60.0
+; CHANGE_LAYER
+; layer num/total_layer_count: 3/4
+G1 X30 Y30 E30.0
+; CHANGE_LAYER
+; layer num/total_layer_count: 4/4
+G1 X40 Y40 E30.0
+"""
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w") as zf:
             zf.writestr("Metadata/slice_info.config", xml.encode("utf-8"))
+            zf.writestr("Metadata/plate_1.gcode", gcode.encode("utf-8"))
         return buf.getvalue()
 
     uuid_sp002 = "365DF55F218D4FE582027F25183AE8E3"
@@ -405,6 +423,7 @@ def test_worker_mid_print_auto_refill_splits_usage_and_posts_job_before_runout()
         tray_now: str,
         slot1_empty: bool = False,
         mc_percent: int = 0,
+        layer_num: int = 1,
     ) -> dict[str, Any]:
         slot1 = (
             {"id": "0"}
@@ -436,6 +455,8 @@ def test_worker_mid_print_auto_refill_splits_usage_and_posts_job_before_runout()
                 "gcode_file": "/data/Metadata/plate_1.gcode",
                 "ams_mapping": [0],
                 "mc_percent": mc_percent,
+                "layer_num": layer_num,
+                "total_layer_num": 4,
                 "ams": {
                     "tray_now": tray_now,
                     "ams": [
@@ -453,28 +474,113 @@ def test_worker_mid_print_auto_refill_splits_usage_and_posts_job_before_runout()
     worker = PrinterMqttWorker(
         printer=_make_printer(),
         cloud=cloud,
-        ftps_loader=lambda ip, code, gfile, port: make_single_color_3mf(200.0),
+        ftps_loader=lambda ip, code, gfile, port: make_single_color_3mf_with_gcode(),
     )
 
     # 1. Start printing on Slot 1 (SP-002)
-    worker.handle_report_payload(make_blue_report("RUNNING", tray_now="0", slot1_empty=False, mc_percent=10))
-    # 2. Multi-packet auto-refill at 65%: first Slot 1 empties, next frame switches tray_now -> 2 (Slot 3 / SP-001)
-    worker.handle_report_payload(make_blue_report("RUNNING", tray_now="0", slot1_empty=True, mc_percent=65))
-    worker.handle_report_payload(make_blue_report("RUNNING", tray_now="2", slot1_empty=True, mc_percent=65))
-    # 3. Print finishes at 100%
-    worker.handle_report_payload(make_blue_report("FINISH", tray_now="2", slot1_empty=True, mc_percent=100))
+    worker.handle_report_payload(make_blue_report("RUNNING", tray_now="0", slot1_empty=False, mc_percent=10, layer_num=1))
+    # 2. Auto-refill at layer 2 (mc_percent=50%, but G-code layer 1-2 is exact 140g!):
+    worker.handle_report_payload(make_blue_report("RUNNING", tray_now="0", slot1_empty=True, mc_percent=50, layer_num=2))
+    worker.handle_report_payload(make_blue_report("RUNNING", tray_now="2", slot1_empty=True, mc_percent=50, layer_num=2))
 
-    events = [(path, body) for path, body in posted if path in ("/api/ingest/print-job", "/api/ingest/filament-runout")]
-    assert [path for path, _ in events] == ["/api/ingest/print-job", "/api/ingest/filament-runout"]
+    # IMMEDIATELY at handover (before FINISH!), filament-runout is posted with exact 140.0g!
+    runouts = [body for path, body in posted if path == "/api/ingest/filament-runout"]
+    assert len(runouts) == 1
+    assert runouts[0]["tray_uuid"] == uuid_sp002
+    assert runouts[0]["reason"] == "auto_refill_exhausted"
+    assert runouts[0]["consumed_g_before_runout"] == 140.0
 
-    job = events[0][1]
-    assert len(job["usages"]) == 2
-    assert job["usages"][0]["tray_uuid"] == uuid_sp002
-    assert job["usages"][0]["used_g"] == 130.0
-    assert job["usages"][1]["tray_uuid"] == uuid_sp001
-    assert job["usages"][1]["used_g"] == 70.0
+    # 3. Print finishes at layer 4 -> print-job splits 140g (already_deducted=True) + 60g (SP-001)
+    worker.handle_report_payload(make_blue_report("FINISH", tray_now="2", slot1_empty=True, mc_percent=100, layer_num=4))
 
-    runout = events[1][1]
-    assert runout["tray_uuid"] == uuid_sp002
-    assert runout["reason"] == "auto_refill_exhausted"
+    jobs = [body for path, body in posted if path == "/api/ingest/print-job"]
+    assert len(jobs) == 1
+    assert len(jobs[0]["usages"]) == 2
+    assert jobs[0]["usages"][0]["tray_uuid"] == uuid_sp002
+    assert jobs[0]["usages"][0]["used_g"] == 140.0
+    assert jobs[0]["usages"][0]["already_deducted"] is True
+    assert jobs[0]["usages"][1]["tray_uuid"] == uuid_sp001
+    assert jobs[0]["usages"][1]["used_g"] == 60.0
+    assert jobs[0]["usages"][1].get("already_deducted") is None
+    cloud.close()
+
+
+def test_worker_failed_multicolor_uses_exact_gcode_layer_and_skips_unprinted_color():
+    posted: list[tuple[str, dict[str, Any]]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        import json
+
+        posted.append((request.url.path, json.loads(request.content.decode("utf-8"))))
+        return httpx.Response(200, json={"ok": True})
+
+    def make_multicolor_3mf() -> bytes:
+        xml = """<?xml version="1.0" encoding="UTF-8"?>
+<config>
+  <plate>
+    <metadata key="index" value="1"/>
+    <metadata key="name" value="TwoTone_TopLogo"/>
+    <filament id="1" type="PETG-HF" color="#000000" used_m="30.0" used_g="100.0"/>
+    <filament id="2" type="PLA Matte" color="#FFFFFF" used_m="10.0" used_g="30.0"/>
+  </plate>
+</config>"""
+        gcode = """M83
+M620 S0A
+; layer num/total_layer_count: 1/4
+G1 X10 Y10 E50.0
+; layer num/total_layer_count: 2/4
+G1 X20 Y20 E30.0
+; layer num/total_layer_count: 3/4
+G1 X30 Y30 E20.0
+M620 S1A
+G1 X40 Y40 E15.0
+; layer num/total_layer_count: 4/4
+G1 X50 Y50 E15.0
+"""
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("Metadata/slice_info.config", xml.encode("utf-8"))
+            zf.writestr("Metadata/plate_1.gcode", gcode.encode("utf-8"))
+        return buf.getvalue()
+
+    http_client = httpx.Client(base_url="https://example.workers.dev", transport=httpx.MockTransport(handler))
+    cloud = CloudClient(CloudConfig(base_url="https://example.workers.dev", api_token="tok"), http_client=http_client)
+    worker = PrinterMqttWorker(
+        printer=_make_printer(),
+        cloud=cloud,
+        ftps_loader=lambda ip, code, gfile, port: make_multicolor_3mf(),
+    )
+
+    worker.handle_report_payload(
+        _make_p3c_report(
+            "RUNNING",
+            extra_print={
+                "subtask_id": "mc-fail-1",
+                "gcode_file": "/cache/TwoTone.3mf",
+                "ams_mapping": [0, 1],
+                "mc_percent": 50,
+                "layer_num": 2,
+                "total_layer_num": 4,
+            },
+        )
+    )
+    worker.handle_report_payload(
+        _make_p3c_report(
+            "FAILED",
+            extra_print={
+                "subtask_id": "mc-fail-1",
+                "gcode_file": "/cache/TwoTone.3mf",
+                "mc_percent": 50,
+                "layer_num": 2,
+                "total_layer_num": 4,
+            },
+        )
+    )
+
+    jobs = [body for path, body in posted if path == "/api/ingest/print-job"]
+    assert len(jobs) == 1
+    # Only Black PETG (80.0g) was extruded by layer 2; White PLA (only in layers 3-4) is 0g and omitted!
+    assert len(jobs[0]["usages"]) == 1
+    assert jobs[0]["usages"][0]["tray_uuid"] == UUID_BLACK
+    assert jobs[0]["usages"][0]["used_g"] == 80.0
     cloud.close()

@@ -95,3 +95,51 @@ def test_build_3mf_candidate_paths_prioritizes_subtask_name_over_plate_gcode():
     assert "/cache/plate4_base_back_right.gcode.3mf" in paths
     assert "/plate4_base_back_right.3mf" in paths
     assert "/data/Metadata/plate_1.3mf" in paths
+
+
+def test_parse_3mf_gcode_per_layer_extrusions_handles_asymmetric_multicolor():
+    # Filament 1 (total 100g): prints 80mm in layers 1-2, 20mm in layers 3-4 -> layer 2 = exact 80.0g!
+    # Filament 2 (total 40g): prints 0mm in layers 1-2, 50mm in layers 3-4 -> layer 2 = exact 0.0g!
+    slice_xml = """<?xml version="1.0" encoding="UTF-8"?>
+<config>
+  <plate>
+    <metadata key="index" value="1"/>
+    <metadata key="name" value="Asymmetric_MultiColor"/>
+    <filament id="1" type="PLA Matte" color="#0078BF" used_m="33.0" used_g="100.00"/>
+    <filament id="2" type="PLA Matte" color="#FFFFFF" used_m="13.0" used_g="40.00"/>
+  </plate>
+</config>
+"""
+    gcode = """M83
+M620 S0A
+; CHANGE_LAYER
+; layer num/total_layer_count: 1/4
+G1 X10 Y10 E50.0
+G1 E-0.8
+G1 E0.8
+; CHANGE_LAYER
+; layer num/total_layer_count: 2/4
+G1 X20 Y20 E30.0
+; CHANGE_LAYER
+; layer num/total_layer_count: 3/4
+G1 X30 Y30 E20.0
+M620 S1A
+G1 X40 Y40 E25.0
+; CHANGE_LAYER
+; layer num/total_layer_count: 4/4
+G1 X50 Y50 E25.0
+M620 S255
+"""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("Metadata/slice_info.config", slice_xml.encode("utf-8"))
+        zf.writestr("Metadata/plate_1.gcode", gcode.encode("utf-8"))
+
+    res = parse_3mf_bytes(buf.getvalue(), gcode_file="/data/Metadata/plate_1.gcode")
+    assert res.has_gcode_layers is True
+    assert res.total_layers == 4
+    # At layer 2 (50% of layers, but 80% of Filament 1's material and 0% of Filament 2's material!)
+    assert res.grams_for_layer_range(1, 0, 2, fallback_start_pct=0, fallback_end_pct=50) == 80.0
+    assert res.grams_for_layer_range(1, 2, None, fallback_start_pct=50, fallback_end_pct=100) == 20.0
+    assert res.grams_for_layer_range(2, 0, 2, fallback_start_pct=0, fallback_end_pct=50) == 0.0
+    assert res.grams_for_layer_range(2, 2, None, fallback_start_pct=50, fallback_end_pct=100) == 40.0
