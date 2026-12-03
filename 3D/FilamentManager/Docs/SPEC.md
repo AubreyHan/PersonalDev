@@ -1,6 +1,6 @@
 # 详细设计与接口规范 (SPEC) — FilamentManager
 
-> **版本**：v1.1  
+> **版本**：v1.2  
 > **日期**：2026-12-03
 
 ---
@@ -22,19 +22,33 @@ CREATE TABLE app_config (
 -- 2. 打印机设备表（支持多台，由边缘上报自动 Upsert，默认首台为 P3C）
 CREATE TABLE printers (
   id TEXT PRIMARY KEY,                  -- 固定取打印机序列号 SN，作为全局稳定主键
-  name TEXT NOT NULL,                   -- 显示名称，如 "P3C"（允许随时修改，不影响关联）
+  name TEXT NOT NULL,                   -- 易记显示名称，如 "书房 P3C"（表格/统计统一展示此名）
+  name_customized INTEGER NOT NULL DEFAULT 0, -- 1=用户已在 PWA 自定义改名，边缘上报不可覆盖
   model TEXT NOT NULL DEFAULT 'P3C',    -- 机型，如 "P3C" / "X1C"
-  serial TEXT UNIQUE NOT NULL,          -- 拓竹打印机序列号 SN
+  serial TEXT UNIQUE NOT NULL,          -- 拓竹打印机序列号 SN（仅后台识别与设备详情折叠展示）
   last_seen_at TEXT,                    -- 最近一次心跳/上报时间
   last_gcode_state TEXT,                -- IDLE / RUNNING / PAUSE / FINISH / FAILED
-  ams_meta_json TEXT,                   -- JSON: 各 AMS 单元的槽位数、温度、湿度、烘干剩余时间
   last_snapshot_summary TEXT,           -- JSON: 最近一次快照同步摘要（诊断用）
   last_sync_error TEXT,                 -- 最近一次边缘采集或 FTPS 告警信息（诊断用）
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
 
--- 3. 耗材线轴主表（每卷物理耗材 1 条记录）
+-- 3. AMS 单元表（支持每台打印机挂载多个 AMS 单元及外挂料架，独立命名便于记忆）
+CREATE TABLE ams_units (
+  printer_id TEXT NOT NULL REFERENCES printers(id) ON DELETE CASCADE,
+  ams_id TEXT NOT NULL,                 -- 设备端原始编号，如 "AMS-0" / "AMS-1" / "external"
+  name TEXT NOT NULL,                   -- 易记显示名称，如 "顶部 AMS 3P" / "外挂料架"（表格/统计统一展示）
+  name_customized INTEGER NOT NULL DEFAULT 0, -- 1=用户已在 PWA 自定义改名，边缘上报不可覆盖
+  slot_count INTEGER NOT NULL DEFAULT 4, -- 槽位数（AMS 3P 为 7，传统 AMS 为 4，外挂为 1）
+  temp REAL,                            -- 实时温度 (°C)
+  humidity INTEGER,                     -- 实时湿度
+  dry_time INTEGER DEFAULT 0,           -- 烘干剩余分钟数
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (printer_id, ams_id)
+);
+
+-- 4. 耗材线轴主表（每卷物理耗材 1 条记录）
 CREATE TABLE spools (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   spool_code TEXT UNIQUE NOT NULL,      -- 递增可读编号，如 "SP-001"
@@ -63,8 +77,9 @@ CREATE TABLE spools (
   status TEXT NOT NULL DEFAULT 'unopened'
     CHECK (status IN ('unopened', 'in_use', 'opened', 'empty')),
 
-  -- 三段式在机位置（逻辑关联严格走 loc_printer_id，展示用三字段不在机统一存 '无'）
+  -- 三段式在机位置（逻辑关联严格走 loc_printer_id + loc_ams_id；展示三字段统一存自定义易记名，不在机存 '无'）
   loc_printer_id TEXT REFERENCES printers(id) ON DELETE SET NULL,
+  loc_ams_id TEXT,                      -- 对应 ams_units.ams_id，不在机为 NULL
   loc_printer TEXT NOT NULL DEFAULT '无',
   loc_ams TEXT NOT NULL DEFAULT '无',
   loc_slot TEXT NOT NULL DEFAULT '无',
@@ -90,7 +105,7 @@ CREATE INDEX idx_spools_status ON spools(status);
 CREATE INDEX idx_spools_loc_printer_id ON spools(loc_printer_id, status);
 CREATE INDEX idx_spools_location ON spools(loc_printer, loc_ams, loc_slot);
 
--- 4. AMS 实时槽位表（用于前端渲染 AMS 3P 7槽位图 & 非拓竹手动槽位绑定）
+-- 5. AMS 实时槽位表（用于前端渲染 AMS 3P 7槽位图 & 非拓竹手动槽位绑定）
 CREATE TABLE ams_slots (
   printer_id TEXT NOT NULL REFERENCES printers(id) ON DELETE CASCADE,
   ams_id TEXT NOT NULL,                 -- 如 "AMS-0"、"外挂料架"
@@ -107,7 +122,7 @@ CREATE TABLE ams_slots (
   PRIMARY KEY (printer_id, ams_id, slot_id)
 );
 
--- 5. 耗材重量变更流水（用于回溯打印扣减、称重校准与项目修改回补）
+-- 6. 耗材重量变更流水（用于回溯打印扣减、称重校准与项目修改回补）
 CREATE TABLE spool_weight_logs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   spool_id INTEGER NOT NULL REFERENCES spools(id) ON DELETE CASCADE,
@@ -118,7 +133,7 @@ CREATE TABLE spool_weight_logs (
   created_at TEXT NOT NULL
 );
 
--- 6. 打印项目表（支持重命名、多盘合并）
+-- 7. 打印项目表（支持重命名、多盘合并）
 CREATE TABLE print_projects (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL,                   -- 项目名称（默认源自首盘切片名，支持随时重命名）
@@ -127,7 +142,7 @@ CREATE TABLE print_projects (
   updated_at TEXT NOT NULL
 );
 
--- 7. 单次打印记录表（Print Job，多盘归属于同一个 PrintProject）
+-- 8. 单次打印记录表（Print Job，多盘归属于同一个 PrintProject）
 CREATE TABLE print_jobs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   project_id INTEGER NOT NULL REFERENCES print_projects(id) ON DELETE CASCADE,
@@ -148,7 +163,7 @@ CREATE TABLE print_jobs (
 
 CREATE INDEX idx_print_jobs_project ON print_jobs(project_id);
 
--- 8. 单次打印的各卷耗材消耗明细
+-- 9. 单次打印的各卷耗材消耗明细
 CREATE TABLE print_job_usages (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   job_id INTEGER NOT NULL REFERENCES print_jobs(id) ON DELETE CASCADE,
@@ -186,15 +201,16 @@ CREATE INDEX idx_job_usages_spool ON print_job_usages(spool_id);
 
 输入：某台打印机 `printer_serial`（即 `printer_id`）、`printer_name`、`printer_model` 及当前全部 AMS 单元与槽位列表 `slots[]`。
 
-0. **自动 Upsert 打印机（Zero-Config）**：
-   - 无论 `slots` 是否为空，先按 `id = printer_serial` 执行 `INSERT ... ON CONFLICT(id) DO UPDATE` 刷新 `name`、`model`、`last_seen_at`、`last_gcode_state`、`ams_meta_json`；若打印机名称发生变化，同步更新该打印机所有在机耗材的 `loc_printer = printer_name`。
+0. **自动 Upsert 打印机与 AMS 单元（Zero-Config + 保护自定义名称）**：
+   - 无论 `slots` 是否为空，先按 `id = printer_serial` 执行 Upsert 刷新 `model`、`last_seen_at`、`last_gcode_state`；**仅在首次插入或 `name_customized = 0` 时写入边缘上报的 `printer_name`**（已自定义名称绝不被覆盖）。读取最终生效的 `effective_printer_name`。
+   - 遍历 `ams_units[]`（以及 `slots[]` 中出现的 `ams_id`），在 `ams_units` 表中 Upsert `slot_count`、`temp`、`humidity`、`dry_time`；同样**仅在首次插入或 `name_customized = 0` 时生成默认名**（如 7 槽默认 `AMS 3P`、外挂默认 `外挂料架`、其余默认 `ams_id`），读取每个 `ams_id` 对应的最终展示名 `effective_ams_name`。
 1. **前置校验**：仅当 `slots` 非空时执行槽位 Diff（空列表视为报文不完整，只保留心跳，**不触发任何取出归位**）。
 2. **遍历本次快照中的每个槽位 `(ams_id, slot_id)`**：
    - **情况 A：官方 RFID 槽位（`tray_uuid` 非空且不等于 32 个 `0`）**
      - 查询 `spools WHERE tray_uuid = ?`：
-       - **不存在**：自动新建线轴（基于自增 `id` 生成 `spool_code`、`is_official = 1`、初始净重取芯片 `tray_weight_g` 默认 `1000`；若 `remain_pct >= 0` 则 `remaining_weight_g = round(initial * remain_pct / 100, 2)`，否则 `remaining_weight_g = initial` 且 `weight_needs_verify = 1`；`status = 'in_use'`、`loc_printer_id = printer_id`、`opened_at = now()`），并写 `spool_weight_logs(reason='init')`。
+       - **不存在**：自动新建线轴（基于自增 `id` 生成 `spool_code`、`is_official = 1`、初始净重取芯片 `tray_weight_g` 默认 `1000`；若 `remain_pct >= 0` 则 `remaining_weight_g = round(initial * remain_pct / 100, 2)`，否则 `remaining_weight_g = initial` 且 `weight_needs_verify = 1`；`status = 'in_use'`、`loc_printer_id = printer_id`、`loc_ams_id = ams_id`、`loc_printer = effective_printer_name`、`loc_ams = effective_ams_name`、`loc_slot = slot_id`、`opened_at = now()`），并写 `spool_weight_logs(reason='init')`。
        - **已存在且 `status == 'empty'`**：**不复活为 `in_use`**，保持 `status = 'empty'` 与 `无/无/无`；在 `ams_slots` 写入 `binding_mode = 'auto_rfid', spool_id = spool.id`，供前端识别为空盘待取出。
-       - **已存在且 `status != 'empty'`**：更新 `status = 'in_use'`、`loc_printer_id / loc_printer / loc_ams / loc_slot`、`ams_remain_pct = remain_pct`；若原 `status == 'unopened'` 则设置 `opened_at = now()`；**不覆盖** `remaining_weight_g`。
+       - **已存在且 `status != 'empty'`**：更新 `status = 'in_use'`、`loc_printer_id / loc_ams_id` 与展示名 `loc_printer = effective_printer_name / loc_ams = effective_ams_name / loc_slot = slot_id`、`ams_remain_pct = remain_pct`；若原 `status == 'unopened'` 则设置 `opened_at = now()`；**不覆盖** `remaining_weight_g`。
      - **跨机/同机移卷去重**：先将 `ams_slots` 中其他指向该 `spool.id` 的旧槽位清空（`WHERE spool_id = ? AND NOT (printer_id = ? AND ams_id = ? AND slot_id = ?)`），再 Upsert 当前槽位 `binding_mode = 'auto_rfid', spool_id = spool.id`。
    - **情况 B：无 RFID 但有料槽位（`tray_uuid` 为空或全 0，但 `material` 或 `color_hex` 非空）**
      - 检查 `ams_slots` 原记录：如果 `binding_mode == 'manual'` 且原绑定 `spool_id` 存在且 `status != 'empty'`，**保留该手动绑定关系**；仅刷新 `raw_material`、`raw_color_hex`、`remain_pct`。
@@ -204,7 +220,7 @@ CREATE INDEX idx_job_usages_spool ON print_job_usages(spool_id);
 3. **统一处理已取出耗材（防漏不误清空）**：
    - 收集本次快照处理后，所有仍挂在该 `printer_id` 且非 `empty` 的 `ams_slots.spool_id` 集合 `active_spool_ids`。
    - 查询 `spools WHERE loc_printer_id = ? AND status = 'in_use'`：凡 `id NOT IN active_spool_ids` 的记录，一律通过 `env.DB.batch()` 更新为：
-     `loc_printer_id = NULL, loc_printer = '无', loc_ams = '无', loc_slot = '无', status = 'opened'`。
+     `loc_printer_id = NULL, loc_ams_id = NULL, loc_printer = '无', loc_ams = '无', loc_slot = '无', status = 'opened'`。
    - 同时清理 `ams_slots` 中不再存在于本次快照中的已拔出/移除的扩展 AMS 单元槽位。
 
 ### 2.3 打印任务 `.3mf` 解析、账本扣减与封面刷新规则
@@ -345,10 +361,12 @@ CREATE INDEX idx_job_usages_spool ON print_job_usages(spool_id);
 | `GET` | `/api/spools/:id` | 单卷详情 + 最近 20 条重量变更流水 + 关联打印记录 |
 | `PATCH` | `/api/spools/:id` | 编辑耗材信息、校准剩余克数（自动写 `spool_weight_logs`）、一键对齐 AMS 估算或改状态 |
 | `DELETE` | `/api/spools/:id` | 删除线轴（已关联历史打印记录的仅将 `usage.spool_id` 置空，不破坏历史项目报表） |
-| `GET` | `/api/printers` | 获取所有打印机、在线状态（`now - last_seen_at <= 90s`）、AMS 温湿度及实时槽位列表 |
+| `GET` | `/api/printers` | 获取所有打印机（含自定义名称）、在线状态（`now - last_seen_at <= 90s`）、各 `ams_units`（自定义名称与温湿度）及实时槽位列表 |
+| `PATCH` | `/api/printers/:id` | **重命名打印机** `{ "name": "书房 P3C" }`（置 `name_customized = 1` 并同步刷新该机在机线轴 `loc_printer`） |
+| `PATCH` | `/api/printers/:id/ams/:amsId` | **重命名 AMS 单元** `{ "name": "顶部 AMS 3P" }`（置 `name_customized = 1` 并同步刷新该 AMS 在机线轴 `loc_ams`） |
 | `POST` | `/api/printers/:id/slots/:amsId/:slotId/bind` | 为无 RFID 槽位手动绑定非拓竹耗材 `{ "spool_id": 5 }`（传 `null` 为解绑） |
-| `GET` | `/api/projects` | 打印项目列表（每项聚合：总克数、总盘数、成功/失败数、总耗时、各耗材汇总、封面图） |
-| `GET` | `/api/projects/:id` | 项目详情：按耗材卷聚合明细 + 包含的所有分盘 `jobs[]` 列表 |
+| `GET` | `/api/projects` | 打印项目列表（每项聚合：总克数、总盘数、成功/失败数、总耗时、各耗材汇总、封面图；**所有打印机/AMS 字段均 JOIN 返回自定义名称**） |
+| `GET` | `/api/projects/:id` | 项目详情：按耗材卷聚合明细 + 包含的所有分盘 `jobs[]` 列表（每盘与每条消耗均返回 `printer_name` 与 `ams_name` 自定义名称而非序列号） |
 | `PATCH` | `/api/projects/:id` | **重命名打印项目** `{ "name": "车载支架完整版" }` |
 | `POST` | `/api/projects/merge` | **合并多个项目** `{ "project_ids": [1, 2, 3], "target_name": "合并后名称" }` |
 | `POST` | `/api/jobs/:jobId/detach` | **拆出误合并的单盘**（拆为新独立项目或移入指定 `target_project_id`） |
@@ -367,12 +385,19 @@ CREATE INDEX idx_job_usages_spool ON print_job_usages(spool_id);
    - 规则：传入 `align_with_ams: true` 时以 `round(initial_weight_g * ams_remain_pct / 100, 2)` 覆盖 `remaining_weight_g` 并记 `reason='ams_align'`；传 `status: 'empty'` 时同步清空在机位置、写 `finished_at` 并在 `ams_slots` 解除手绑；传 `status: 'opened'` 从 `empty` 恢复时清空 `finished_at`。
    - Response `200`：`{ "ok": true, "spool": { ... } }`
 
-3. **`POST /api/printers/:id/slots/:amsId/:slotId/bind`（非拓竹手动绑定/解绑）**
+3. **`PATCH /api/printers/:id` 与 `PATCH /api/printers/:id/ams/:amsId`（打印机与 AMS 重命名）**
+   - Request：`{ "name": "书房 P3C" }`（非空，长度 `1..40` 字符）
+   - 规则：
+     - 重命名打印机：更新 `printers SET name = ?, name_customized = 1`，并在同一 `env.DB.batch()` 中执行 `UPDATE spools SET loc_printer = ? WHERE loc_printer_id = ?`。
+     - 重命名 AMS：更新 `ams_units SET name = ?, name_customized = 1`，并在同一 `env.DB.batch()` 中执行 `UPDATE spools SET loc_ams = ? WHERE loc_printer_id = ? AND loc_ams_id = ?`。
+   - Response `200`：`{ "ok": true, "name": "书房 P3C" }`
+
+4. **`POST /api/printers/:id/slots/:amsId/:slotId/bind`（非拓竹手动绑定/解绑）**
    - Request：`{ "spool_id": 5 }`（传 `null` 为解绑）
-   - 校验：仅允许操作 `is_empty = 0` 且 `binding_mode != 'auto_rfid'` 的无 RFID 槽位；目标 `spool` 须存在且 `status != 'empty'`。若原槽位有其他手绑卷先解绑；绑定后将目标线轴位置设为该槽位、状态设为 `in_use`（原 `unopened` 补记 `opened_at`）。
+   - 校验：仅允许操作 `is_empty = 0` 且 `binding_mode != 'auto_rfid'` 的无 RFID 槽位；目标 `spool` 须存在且 `status != 'empty'`。若原槽位有其他手绑卷先解绑；绑定后将目标线轴位置设为该槽位（写入 `loc_printer_id / loc_ams_id` 及对应 `printers.name / ams_units.name` 自定义显示名）、状态设为 `in_use`（原 `unopened` 补记 `opened_at`）。
    - Response `200`：`{ "ok": true, "slot": { ... }, "spool": { ... } }`
 
-4. **`GET /api/projects`（项目汇总列表响应结构）**
+5. **`GET /api/projects`（项目汇总列表响应结构）**
    - Response `200`：
 ```json
 {
@@ -396,17 +421,17 @@ CREATE INDEX idx_job_usages_spool ON print_job_usages(spool_id);
 }
 ```
 
-5. **`POST /api/projects/merge`（多盘合并）**
+6. **`POST /api/projects/merge`（多盘合并）**
    - Request：`{ "project_ids": [1, 2, 3], "target_name": "车载支架完整版" }`（`project_ids` 至少 2 个，均须存在）
    - 规则：保留 `project_ids[0]` 作为目标项目并重命名为 `target_name`，将其余项目下所有 `print_jobs.project_id` 迁移至目标项目，删除其余空项目并重算目标项目 `cover_thumbnail`（`env.DB.batch()` 原子执行）。
    - Response `200`：`{ "ok": true, "project_id": 1 }`
 
-6. **`POST /api/jobs/:jobId/detach`（拆出单盘）**
+7. **`POST /api/jobs/:jobId/detach`（拆出单盘）**
    - Request：`{ "target_project_id"?: 8, "new_project_name"?: "Plate3 独立" }`（不传 `target_project_id` 则创建新项目）
    - 规则：若原项目仅剩这 1 盘且未指定 `target_project_id`，返回 `400` 拒绝无意义自拆；拆出后分别重算原项目与目标项目 `cover_thumbnail`（若原项目变空则删除）。
    - Response `200`：`{ "ok": true, "new_project_id": 15 }`
 
-7. **`PATCH /api/jobs/:jobId/usages/:usageId`（修正单盘耗材克数）**
+8. **`PATCH /api/jobs/:jobId/usages/:usageId`（修正单盘耗材克数）**
    - Request：`{ "used_g": 38.0 }`（`>= 0`）
    - 规则：计算 `diff = new_used_g - old_used_g`；若关联了 `spool_id`，同步调整 `spools.remaining_weight_g = MAX(0, round(remaining_weight_g - diff, 2))` 并写入 `spool_weight_logs(delta_g = -diff, reason = 'job_edit', ref_job_id = jobId)`。
    - Response `200`：`{ "ok": true, "usage": { ... }, "spool_remaining_g": 862.0 }`
@@ -425,4 +450,4 @@ CREATE INDEX idx_job_usages_spool ON print_job_usages(spool_id);
 | 缩略图缺失或超大 | 边缘端统一压缩为 `<= 20KB`；若 `.3mf` 中无缩略图则留空，前端展示材质色块占位图。 |
 | 同一物理耗材被标为 `empty` 但空盘尚未从 AMS 拔出 | 保持 `empty` 状态与 `无/无/无` **不自动复活**，防止状态震荡；在 AMS 槽位看板醒目标注「空盘待取出」，仅用户手动点「恢复启用」后才重新自动入槽。 |
 | 同一卷耗材从打印机 A 挪到打印机 B（快照乱序到达） | B 机快照入库时同步清理该 `spool_id` 在 A 机 `ams_slots` 的旧绑定；A 机后续快照因按 `loc_printer_id = A` 匹配，不会误将已迁至 B 机的线轴归位。 |
-| 用户在配置中修改打印机显示名称 | 归位与槽位关联均基于稳定主键 `loc_printer_id`（即序列号 SN），改名时同步刷新在机线轴的 `loc_printer` 展示字段，绝不产生幽灵在机记录。 |
+| 用户在 PWA 修改打印机或 AMS 自定义名称 | 归位与槽位关联均基于稳定主键 `(loc_printer_id, loc_ams_id)`；改名时置 `name_customized = 1` 防止被边缘默认上报覆盖，并同步刷新所有在机线轴展示名；历史打印项目查询通过 `JOIN printers / ams_units` 实时呈现最新自定义名称。 |

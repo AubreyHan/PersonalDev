@@ -1,6 +1,6 @@
 # Vibe Coding 实施路线图 (IMPLEMENTATION_PLAN) — FilamentManager
 
-> **版本**：v1.1  
+> **版本**：v1.2  
 > **使用方式**：在后续新会话中直接按阶段下达指令，例如：  
 > *“请根据 `FilamentManager/Docs/IMPLEMENTATION_PLAN.md` 中的 Phase 1 进行编码实现并完成验证。”*
 
@@ -20,7 +20,7 @@
   npm install
   npx wrangler d1 migrations apply filament-db --local
   ```
-  命令退出码为 `0`，本地 D1 成功建立 8 张表且无 SQL 语法错误。
+  命令退出码为 `0`，本地 D1 成功建立 9 张表（含 `ams_units`）且无 SQL 语法错误。
 
 ### 1.2 实现双通道鉴权中间件（Cookie JWT + PBKDF2 改密 + Bearer Token）
 - **目标**：实现单用户主密码登录/登出/状态校验/改密（`/api/auth/*`，Web Crypto `PBKDF2-SHA256`，优先读 `app_config` 回退 `env.ADMIN_PASSWORD`），以及 `/api/ingest/*` 的 Bearer Token 拦截器。
@@ -59,8 +59,8 @@
   8. 同一卷跨机移槽（A 机 → B 机，B 快照先到）清理 A 机旧槽位且 A 机后续快照不误归位；
   9. 打印机改名后基于 `loc_printer_id` 仍能准确同步与归位。
 
-### 2.2 耗材库 CRUD、余量校准与非拓竹手动绑定槽位
-- **目标**：实现 `/api/spools/*`、`/api/printers` 与 `/api/printers/:id/slots/:amsId/:slotId/bind`。
+### 2.2 耗材库 CRUD、余量校准、打印机/AMS 命名与非拓竹手动绑定槽位
+- **目标**：实现 `/api/spools/*`、`/api/printers`、`PATCH /api/printers/:id`、`PATCH /api/printers/:id/ams/:amsId` 与 `/api/printers/:id/slots/:amsId/:slotId/bind`。
 - **产出文件**：
   - `cloud-app/worker/routes/spools.ts`
   - `cloud-app/worker/routes/printers.ts`
@@ -69,7 +69,7 @@
   ```bash
   cd FilamentManager/cloud-app && npm test -- tests/spoolsAndBind.test.ts
   ```
-  单测验证：手工批量创建 3 卷非拓竹耗材、无 RFID 槽位手动绑定后状态转 `in_use`、槽位变空后自动解绑归位 `无/无/无`、偏差 >15% 返回 `weight_drift_warning=true`、手动校准写入 `spool_weight_logs`。
+  单测验证：手工批量创建 3 卷非拓竹耗材、无 RFID 槽位手动绑定后状态转 `in_use`、槽位变空后自动解绑归位 `无/无/无`、打印机与 AMS 自定义重命名后立即同步在机耗材显示名且后续边缘快照不覆盖自定义名、偏差 >15% 返回 `weight_drift_warning=true`、手动校准写入 `spool_weight_logs`。
 
 ---
 
@@ -96,7 +96,7 @@
   ```bash
   cd FilamentManager/cloud-app && npm test
   ```
-  单测验证：3 个单盘项目一键合并并重命名后，同卷耗材克数准确累加、盘数与成功/失败计数准确、拆出或删除首盘后两侧项目汇总与 `cover_thumbnail` 实时重算；所有 Worker 测试套件全部绿灯。
+  单测验证：3 个单盘项目一键合并并重命名后，同卷耗材克数准确累加、盘数与成功/失败计数准确、返回数据中打印机/AMS 均展示自定义易记名（非序列号/原始编号）、拆出或删除首盘后两侧项目汇总与 `cover_thumbnail` 实时重算；所有 Worker 测试套件全部绿灯。
 
 ---
 
@@ -117,7 +117,7 @@
 - **目标**：
   1. **耗材库页 (`SpoolsPage`)**：顶部可展开 **P3C / AMS 3P 7 槽位实时看板**（支持「空盘待取出」醒目标注、点击无 RFID 槽位弹窗绑定非拓竹耗材）+ 筛选条 + 耗材卡片列表（色块、编号、三段式位置、余量进度条、偏差提醒）+ 手工录入非拓竹弹窗（使用 `constants/presets.ts` 静态材质预设）+ 单卷详情/校准/一键对齐 AMS/标用完或恢复启用抽屉。
   2. **打印项目页 (`ProjectsPage`)**：带缩略图的项目卡片列表 + 原地重命名 + 多选勾选模式「一键合并项目」+ 项目详情（总克数、分卷耗材汇总、各盘明细与拆出/克数修正）。
-  3. **设备与设置页 (`SettingsPage`)**：打印机在线/离线状态、AMS 温湿度、最近同步摘要与诊断错误信息、修改管理员密码表单、登出按钮。
+  3. **设备与设置页 (`SettingsPage`)**：打印机在线/离线状态、AMS 温湿度、**打印机与各 AMS 单元原地重命名**、最近同步摘要与诊断错误信息、修改管理员密码表单、登出按钮。
 - **验证标准**：
   ```bash
   cd FilamentManager/cloud-app && npm run build && npx wrangler dev --local

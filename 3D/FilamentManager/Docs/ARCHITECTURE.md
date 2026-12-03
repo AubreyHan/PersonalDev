@@ -1,6 +1,6 @@
 # 技术架构设计 (ARCHITECTURE) — FilamentManager
 
-> **版本**：v1.1  
+> **版本**：v1.2  
 > **日期**：2026-12-03
 
 ---
@@ -129,7 +129,7 @@ FilamentManager/
 │   │   │   ├── auth.ts            # 登录 / 登出 / 改密
 │   │   │   ├── ingest.ts          # /api/ingest/* (ams-snapshot, print-job, heartbeat, rfid-scan)
 │   │   │   ├── spools.ts          # 耗材 CRUD、余量校准、状态切换
-│   │   │   ├── printers.ts        # 打印机、AMS 实时槽位、非拓竹手动绑定
+│   │   │   ├── printers.ts        # 打印机/AMS 命名管理、实时槽位与非拓竹手动绑定
 │   │   │   └── projects.ts        # 打印项目列表、重命名、合并、拆出、单盘修正
 │   │   └── services/
 │   │       ├── amsSync.ts         # AMS 全量快照幂等 Diff 引擎
@@ -149,7 +149,7 @@ FilamentManager/
 │   │           ├── LoginPage.tsx
 │   │           ├── SpoolsPage.tsx     # 耗材库存 + AMS 3P 实时槽位看板
 │   │           ├── ProjectsPage.tsx   # 打印项目汇总、合并与重命名
-│   │           └── SettingsPage.tsx   # 设备心跳状态与系统设置
+│   │           └── SettingsPage.tsx   # 设备心跳状态、打印机/AMS 命名与系统设置
 │   └── tests/                     # Worker 单元测试与集成测试 (Vitest)
 ├── edge-agent/                    # ESXi 无状态边缘采集端 (Python Docker)
 │   ├── pyproject.toml
