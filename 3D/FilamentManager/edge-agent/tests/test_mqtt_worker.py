@@ -1,0 +1,275 @@
+from __future__ import annotations
+
+import io
+import zipfile
+from typing import Any
+
+import httpx
+
+from cloud_client import CloudClient
+from config import CloudConfig, PrinterConfig, load_config
+from mqtt_worker import PrinterMqttWorker, build_dedup_key, extract_ams_payload
+
+UUID_BLACK = "A1B2C3D4E5F60001A1B2C3D4E5F60001"
+UUID_WHITE = "B2C3D4E5F60002B2C3D4E5F600020002"
+ZERO_UUID = "00000000000000000000000000000000"
+
+
+def _make_printer() -> PrinterConfig:
+    return PrinterConfig(
+        name="P3C",
+        model="P3C",
+        ip="192.168.1.21",
+        serial="331L9A01B6B0709682",
+        access_code="fd15b892",
+    )
+
+
+def _make_p3c_report(
+    gcode_state: str = "IDLE",
+    remain_slot1: int = 86,
+    remain_slot2: int = 92,
+    extra_print: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    print_body: dict[str, Any] = {
+        "gcode_state": gcode_state,
+        "ams": {
+            "ams": [
+                {
+                    "id": "0",
+                    "temp": "26.5",
+                    "humidity_raw": "24",
+                    "dry_time": 0,
+                    "tray": [
+                        {
+                            "id": "0",
+                            "tray_uuid": UUID_BLACK,
+                            "tray_type": "PETG",
+                            "tray_sub_brands": "PETG HF",
+                            "tray_color": "000000FF",
+                            "tray_weight": "1000",
+                            "remain": remain_slot1,
+                            "nozzle_temp_min": "230",
+                            "nozzle_temp_max": "260",
+                            "bed_temp": "70",
+                            "drying_temp": "65",
+                            "drying_time": "8",
+                        },
+                        {
+                            "id": "1",
+                            "tray_uuid": UUID_WHITE,
+                            "tray_type": "PLA",
+                            "tray_sub_brands": "PLA Matte",
+                            "tray_color": "FFFFFFFF",
+                            "tray_weight": "1000",
+                            "remain": remain_slot2,
+                        },
+                        {"id": "2", "tray_uuid": ZERO_UUID, "tray_type": "PLA", "tray_color": "FF5500FF", "remain": -1},
+                        {"id": "3"},
+                        {"id": "4"},
+                        {"id": "5"},
+                        {"id": "6"},
+                    ],
+                }
+            ]
+        },
+    }
+    if extra_print:
+        print_body.update(extra_print)
+    return {"print": print_body}
+
+
+def _make_3mf_bytes(used_g_1: float = 42.35, used_g_2: float = 12.05) -> bytes:
+    xml = f"""<?xml version="1.0" encoding="UTF-8"?>
+<config>
+  <plate>
+    <metadata key="index" value="1"/>
+    <metadata key="name" value="P3C_Test_Model"/>
+    <filament id="1" type="PETG-HF" color="#000000" used_m="14.1" used_g="{used_g_1}"/>
+    <filament id="2" type="PLA Matte" color="#FFFFFF" used_m="4.0" used_g="{used_g_2}"/>
+  </plate>
+</config>"""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("Metadata/slice_info.config", xml.encode("utf-8"))
+    return buf.getvalue()
+
+
+def test_extract_ams_payload_parses_7_slot_ams_3p():
+    printer = _make_printer()
+    report = _make_p3c_report()
+    payload = extract_ams_payload(printer, report["print"])
+    assert payload is not None
+    assert payload["printer_serial"] == "331L9A01B6B0709682"
+    assert len(payload["ams_units"]) == 1
+    assert payload["ams_units"][0]["slot_count"] == 7
+    assert len(payload["slots"]) == 7
+    assert payload["slots"][0]["slot_id"] == "1"
+    assert payload["slots"][0]["tray_uuid"] == UUID_BLACK
+    assert payload["slots"][2]["is_empty"] is False
+    assert payload["slots"][3]["is_empty"] is True
+
+
+def test_worker_dedupes_snapshots_and_reports_3mf_print_job_on_finish():
+    posted: list[tuple[str, dict[str, Any]]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        import json
+
+        posted.append((request.url.path, json.loads(request.content.decode("utf-8"))))
+        return httpx.Response(200, json={"ok": True})
+
+    http_client = httpx.Client(base_url="https://example.workers.dev", transport=httpx.MockTransport(handler))
+    cloud = CloudClient(CloudConfig(base_url="https://example.workers.dev", api_token="tok"), http_client=http_client)
+    worker = PrinterMqttWorker(
+        printer=_make_printer(),
+        cloud=cloud,
+        ftps_loader=lambda ip, code, gfile, port: _make_3mf_bytes(42.35, 12.05),
+    )
+
+    # Same IDLE snapshot twice -> only posted once
+    worker.handle_report_payload(_make_p3c_report("IDLE"))
+    worker.handle_report_payload(_make_p3c_report("IDLE"))
+    assert [p[0] for p in posted] == ["/api/ingest/ams-snapshot"]
+
+    # Transition to RUNNING with ams_mapping [0, 1] (slot 1 and slot 2)
+    worker.handle_report_payload(
+        _make_p3c_report(
+            "RUNNING",
+            extra_print={
+                "subtask_id": "998877",
+                "subtask_name": "TestHolder",
+                "gcode_file": "/cache/TestHolder_plate_1.3mf",
+                "ams_mapping": [0, 1],
+                "mc_percent": 55,
+            },
+        )
+    )
+
+    # Transition to FINISH -> triggers FTPS parse and posts /api/ingest/print-job
+    worker.handle_report_payload(
+        _make_p3c_report(
+            "FINISH",
+            extra_print={
+                "subtask_id": "998877",
+                "gcode_file": "/cache/TestHolder_plate_1.3mf",
+                "mc_percent": 100,
+            },
+        )
+    )
+
+    job_posts = [body for path, body in posted if path == "/api/ingest/print-job"]
+    assert len(job_posts) == 1
+    job = job_posts[0]
+    assert job["dedup_key"] == "331L9A01B6B0709682:998877"
+    assert job["status"] == "finished"
+    assert job["usage_source"] == "3mf"
+    assert job["plate_name"] == "P3C_Test_Model"
+    assert len(job["usages"]) == 2
+    assert job["usages"][0]["tray_uuid"] == UUID_BLACK
+    assert job["usages"][0]["planned_g"] == 42.35
+    assert job["usages"][1]["tray_uuid"] == UUID_WHITE
+    assert job["usages"][1]["planned_g"] == 12.05
+
+
+def test_worker_falls_back_to_ams_estimate_when_ftps_fails_and_passes_failed_progress():
+    posted: list[tuple[str, dict[str, Any]]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        import json
+
+        posted.append((request.url.path, json.loads(request.content.decode("utf-8"))))
+        return httpx.Response(200, json={"ok": True})
+
+    def failing_ftps(ip: str, code: str, gfile: str, port: int) -> bytes:
+        raise TimeoutError("FTPS connection refused")
+
+    http_client = httpx.Client(base_url="https://example.workers.dev", transport=httpx.MockTransport(handler))
+    cloud = CloudClient(CloudConfig(base_url="https://example.workers.dev", api_token="tok"), http_client=http_client)
+    worker = PrinterMqttWorker(printer=_make_printer(), cloud=cloud, ftps_loader=failing_ftps)
+
+    worker.handle_report_payload(_make_p3c_report("IDLE", remain_slot1=80))
+    worker.handle_report_payload(
+        _make_p3c_report(
+            "RUNNING",
+            remain_slot1=80,
+            extra_print={
+                "subtask_id": "554433",
+                "subtask_name": "FailedPart",
+                "gcode_file": "/cache/FailedPart.3mf",
+                "mc_percent": 40,
+            },
+        )
+    )
+    # Fails at 40% while slot 1 remain dropped from 80% -> 76% (= 40g estimate)
+    worker.handle_report_payload(
+        _make_p3c_report(
+            "FAILED",
+            remain_slot1=76,
+            extra_print={"subtask_id": "554433", "gcode_file": "/cache/FailedPart.3mf", "mc_percent": 40},
+        )
+    )
+
+    job_posts = [body for path, body in posted if path == "/api/ingest/print-job"]
+    assert len(job_posts) == 1
+    job = job_posts[0]
+    assert job["status"] == "failed"
+    assert job["progress_pct"] == 40
+    assert job["usage_source"] == "ams_estimate"
+    assert len(job["usages"]) == 1
+    assert job["usages"][0]["tray_uuid"] == UUID_BLACK
+    assert job["usages"][0]["planned_g"] == 40.0
+
+
+def test_cloud_client_memory_retry_queue_recovers_after_outage():
+    state = {"fail": True, "received": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if state["fail"]:
+            return httpx.Response(503, text="temporarily unavailable")
+        state["received"] += 1
+        return httpx.Response(201, json={"ok": True})
+
+    http_client = httpx.Client(base_url="https://example.workers.dev", transport=httpx.MockTransport(handler))
+    cloud = CloudClient(CloudConfig(base_url="https://example.workers.dev", api_token="tok"), http_client=http_client)
+
+    ok, err = cloud.post_print_job({"dedup_key": "k1"})
+    assert ok is False and err is not None
+    assert cloud.pending_retries == 1
+
+    # Network recovers -> flush_retries delivers queued job
+    state["fail"] = False
+    sent = cloud.flush_retries(now=10**12)
+    assert sent == 1
+    assert cloud.pending_retries == 0
+    assert state["received"] == 1
+
+
+def test_build_dedup_key_and_yaml_env_expansion(tmp_path, monkeypatch):
+    assert build_dedup_key("SN1", "12345", "/a.3mf", 1700000100) == "SN1:12345"
+    # Without subtask_id, timestamps inside same 5-minute bucket yield identical dedup_key
+    k1 = build_dedup_key("SN1", "0", "/a.3mf", 1700000100)
+    k2 = build_dedup_key("SN1", "", "/a.3mf", 1700000200)
+    assert k1 == k2
+
+    monkeypatch.setenv("TEST_CLOUD_URL", "https://fm.example.workers.dev")
+    monkeypatch.setenv("TEST_TOKEN", "secret-tok")
+    monkeypatch.setenv("TEST_ACCESS", "fd15b892")
+    cfg_file = tmp_path / "config.yaml"
+    cfg_file.write_text(
+        """
+cloud:
+  base_url: "${TEST_CLOUD_URL}"
+  api_token: "${TEST_TOKEN}"
+printers:
+  - name: "P3C"
+    model: "P3C"
+    ip: "192.168.1.21"
+    serial: "331L9A01B6B0709682"
+    access_code: "${TEST_ACCESS}"
+""",
+        encoding="utf-8",
+    )
+    cfg = load_config(cfg_file)
+    assert cfg.cloud.base_url == "https://fm.example.workers.dev"
+    assert cfg.printers[0].access_code == "fd15b892"
