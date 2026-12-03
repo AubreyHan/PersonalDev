@@ -1,0 +1,565 @@
+import React, { useState } from 'react';
+import {
+  CheckSquare,
+  Clock,
+  Layers,
+  Merge,
+  Pencil,
+  Scissors,
+  Square,
+  Trash2,
+} from 'lucide-react';
+import { api, type ProjectDetail, type ProjectSummary } from '../api/client';
+import { Modal, SpoolSwatch } from '../components/SpoolSwatch';
+import { formatDateTime, formatDuration, rgbaHexToCss } from '../constants/presets';
+
+interface ProjectsPageProps {
+  projects: ProjectSummary[];
+  onRefresh: () => Promise<void>;
+  onToast: (msg: string) => void;
+}
+
+export function ProjectsPage({ projects, onRefresh, onToast }: ProjectsPageProps) {
+  const [mergeMode, setMergeMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<number[]>([]);
+  const [mergeDialogOpen, setMergeDialogOpen] = useState(false);
+  const [mergeName, setMergeName] = useState('');
+  const [detailProjectId, setDetailProjectId] = useState<number | null>(null);
+  const [renameTarget, setRenameTarget] = useState<{ id: number; name: string } | null>(null);
+
+  function toggleSelect(id: number) {
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
+    );
+  }
+
+  function openMergeDialog() {
+    const first = projects.find((p) => p.id === selectedIds[0]);
+    setMergeName(first?.name ?? '合并打印项目');
+    setMergeDialogOpen(true);
+  }
+
+  async function confirmMerge(e: React.FormEvent) {
+    e.preventDefault();
+    if (selectedIds.length < 2 || !mergeName.trim()) return;
+    try {
+      await api.projects.merge(selectedIds, mergeName.trim());
+      setMergeDialogOpen(false);
+      setMergeMode(false);
+      setSelectedIds([]);
+      await onRefresh();
+      onToast(`已将 ${selectedIds.length} 个项目合并为「${mergeName.trim()}」`);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '合并失败');
+    }
+  }
+
+  async function confirmRename(e: React.FormEvent) {
+    e.preventDefault();
+    if (!renameTarget || !renameTarget.name.trim()) return;
+    try {
+      await api.projects.rename(renameTarget.id, renameTarget.name.trim());
+      setRenameTarget(null);
+      await onRefresh();
+      onToast('项目名称已更新');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '重命名失败');
+    }
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between">
+        <div>
+          <h2 className="text-base font-bold text-slate-900">打印项目汇总</h2>
+          <p className="text-xs text-slate-500">每次打印自动建档，可随时重命名或合并多盘打印</p>
+        </div>
+        <button
+          type="button"
+          onClick={() => {
+            setMergeMode((v) => !v);
+            setSelectedIds([]);
+          }}
+          className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
+            mergeMode
+              ? 'bg-slate-900 text-white'
+              : 'bg-white text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50'
+          }`}
+        >
+          <Merge className="h-3.5 w-3.5" />
+          {mergeMode ? '退出合并模式' : '多盘合并'}
+        </button>
+      </div>
+
+      {projects.length === 0 ? (
+        <div className="rounded-2xl border border-dashed border-slate-200 bg-white py-14 text-center text-sm text-slate-400">
+          暂无打印项目记录。当拓竹 P3C 完成打印后，边缘端将自动上报耗材克数与模型缩略图。
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          {projects.map((proj) => {
+            const checked = selectedIds.includes(proj.id);
+            const fallbackBg = rgbaHexToCss(proj.material_summary[0]?.color_hex);
+
+            return (
+              <div
+                key={proj.id}
+                onClick={() => {
+                  if (mergeMode) {
+                    toggleSelect(proj.id);
+                  } else {
+                    setDetailProjectId(proj.id);
+                  }
+                }}
+                className={`group flex cursor-pointer flex-col overflow-hidden rounded-2xl border bg-white shadow-xs transition ${
+                  checked
+                    ? 'border-emerald-500 ring-2 ring-emerald-200'
+                    : 'border-slate-200/80 hover:border-emerald-300 hover:shadow-md'
+                }`}
+              >
+                <div className="flex gap-3 p-3.5">
+                  {/* 模型缩略图 */}
+                  <div className="relative h-20 w-20 shrink-0 overflow-hidden rounded-xl bg-slate-100 ring-1 ring-slate-200/70">
+                    {proj.cover_thumbnail ? (
+                      <img
+                        src={proj.cover_thumbnail}
+                        alt={proj.name}
+                        className="h-full w-full object-cover"
+                      />
+                    ) : (
+                      <div
+                        className="flex h-full w-full items-center justify-center text-white/90"
+                        style={{ backgroundColor: fallbackBg }}
+                      >
+                        <Layers className="h-7 w-7 opacity-80" />
+                      </div>
+                    )}
+                    {mergeMode && (
+                      <div className="absolute left-1.5 top-1.5 rounded bg-white/90 p-0.5 text-emerald-600 shadow">
+                        {checked ? <CheckSquare className="h-4 w-4" /> : <Square className="h-4 w-4 text-slate-400" />}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* 基本统计 */}
+                  <div className="flex min-w-0 flex-1 flex-col justify-between">
+                    <div className="flex items-start justify-between gap-1">
+                      <h3 className="line-clamp-2 text-sm font-semibold text-slate-900">
+                        {proj.name}
+                      </h3>
+                      {!mergeMode && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setRenameTarget({ id: proj.id, name: proj.name });
+                          }}
+                          className="shrink-0 rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                          title="重命名项目"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-500">
+                      <span className="font-semibold text-emerald-700">共 {proj.total_used_g}g</span>
+                      <span>
+                        {proj.job_count} 盘
+                        {proj.failed_count > 0 && (
+                          <span className="ml-0.5 text-amber-600">({proj.failed_count} 未完)</span>
+                        )}
+                      </span>
+                      <span className="inline-flex items-center gap-0.5">
+                        <Clock className="h-3 w-3" />
+                        {formatDuration(proj.total_duration_sec)}
+                      </span>
+                    </div>
+
+                    <div className="mt-1 truncate text-[11px] text-slate-400">
+                      {proj.printer_names.join(' / ')} · {formatDateTime(proj.last_printed_at)}
+                    </div>
+                  </div>
+                </div>
+
+                {/* 耗材汇总胶囊 */}
+                {proj.material_summary.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 border-t border-slate-100 bg-slate-50/60 px-3.5 py-2">
+                    {proj.material_summary.map((m, idx) => (
+                      <span
+                        key={`${m.spool_id ?? idx}-${m.material}`}
+                        className="inline-flex items-center gap-1 rounded-full bg-white px-2 py-0.5 text-[11px] text-slate-700 ring-1 ring-slate-200/80"
+                      >
+                        <span
+                          className="h-2.5 w-2.5 rounded-full border border-slate-300"
+                          style={{ backgroundColor: rgbaHexToCss(m.color_hex) }}
+                        />
+                        {m.spool_code ? `${m.spool_code} ` : ''}
+                        {m.material} <strong>{m.used_g}g</strong>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* 底部多选合并浮动条 */}
+      {mergeMode && (
+        <div className="fixed bottom-20 left-4 right-4 z-40 mx-auto flex max-w-xl items-center justify-between rounded-2xl bg-slate-900 px-4 py-3 text-white shadow-xl sm:bottom-6">
+          <span className="text-xs">已选择 {selectedIds.length} 个项目（至少选 2 个）</span>
+          <button
+            type="button"
+            disabled={selectedIds.length < 2}
+            onClick={openMergeDialog}
+            className="rounded-xl bg-emerald-500 px-4 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-400 disabled:opacity-40"
+          >
+            合并所选项目
+          </button>
+        </div>
+      )}
+
+      {/* 合并确认弹窗 */}
+      <Modal open={mergeDialogOpen} title="合并打印项目" onClose={() => setMergeDialogOpen(false)}>
+        <form onSubmit={confirmMerge} className="space-y-4 text-xs">
+          <p className="text-slate-600">
+            将选中的 {selectedIds.length} 个项目下的所有分盘打印记录合并归档，耗材克数与时长将自动累加汇总。
+          </p>
+          <div>
+            <label className="mb-1 block font-medium text-slate-700">合并后的项目名称</label>
+            <input
+              type="text"
+              required
+              autoFocus
+              value={mergeName}
+              onChange={(e) => setMergeName(e.target.value)}
+              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-emerald-500"
+            />
+          </div>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setMergeDialogOpen(false)}
+              className="rounded-xl border border-slate-200 px-4 py-2 text-slate-600"
+            >
+              取消
+            </button>
+            <button
+              type="submit"
+              className="rounded-xl bg-emerald-600 px-4 py-2 font-semibold text-white hover:bg-emerald-700"
+            >
+              确认合并
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* 重命名弹窗 */}
+      <Modal
+        open={Boolean(renameTarget)}
+        title="重命名打印项目"
+        onClose={() => setRenameTarget(null)}
+      >
+        {renameTarget && (
+          <form onSubmit={confirmRename} className="space-y-4 text-xs">
+            <input
+              type="text"
+              required
+              autoFocus
+              value={renameTarget.name}
+              onChange={(e) => setRenameTarget({ ...renameTarget, name: e.target.value })}
+              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-emerald-500"
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setRenameTarget(null)}
+                className="rounded-xl border border-slate-200 px-4 py-2 text-slate-600"
+              >
+                取消
+              </button>
+              <button
+                type="submit"
+                className="rounded-xl bg-emerald-600 px-4 py-2 font-semibold text-white hover:bg-emerald-700"
+              >
+                保存名称
+              </button>
+            </div>
+          </form>
+        )}
+      </Modal>
+
+      {/* 项目详情抽屉 */}
+      <ProjectDetailModal
+        projectId={detailProjectId}
+        onClose={() => setDetailProjectId(null)}
+        onMutated={async (msg) => {
+          await onRefresh();
+          onToast(msg);
+        }}
+      />
+    </div>
+  );
+}
+
+function ProjectDetailModal({
+  projectId,
+  onClose,
+  onMutated,
+}: {
+  projectId: number | null;
+  onClose: () => void;
+  onMutated: (msg: string) => Promise<void>;
+}) {
+  const [detail, setDetail] = useState<ProjectDetail | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [editingUsage, setEditingUsage] = useState<{ jobId: number; usageId: number; value: string } | null>(null);
+
+  React.useEffect(() => {
+    if (!projectId) {
+      setDetail(null);
+      return;
+    }
+    setLoading(true);
+    api.projects
+      .get(projectId)
+      .then((res) => setDetail(res.project))
+      .finally(() => setLoading(false));
+  }, [projectId]);
+
+  async function reload() {
+    if (!projectId) return;
+    try {
+      const res = await api.projects.get(projectId);
+      setDetail(res.project);
+    } catch {
+      onClose();
+    }
+  }
+
+  async function saveUsageEdit() {
+    if (!editingUsage) return;
+    const val = Number(editingUsage.value);
+    if (!Number.isFinite(val) || val < 0) return;
+    await api.projects.updateUsage(editingUsage.jobId, editingUsage.usageId, val);
+    setEditingUsage(null);
+    await reload();
+    await onMutated('已修正单盘耗材用量并同步调整库存余量');
+  }
+
+  async function handleDetach(jobId: number) {
+    await api.projects.detachJob(jobId, {});
+    await reload();
+    await onMutated('已将该分盘拆出为独立项目');
+  }
+
+  async function handleDeleteJob(jobId: number) {
+    const refund = window.confirm('删除该分盘记录时，是否将已扣减的耗材克数回补回库存？\n（确定=删除并回补，取消=仅删除不回补）');
+    const res = await api.projects.deleteJob(jobId, refund);
+    if (res.project_deleted) {
+      onClose();
+    } else {
+      await reload();
+    }
+    await onMutated(refund ? '已删除分盘并回补耗材余量' : '已删除分盘记录');
+  }
+
+  return (
+    <Modal
+      open={projectId !== null}
+      title={detail ? detail.name : '项目详情'}
+      onClose={onClose}
+      maxWidth="max-w-2xl"
+    >
+      {loading || !detail ? (
+        <div className="py-10 text-center text-sm text-slate-400">正在加载项目明细...</div>
+      ) : (
+        <div className="space-y-4 text-xs">
+          {/* 汇总头部 */}
+          <div className="grid grid-cols-3 gap-2.5 rounded-xl bg-slate-50 p-3">
+            <div>
+              <div className="text-slate-400">项目总耗材</div>
+              <div className="mt-0.5 text-lg font-bold text-emerald-700">{detail.total_used_g}g</div>
+            </div>
+            <div>
+              <div className="text-slate-400">打印盘数</div>
+              <div className="mt-0.5 text-lg font-bold text-slate-900">
+                {detail.job_count} 盘
+                {detail.failed_count > 0 && (
+                  <span className="ml-1 text-xs font-normal text-amber-600">
+                    ({detail.failed_count} 未完成)
+                  </span>
+                )}
+              </div>
+            </div>
+            <div>
+              <div className="text-slate-400">累计耗时</div>
+              <div className="mt-0.5 text-lg font-bold text-slate-900">
+                {formatDuration(detail.total_duration_sec)}
+              </div>
+            </div>
+          </div>
+
+          {/* 按耗材汇总 */}
+          <div>
+            <div className="mb-1.5 font-semibold text-slate-700">耗材总消耗汇总</div>
+            <div className="space-y-1.5">
+              {detail.material_summary.map((m, idx) => (
+                <div
+                  key={`${m.spool_id ?? idx}-${m.material}`}
+                  className="flex items-center justify-between rounded-xl border border-slate-100 px-3 py-2"
+                >
+                  <div className="flex items-center gap-2">
+                    <SpoolSwatch colorHex={m.color_hex} size="sm" />
+                    <span className="font-medium text-slate-800">
+                      {m.spool_code ? `${m.spool_code} · ` : ''}
+                      {m.material}
+                    </span>
+                  </div>
+                  <span className="font-mono font-semibold text-slate-900">{m.used_g}g</span>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* 分盘明细列表 */}
+          <div>
+            <div className="mb-1.5 font-semibold text-slate-700">包含的分盘打印记录</div>
+            <div className="space-y-2.5">
+              {detail.jobs.map((job) => (
+                <div key={job.id} className="rounded-xl border border-slate-200 p-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center gap-2.5">
+                      {job.thumbnail && (
+                        <img
+                          src={job.thumbnail}
+                          alt={job.plate_name}
+                          className="h-12 w-12 rounded-lg object-cover ring-1 ring-slate-200"
+                        />
+                      )}
+                      <div>
+                        <div className="font-semibold text-slate-900">{job.plate_name}</div>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
+                          <span>{job.printer_name}</span>
+                          <span>·</span>
+                          <span>{formatDuration(job.duration_sec)}</span>
+                          <span>·</span>
+                          <span>{formatDateTime(job.finished_at)}</span>
+                          <span
+                            className={`rounded px-1.5 py-0.5 font-medium ${
+                              job.status === 'finished'
+                                ? 'bg-emerald-50 text-emerald-700'
+                                : 'bg-amber-50 text-amber-700'
+                            }`}
+                          >
+                            {job.status === 'finished'
+                              ? '已完成'
+                              : `${job.status === 'cancelled' ? '已取消' : '失败'} (${job.progress_pct}%)`}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1">
+                      {detail.jobs.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => handleDetach(job.id)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1 text-[11px] text-slate-600 hover:bg-slate-50"
+                          title="拆出为独立项目"
+                        >
+                          <Scissors className="h-3 w-3" />
+                          拆出
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteJob(job.id)}
+                        className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                        title="删除该盘"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* 单盘耗材明细与克数修正 */}
+                  <div className="mt-2.5 space-y-1 border-t border-slate-100 pt-2">
+                    {job.usages.map((u) => {
+                      const isEditing =
+                        editingUsage?.jobId === job.id && editingUsage?.usageId === u.id;
+                      return (
+                        <div key={u.id} className="flex items-center justify-between gap-2 text-xs">
+                          <div className="flex items-center gap-2 text-slate-700">
+                            <span
+                              className="h-2.5 w-2.5 rounded-full border border-slate-300"
+                              style={{ backgroundColor: rgbaHexToCss(u.color_hex) }}
+                            />
+                            <span>
+                              {u.spool_code ? `${u.spool_code} ` : ''}
+                              {u.material}
+                            </span>
+                            <span className="text-[11px] text-slate-400">
+                              ({u.ams_name} / 槽位{u.slot_id})
+                            </span>
+                          </div>
+
+                          {isEditing ? (
+                            <div className="flex items-center gap-1">
+                              <input
+                                type="number"
+                                step="0.1"
+                                min={0}
+                                value={editingUsage.value}
+                                onChange={(e) =>
+                                  setEditingUsage({ ...editingUsage, value: e.target.value })
+                                }
+                                className="w-16 rounded border border-emerald-400 px-1.5 py-0.5 font-mono text-xs"
+                              />
+                              <button
+                                type="button"
+                                onClick={saveUsageEdit}
+                                className="rounded bg-emerald-600 px-2 py-0.5 text-[11px] text-white"
+                              >
+                                保存
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setEditingUsage(null)}
+                                className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-600"
+                              >
+                                取消
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setEditingUsage({
+                                  jobId: job.id,
+                                  usageId: u.id,
+                                  value: String(u.used_g),
+                                })
+                              }
+                              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono font-medium text-slate-800 hover:bg-slate-100"
+                              title="点击修正实际消耗克数"
+                            >
+                              {u.used_g}g
+                              <Pencil className="h-3 w-3 text-slate-400" />
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+    </Modal>
+  );
+}
