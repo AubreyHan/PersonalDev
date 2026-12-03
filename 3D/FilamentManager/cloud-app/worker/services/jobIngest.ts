@@ -10,6 +10,8 @@ export interface PrintJobUsageInput {
   color_hex?: string | null;
   planned_g: number;
   used_g?: number;
+  already_deducted?: boolean;
+  runout_dedup_key?: string | null;
 }
 
 export interface PrintJobPayload {
@@ -77,6 +79,8 @@ export async function ingestPrintJob(db: D1Database, payload: PrintJobPayload) {
     color_hex_snapshot: string;
     planned_g: number;
     used_g: number;
+    already_deducted: boolean;
+    runout_dedup_key: string | null;
   }> = [];
 
   for (const u of payload.usages) {
@@ -127,6 +131,8 @@ export async function ingestPrintJob(db: D1Database, payload: PrintJobPayload) {
       color_hex_snapshot: normalizeColorHex(u.color_hex),
       planned_g: plannedG,
       used_g: usedG,
+      already_deducted: Boolean(u.already_deducted),
+      runout_dedup_key: u.runout_dedup_key?.trim() || null,
     });
   }
 
@@ -195,7 +201,20 @@ export async function ingestPrintJob(db: D1Database, payload: PrintJobPayload) {
           now,
         ),
     );
-    if (u.spool_id !== null && u.used_g > 0) {
+    if (u.already_deducted) {
+      // 换盘当下已通过 /filament-runout 预结算入账：仅回填 ref_job_id 关联，绝不重复扣减余量
+      if (u.runout_dedup_key) {
+        batchStmts.push(
+          db
+            .prepare(
+              `UPDATE spool_weight_logs
+               SET ref_job_id = COALESCE(ref_job_id, ?)
+               WHERE runout_dedup_key = ?`,
+            )
+            .bind(jobId, u.runout_dedup_key),
+        );
+      }
+    } else if (u.spool_id !== null && u.used_g > 0) {
       deductBySpool.set(u.spool_id, round2((deductBySpool.get(u.spool_id) ?? 0) + u.used_g));
     }
   }
@@ -204,9 +223,9 @@ export async function ingestPrintJob(db: D1Database, payload: PrintJobPayload) {
 
   for (const [spoolId, totalUsedG] of deductBySpool.entries()) {
     const spool = await db
-      .prepare('SELECT remaining_weight_g, status FROM spools WHERE id = ?')
+      .prepare('SELECT remaining_weight_g, status, runout_confirmed FROM spools WHERE id = ?')
       .bind(spoolId)
-      .first<{ remaining_weight_g: number; status: string }>();
+      .first<{ remaining_weight_g: number; status: string; runout_confirmed: number }>();
     if (!spool) continue;
 
     // 允许余量扣减至负数（记录超额使用量），待耗材真正用完时再统一回溯纠偏
@@ -223,8 +242,8 @@ export async function ingestPrintJob(db: D1Database, payload: PrintJobPayload) {
         )
         .bind(spoolId, actualDelta, afterWeight, jobId, now),
     );
-    // 若该卷耗材在打印中途已先行被标记为物理用完 (empty)，本盘用量滞后到达后须自动二次回溯纠偏
-    if (spool.status === 'empty') {
+    // 若该卷耗材此前已收到打印机用完信号 (runout_confirmed = 1) 且已为 empty，本盘用量滞后到达后须自动二次回溯纠偏
+    if (spool.status === 'empty' && spool.runout_confirmed === 1) {
       emptySpoolsToReconcile.push(spoolId);
     }
   }
@@ -234,7 +253,11 @@ export async function ingestPrintJob(db: D1Database, payload: PrintJobPayload) {
   }
 
   for (const spoolId of emptySpoolsToReconcile) {
-    await reconcileSpoolRunout(db, spoolId, { markEmpty: true, force: true });
+    await reconcileSpoolRunout(db, spoolId, {
+      markEmpty: true,
+      force: true,
+      requireRunoutConfirmed: true,
+    });
   }
 
   return {

@@ -81,6 +81,8 @@ const printJobUsageSchema = z.object({
   color_hex: z.string().nullable().optional(),
   planned_g: z.number().min(0),
   used_g: z.number().min(0).optional(),
+  already_deducted: z.boolean().optional(),
+  runout_dedup_key: z.string().max(255).nullable().optional(),
 });
 
 const printJobSchema = z.object({
@@ -107,6 +109,8 @@ const filamentRunoutSchema = z.object({
   slot_id: z.union([z.string(), z.number().int()]).transform((v) => String(v)).nullable().optional(),
   hms_code: z.string().nullable().optional(),
   reason: z.string().nullable().optional(),
+  consumed_g_before_runout: z.number().min(0).nullable().optional(),
+  runout_dedup_key: z.string().max(255).nullable().optional(),
 });
 
 export const ingestRoutes = new Hono<AppEnv>();

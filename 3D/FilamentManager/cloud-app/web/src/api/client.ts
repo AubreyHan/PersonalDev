@@ -22,6 +22,8 @@ export interface Spool {
   ams_remain_pct: number | null;
   ams_est_g: number | null;
   weight_drift_warning: boolean;
+  runout_confirmed: number;
+  runout_confirmed_at: string | null;
   status: SpoolStatus;
   loc_printer_id: string | null;
   loc_ams_id: string | null;

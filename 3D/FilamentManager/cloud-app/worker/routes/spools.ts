@@ -2,7 +2,11 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import { requireUserAuth } from '../middleware/auth';
 import { formatSpoolCode, normalizeColorHex, round2 } from '../services/amsSync';
-import { reconcileSpoolRunout, reconcileSpoolToWeight } from '../services/spoolReconcile';
+import {
+  reconcileSpoolRunout,
+  reconcileSpoolToWeight,
+  RUNOUT_NOT_CONFIRMED_ERROR,
+} from '../services/spoolReconcile';
 import type { AppEnv } from '../types';
 
 const createSpoolSchema = z.object({
@@ -72,6 +76,8 @@ interface JoinedSpoolRow {
   remaining_weight_g: number;
   weight_needs_verify: number;
   ams_remain_pct: number | null;
+  runout_confirmed: number;
+  runout_confirmed_at: string | null;
   status: string;
   loc_printer_id: string | null;
   loc_ams_id: string | null;
@@ -360,6 +366,9 @@ spoolsRoutes.patch('/:id', async (c) => {
   let unbindManualSlot = false;
 
   if (data.status !== undefined) {
+    if (data.status === 'empty' && existing.runout_confirmed !== 1) {
+      return c.json({ error: RUNOUT_NOT_CONFIRMED_ERROR, code: 'RUNOUT_NOT_CONFIRMED' }, 400);
+    }
     nextStatus = data.status;
     if (data.status === 'empty') {
       nextLocPrinterId = null;

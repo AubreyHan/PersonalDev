@@ -325,16 +325,23 @@ export function SpoolDetailModal({
                     <RotateCcw className="h-3.5 w-3.5" />
                     恢复至耗材库
                   </button>
-                ) : (
+                ) : spool.runout_confirmed === 1 ? (
                   <button
                     type="button"
                     disabled={busy}
                     onClick={handleReconcileEmpty}
                     className="inline-flex items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 font-medium text-amber-800 hover:bg-amber-100"
-                    title="置零移入已用完页面，并按历次打印消耗反向回溯修正历史余量及初始入库容量"
+                    title="已收到打印机用完信号：置零移入已用完页面，并将初始容量回溯为累计消耗总量 a"
                   >
                     物理用完（归零并回溯纠偏）
                   </button>
+                ) : (
+                  <span
+                    className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] text-slate-400"
+                    title="为防止误操作，需等待打印机上报该卷耗材用完信号后，系统才会自动归零并回溯纠偏"
+                  >
+                    等待打印机用完信号后方可纠偏
+                  </span>
                 )}
                 <button
                   type="button"
