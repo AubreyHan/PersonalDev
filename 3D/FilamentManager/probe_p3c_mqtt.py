@@ -441,6 +441,9 @@ def main() -> None:
         "dumped": False,
         "last_sig": None,
         "stop": False,
+        "seen_keys": set(),
+        "msg_count": 0,
+        "last_raw": None,
     }
 
     def on_connect(client: mqtt.Client, userdata: Any, flags: Any, reason_code: Any, properties: Any = None) -> None:
@@ -467,9 +470,13 @@ def main() -> None:
             return
 
         print_data = payload.get("print")
+        state["msg_count"] += 1
+        state["last_raw"] = payload
         if not isinstance(print_data, dict):
+            state["seen_keys"].update(payload.keys())
             return
 
+        state["seen_keys"].update(print_data.keys())
         has_ams_section = "ams" in print_data or "vt_tray" in print_data or "vir_slot" in print_data
         if not has_ams_section:
             return
@@ -533,10 +540,20 @@ def main() -> None:
         while not state["stop"]:
             if args.once and not state["got_ams"] and (time.time() - start_ts) > args.timeout:
                 print(
-                    f"[超时] 等待 {args.timeout} 秒未收到 AMS 报文。"
-                    "请检查打印机序列号 (SN) 是否填写正确（区分大小写）。",
+                    f"[超时] 等待 {args.timeout} 秒未收到标准 AMS 报文（共收到 {state['msg_count']} 条消息）。",
                     file=sys.stderr,
                 )
+                if state["msg_count"] == 0:
+                    print("请检查打印机序列号 (SN) 是否填写正确（区分大小写）。", file=sys.stderr)
+                else:
+                    print(f"已收到的字段 keys: {sorted(state['seen_keys'])}", file=sys.stderr)
+                    if args.dump and state["last_raw"] is not None:
+                        dump_path = Path(args.dump)
+                        dump_path.write_text(
+                            json.dumps(state["last_raw"], ensure_ascii=False, indent=2),
+                            encoding="utf-8",
+                        )
+                        print(f"已将最近一条原始报文保存至 {dump_path} 供排查新机型字段结构。", file=sys.stderr)
                 break
             time.sleep(0.2)
     finally:
