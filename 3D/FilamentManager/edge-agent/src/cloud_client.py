@@ -87,6 +87,19 @@ class CloudClient:
                 self._enqueue("/api/ingest/print-job", payload)
             return False, err
 
+    def post_filament_runout(
+        self, payload: dict[str, Any], enqueue_on_failure: bool = True
+    ) -> tuple[bool, str | None]:
+        try:
+            self._post("/api/ingest/filament-runout", payload)
+            return True, None
+        except Exception as exc:
+            err = f"filament-runout 上报失败: {exc}"
+            logger.warning(err)
+            if enqueue_on_failure:
+                self._enqueue("/api/ingest/filament-runout", payload)
+            return False, err
+
     def _enqueue(self, endpoint: str, payload: dict[str, Any]) -> None:
         with self._lock:
             self._retry_queue.append(

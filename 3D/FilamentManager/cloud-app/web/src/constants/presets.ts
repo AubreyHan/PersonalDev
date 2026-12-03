@@ -152,4 +152,5 @@ export const WEIGHT_REASON_LABEL: Record<string, string> = {
   job_edit: '打印用量修正/回补',
   manual_calibrate: '手动称重校准',
   ams_align: '一键对齐 AMS 估算',
+  reconcile_empty: '断料终盘回溯纠偏',
 };

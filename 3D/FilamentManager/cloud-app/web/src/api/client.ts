@@ -251,6 +251,18 @@ export const api = {
         method: 'PATCH',
         body: JSON.stringify(payload),
       }),
+    reconcileEmpty: (id: number) =>
+      request<{
+        ok: boolean;
+        already_reconciled: boolean;
+        old_initial_weight_g: number;
+        new_initial_weight_g: number;
+        old_remaining_weight_g: number;
+        new_remaining_weight_g: number;
+        updated_logs_count: number;
+      }>(`/api/spools/${id}/reconcile-empty`, {
+        method: 'POST',
+      }),
     delete: (id: number) => request<{ ok: boolean }>(`/api/spools/${id}`, { method: 'DELETE' }),
   },
   printers: {

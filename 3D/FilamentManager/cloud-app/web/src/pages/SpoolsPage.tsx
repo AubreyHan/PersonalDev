@@ -409,14 +409,23 @@ export function SpoolsPage({ spools, printers, onRefresh, onToast }: SpoolsPageP
                   <span className="truncate font-medium">位置：{locText}</span>
                 </div>
 
-                {/* 余量进度条 */}
+                {/* 余量进度条（支持负余量超额展示） */}
                 <div className="mt-3 w-full">
                   <div className="mb-1 flex items-center justify-between gap-2 text-xs">
-                    <span className="font-semibold text-slate-900">
+                    <span
+                      className={`font-semibold ${
+                        sp.remaining_weight_g < 0 ? 'text-rose-600' : 'text-slate-900'
+                      }`}
+                    >
                       {Math.round(sp.remaining_weight_g)}g
                       <span className="ml-1 font-normal text-slate-400">
                         / {Math.round(sp.initial_weight_g)}g
                       </span>
+                      {sp.remaining_weight_g < 0 && (
+                        <span className="ml-1.5 rounded bg-rose-50 px-1 py-0.5 text-[10px] font-medium text-rose-600 ring-1 ring-rose-200">
+                          超额使用
+                        </span>
+                      )}
                     </span>
                     <div className="flex items-center gap-1.5">
                       {sp.ams_remain_pct !== null && (
@@ -433,7 +442,11 @@ export function SpoolsPage({ spools, printers, onRefresh, onToast }: SpoolsPageP
                   <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100">
                     <div
                       className={`h-full rounded-full transition-all ${
-                        pct <= 15 ? 'bg-rose-500' : pct <= 35 ? 'bg-amber-500' : 'bg-emerald-500'
+                        sp.remaining_weight_g < 0 || pct <= 15
+                          ? 'bg-rose-500'
+                          : pct <= 35
+                            ? 'bg-amber-500'
+                            : 'bg-emerald-500'
                       }`}
                       style={{ width: `${pct}%` }}
                     />
@@ -936,6 +949,29 @@ function SpoolDetailModal({
     }
   }
 
+  async function handleReconcileEmpty() {
+    if (!spool) return;
+    if (
+      !window.confirm(
+        `确认 ${spool.spool_code} 已彻底用完？\n系统将把余量置零，并按历次打印消耗反向回溯重算历史余量直至初始入库容量。`,
+      )
+    ) {
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await api.spools.reconcileEmpty(spool.id);
+      await reloadDetail();
+      await onMutated(
+        res.already_reconciled
+          ? `${spool.spool_code} 已完成过终盘纠偏`
+          : `已归零并回溯纠偏：初始容量 ${res.old_initial_weight_g}g → ${res.new_initial_weight_g}g`,
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleAlignAms() {
     if (!spool) return;
     setBusy(true);
@@ -1105,7 +1141,7 @@ function SpoolDetailModal({
               className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 outline-none focus:border-emerald-500"
             />
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   disabled={busy}
@@ -1115,6 +1151,17 @@ function SpoolDetailModal({
                   <RotateCcw className="h-3.5 w-3.5" />
                   {spool.status === 'empty' ? '恢复启用' : '标记已用完'}
                 </button>
+                {(spool.status !== 'empty' || spool.remaining_weight_g !== 0) && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={handleReconcileEmpty}
+                    className="inline-flex items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 font-medium text-amber-800 hover:bg-amber-100"
+                    title="置零并按历次打印消耗反向回溯修正历史余量及初始入库容量"
+                  >
+                    断料归零并回溯纠偏
+                  </button>
+                )}
                 <button
                   type="button"
                   disabled={busy}

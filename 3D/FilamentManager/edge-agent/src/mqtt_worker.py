@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import ssl
 import threading
 import time
@@ -200,6 +201,8 @@ class PrinterMqttWorker:
         self._latest_slots: list[dict[str, Any]] = []
         self._latest_ams_units: list[dict[str, Any]] = []
         self._active_session: ActivePrintSession | None = None
+        self._last_tray_now: int | None = None
+        self._reported_runouts: set[str] = set()
 
     def _slot_index_lookup(self) -> dict[int, dict[str, Any]]:
         """
@@ -252,6 +255,8 @@ class PrinterMqttWorker:
             self._last_gcode_state = str(gcode_state).upper()
 
         # 1. 解析并同步 AMS 全量快照（变化时才上报防刷屏）
+        prev_slots_lookup = self._slot_index_lookup()
+        prev_tray_now = self._last_tray_now
         snap = extract_ams_payload(
             self.printer,
             print_data,
@@ -272,6 +277,119 @@ class PrinterMqttWorker:
 
         # 2. 打印任务状态机追踪与结束结算
         self._track_print_lifecycle(print_data, prev_state, self._last_gcode_state)
+
+        # 3. 检测打印中耗材断料告警（HMS 断料码 / print_error / 自动续料耗尽当前槽位）
+        self._detect_filament_runout(print_data, prev_slots_lookup, prev_tray_now)
+
+    def _detect_filament_runout(
+        self,
+        print_data: dict[str, Any],
+        prev_slots_lookup: dict[int, dict[str, Any]],
+        prev_tray_now: int | None,
+    ) -> None:
+        ams_block = print_data.get("ams")
+        curr_tray_now = _to_int(ams_block.get("tray_now")) if isinstance(ams_block, dict) else None
+        if curr_tray_now is not None and curr_tray_now not in (255, -1):
+            self._last_tray_now = curr_tray_now
+
+        # 仅在打印活跃期间（RUNNING / PAUSE）或存在活动打印会话时检测断料，避免待机误判
+        if self._last_gcode_state not in ("RUNNING", "PAUSE") and self._active_session is None:
+            return
+
+        curr_lookup = self._slot_index_lookup()
+        runout_reason: str | None = None
+        hms_code_str: str | None = None
+        target_slot: dict[str, Any] | None = None
+
+        # A. 检测 print_error 断料错误码（如 07008011 / 07018011 / 03008001）
+        print_error_int = _to_int(print_data.get("print_error"))
+        if print_error_int and print_error_int > 0:
+            err_hex = f"{print_error_int:08X}"
+            if re.fullmatch(r"07[0-9A-F]{2}8011", err_hex) or err_hex == "03008001":
+                runout_reason = "print_error_runout"
+                hms_code_str = err_hex
+                active_idx = curr_tray_now if curr_tray_now is not None else prev_tray_now
+                if active_idx is not None:
+                    target_slot = curr_lookup.get(active_idx) or prev_slots_lookup.get(active_idx)
+
+        # B. 检测 hms 数组中的断料告警码（如 attr=0x07002000 / 0x07008011）
+        if runout_reason is None and isinstance(print_data.get("hms"), list):
+            for entry in print_data["hms"]:
+                if not isinstance(entry, dict):
+                    continue
+                attr = _to_int(entry.get("attr")) or 0
+                code = _to_int(entry.get("code")) or 0
+                attr_hex = f"{attr:08X}"
+                code_hex = f"{code:08X}"
+                is_ams_runout = (
+                    re.fullmatch(r"07[0-9A-F]{2}2000", attr_hex)
+                    or re.fullmatch(r"07[0-9A-F]{2}8011", attr_hex)
+                    or (attr_hex.startswith("07") and code_hex.endswith("8011"))
+                )
+                if is_ams_runout:
+                    runout_reason = "hms_runout"
+                    hms_code_str = f"{attr_hex}-{code_hex}"
+                    active_idx = curr_tray_now if curr_tray_now is not None else prev_tray_now
+                    if active_idx is not None:
+                        target_slot = curr_lookup.get(active_idx) or prev_slots_lookup.get(active_idx)
+                    break
+
+        # C. 检测 AMS 自动续料耗尽：打印期间原活跃槽位变为空槽，且切到了同材质同色另一槽位
+        if (
+            runout_reason is None
+            and prev_tray_now is not None
+            and curr_tray_now is not None
+            and curr_tray_now != prev_tray_now
+            and curr_tray_now not in (255, -1)
+        ):
+            prev_slot_before = prev_slots_lookup.get(prev_tray_now)
+            prev_slot_now = curr_lookup.get(prev_tray_now)
+            next_slot_now = curr_lookup.get(curr_tray_now)
+            if (
+                prev_slot_before
+                and not prev_slot_before.get("is_empty")
+                and prev_slot_now
+                and prev_slot_now.get("is_empty")
+                and next_slot_now
+                and not next_slot_now.get("is_empty")
+                and (prev_slot_before.get("material") or "").lower()
+                == (next_slot_now.get("material") or "").lower()
+                and (prev_slot_before.get("color_hex") or "").upper()
+                == (next_slot_now.get("color_hex") or "").upper()
+            ):
+                runout_reason = "auto_refill_exhausted"
+                target_slot = prev_slot_before
+
+        if runout_reason is None or target_slot is None:
+            return
+
+        session_key = self._active_session.subtask_id if self._active_session else "live"
+        ident = target_slot.get("tray_uuid") or f"{target_slot.get('ams_id')}:{target_slot.get('slot_id')}"
+        dedup_runout = f"{session_key}::{ident}"
+        if dedup_runout in self._reported_runouts:
+            return
+
+        self._reported_runouts.add(dedup_runout)
+        logger.info(
+            "[%s] 检测到耗材用完 (%s, code=%s): %s / 槽位%s (UUID=%s)，上报云端置零并回溯纠偏",
+            self.printer.name,
+            runout_reason,
+            hms_code_str,
+            target_slot.get("ams_id"),
+            target_slot.get("slot_id"),
+            target_slot.get("tray_uuid"),
+        )
+        self.cloud.post_filament_runout(
+            {
+                "printer_serial": self.printer.serial,
+                "tray_uuid": target_slot.get("tray_uuid"),
+                "ams_id": target_slot.get("ams_id"),
+                "slot_id": target_slot.get("slot_id"),
+                "hms_code": hms_code_str,
+                "reason": runout_reason,
+            },
+            enqueue_on_failure=True,
+        )
 
     def _capture_remain_snapshot(self) -> dict[tuple[str, str], tuple[int, float, dict[str, Any]]]:
         out: dict[tuple[str, str], tuple[int, float, dict[str, Any]]] = {}
