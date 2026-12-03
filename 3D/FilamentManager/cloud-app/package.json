@@ -10,7 +10,7 @@
     "deploy": "npm run build && wrangler deploy",
     "typecheck": "tsc --noEmit && tsc -p web/tsconfig.json --noEmit",
     "test": "vitest run",
-    "db:migrate:local": "wrangler d1 migrations apply filament-db --local --yes"
+    "db:migrate:local": "wrangler d1 migrations apply filament-db --local -y"
   },
   "dependencies": {
     "hono": "^4.7.10",
