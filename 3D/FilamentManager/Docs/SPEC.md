@@ -1,6 +1,6 @@
 # 详细设计与接口规范 (SPEC) — FilamentManager
 
-> **版本**：v1.4  
+> **版本**：v1.5  
 > **日期**：2026-12-03
 
 ---
@@ -68,8 +68,9 @@ CREATE TABLE spools (
   -- 重量与料盘
   spool_type TEXT NOT NULL DEFAULT 'spooled', -- 'spooled'(带盘) | 'refill'(替芯)
   tare_weight_g REAL DEFAULT 250.0,     -- 空盘重(g)
-  initial_weight_g REAL NOT NULL DEFAULT 1000.0, -- 标称净重(g)
-  remaining_weight_g REAL NOT NULL DEFAULT 1000.0, -- 账本当前剩余净重(g)
+  nominal_weight_g REAL NOT NULL DEFAULT 1000.0, -- 出厂标称满盘容量(g，恒定不变，专用于 AMS remain% 换算与占比展示)
+  initial_weight_g REAL NOT NULL DEFAULT 1000.0, -- 本系统入库初始容量(g，随第3/4条反向回溯纠偏动态修正)
+  remaining_weight_g REAL NOT NULL DEFAULT 1000.0, -- 账本当前剩余净重(g，允许负值)
   weight_needs_verify INTEGER NOT NULL DEFAULT 0,  -- 1=首次入库时 remain=-1 暂估，待核实
   ams_remain_pct INTEGER,               -- AMS 最近上报的 remain% (0-100，仅作参考)
 
@@ -237,12 +238,14 @@ CREATE INDEX idx_job_usages_spool ON print_job_usages(spool_id);
      - `status == 'finished'`：`used_g = planned_g`；
      - `status in ('failed', 'cancelled')`：`used_g = round(planned_g * progress_pct / 100, 2)`。
    - 通过 `env.DB.batch()` 原子执行：创建 `print_projects` + `print_jobs` + `print_job_usages`，对匹配到 `spool_id` 的线轴执行 `remaining_weight_g = round(remaining_weight_g - used_g, 2)`（**允许扣减为负数**以保留超额消耗量，待耗材最终用完时再统一回溯纠偏）并写入 `spool_weight_logs(delta_g = -used_g, reason = 'print_job')`。
-3. **终盘回溯纠偏算法（`POST /api/ingest/filament-runout` / `POST /api/spools/:id/reconcile-empty`）**：
-   - **触发源**：打印机在打印中上报断料告警（`print_error` 匹配 `07xx8011` / `03008001`、HMS 断料码、或 AMS 自动续料耗尽原槽位），或在 PWA 手动点击「断料归零并回溯纠偏」。
-   - **回溯逻辑（方案 1，严格闭合）**：保持历次打印消耗 `used_g` 不变，从最终 `0g` 反向遍历该卷 `spool_weight_logs`：
+3. **统一反向回溯纠偏引擎（覆盖中途实测与终盘用完两类场景）**：
+   - **触发源**：
+     - **中途识别实际容量**：AMS 首次测出 `< 100%` 实际余量（`ams_init_sync`）、用户电子秤毛重去皮/手动校准（`manual_calibrate`）、一键对齐 AMS（`ams_align`），以此刻实测克数 `T` 为锚点回溯；
+     - **物理用完归档**：打印机上报断料告警（`POST /api/ingest/filament-runout`）或在 PWA 手动触发 `POST /api/spools/:id/reconcile-empty`，以 `T = 0g` 为锚点回溯并置 `status = 'empty'`（自动移入独立「已用完」页面，不再出现在现有库存中）。
+   - **统一回溯算法（严格闭合，不改打印用量）**：保持历次打印消耗 `print_job_usages.used_g` 与 `print_job` 流水 `delta_g` 不变，从目标锚点 `T` 倒序重算此前所有 `spool_weight_logs`：
      - 消费类流水（`print_job` / `job_edit`）：置 `after_weight_g = expectedAfter`，反推 `expectedAfter = expectedAfter - delta_g`；
      - 中途估算/校准流水（`ams_init_sync` / `manual_calibrate` / `ams_align`）：置 `after_weight_g = expectedAfter, delta_g = 0` 继续穿透向上回溯；
-     - 初始入库流水（`init`）：置 `delta_g = after_weight_g = max(0, expectedAfter)`，同步修正 `spools.initial_weight_g` 为回溯后的真实初始容量、`remaining_weight_g = 0`、`status = 'empty'`，并追加 `reconcile_empty` 审计流水（幂等防重）。
+     - 初始入库流水（`init`）：置 `delta_g = after_weight_g = max(0, expectedAfter)`，同步修正 `spools.initial_weight_g`（不改动 `nominal_weight_g`），并追加审计流水。
 3. **项目封面自动刷新规则**：
    - 在执行**合并项目**、**拆出单盘**或**删除单盘**后，所有受影响的 `print_projects` 均自动将 `cover_thumbnail` 重算为该项目下剩余 `print_jobs` 中最早一盘（按 `finished_at ASC`）非空 `thumbnail`（若均无图则置 `NULL`）。
 4. **偏差检测规则**：

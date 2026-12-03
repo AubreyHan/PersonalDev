@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Disc3, FolderKanban, RefreshCw, Settings } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Archive, Disc3, FolderKanban, RefreshCw, Settings } from 'lucide-react';
 import {
   api,
   ApiError,
@@ -7,12 +7,13 @@ import {
   type ProjectSummary,
   type Spool,
 } from './api/client';
+import { FinishedSpoolsPage } from './pages/FinishedSpoolsPage';
 import { LoginPage } from './pages/LoginPage';
 import { ProjectsPage } from './pages/ProjectsPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { SpoolsPage } from './pages/SpoolsPage';
 
-type TabKey = 'spools' | 'projects' | 'settings';
+type TabKey = 'spools' | 'finished' | 'projects' | 'settings';
 
 export function App() {
   const [authState, setAuthState] = useState<'checking' | 'authed' | 'unauthed'>('checking');
@@ -27,7 +28,7 @@ export function App() {
     setToast(msg);
     window.setTimeout(() => {
       setToast((prev) => (prev === msg ? null : prev));
-    }, 3000);
+    }, 3200);
   }, []);
 
   const refreshAll = useCallback(async () => {
@@ -69,6 +70,11 @@ export function App() {
     }
   }, [authState, refreshAll]);
 
+  const finishedCount = useMemo(
+    () => spools.filter((s) => s.status === 'empty').length,
+    [spools],
+  );
+
   async function handleLogout() {
     await api.auth.logout().catch(() => undefined);
     setAuthState('unauthed');
@@ -86,8 +92,14 @@ export function App() {
     return <LoginPage onSuccess={() => setAuthState('authed')} />;
   }
 
-  const navItems: Array<{ key: TabKey; label: string; icon: React.ReactNode }> = [
+  const navItems: Array<{ key: TabKey; label: string; icon: React.ReactNode; badge?: number }> = [
     { key: 'spools', label: '耗材库', icon: <Disc3 className="h-4 w-4" /> },
+    {
+      key: 'finished',
+      label: '已用完',
+      icon: <Archive className="h-4 w-4" />,
+      badge: finishedCount > 0 ? finishedCount : undefined,
+    },
     { key: 'projects', label: '打印项目', icon: <FolderKanban className="h-4 w-4" /> },
     { key: 'settings', label: '设备与设置', icon: <Settings className="h-4 w-4" /> },
   ];
@@ -122,6 +134,11 @@ export function App() {
                 >
                   {item.icon}
                   {item.label}
+                  {item.badge !== undefined && (
+                    <span className="rounded-full bg-slate-200/80 px-1.5 py-0.2 text-[10px] text-slate-700">
+                      {item.badge}
+                    </span>
+                  )}
                 </button>
               ))}
             </nav>
@@ -149,6 +166,9 @@ export function App() {
             onToast={showToast}
           />
         )}
+        {activeTab === 'finished' && (
+          <FinishedSpoolsPage spools={spools} onRefresh={refreshAll} onToast={showToast} />
+        )}
         {activeTab === 'projects' && (
           <ProjectsPage projects={projects} onRefresh={refreshAll} onToast={showToast} />
         )}
@@ -164,7 +184,7 @@ export function App() {
 
       {/* 移动端底部 Tab 栏 */}
       <nav className="fixed bottom-0 left-0 right-0 z-30 border-t border-slate-200 bg-white/95 backdrop-blur-md sm:hidden">
-        <div className="grid grid-cols-3">
+        <div className="grid grid-cols-4">
           {navItems.map((item) => (
             <button
               key={item.key}

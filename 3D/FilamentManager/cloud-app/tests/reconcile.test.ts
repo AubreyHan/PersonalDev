@@ -245,4 +245,128 @@ describe('Spool Negative Weight & Back-Propagation Reconcile Engine', () => {
       { reason: 'reconcile_empty', delta_g: 30, after_weight_g: 0 },
     ]);
   });
+
+  it('Scenario 3: mid-life AMS actual capacity discovery back-propagates initial & prior print remaining without touching print usage, then runout back-propagates again seamlessly', async () => {
+    // 1. Used spool inserted into P3C initially reported as 100% (1000g)
+    await postIngest('/ams-snapshot', {
+      printer_serial: PRINTER_SERIAL,
+      printer_name: 'P3C',
+      ams_units: [{ ams_id: 'AMS-33', slot_count: 7 }],
+      slots: [
+        {
+          ams_id: 'AMS-33',
+          slot_id: '1',
+          is_empty: false,
+          tray_uuid: UUID_A,
+          material: 'PLA',
+          sub_brand: 'PLA Matte',
+          color_hex: '0078BFFF',
+          tray_weight_g: 1000,
+          remain_pct: 100,
+        },
+      ],
+    });
+
+    // 2. Print Job 1 consumes 30g -> remaining = 970g
+    await postIngest('/print-job', {
+      printer_serial: PRINTER_SERIAL,
+      dedup_key: 'mid-job-1',
+      plate_name: 'Mid_Part_1',
+      status: 'finished',
+      progress_pct: 100,
+      duration_sec: 1200,
+      usage_source: '3mf',
+      finished_at: '2026-12-03T12:00:00Z',
+      usages: [{ ams_id: 'AMS-33', slot_id: '1', tray_uuid: UUID_A, material: 'PLA Matte', color_hex: '0078BFFF', planned_g: 30 }],
+    });
+
+    // 3. Rule 3: AMS discovers true capacity is 45% (450g of nominal 1000g) -> back-propagates initial to 480g, Job 1 after=450g, Job 1 usage remains 30g!
+    await postIngest('/ams-snapshot', {
+      printer_serial: PRINTER_SERIAL,
+      printer_name: 'P3C',
+      ams_units: [{ ams_id: 'AMS-33', slot_count: 7 }],
+      slots: [
+        {
+          ams_id: 'AMS-33',
+          slot_id: '1',
+          is_empty: false,
+          tray_uuid: UUID_A,
+          material: 'PLA',
+          sub_brand: 'PLA Matte',
+          color_hex: '0078BFFF',
+          tray_weight_g: 1000,
+          remain_pct: 45,
+        },
+      ],
+    });
+
+    const spMid = await env.DB
+      .prepare('SELECT id, nominal_weight_g, initial_weight_g, remaining_weight_g, weight_needs_verify FROM spools WHERE tray_uuid = ?')
+      .bind(UUID_A)
+      .first<{ id: number; nominal_weight_g: number; initial_weight_g: number; remaining_weight_g: number; weight_needs_verify: number }>();
+    expect(spMid).toMatchObject({
+      nominal_weight_g: 1000,
+      initial_weight_g: 480,
+      remaining_weight_g: 450,
+      weight_needs_verify: 0,
+    });
+
+    // Verify Job 1 print_job_usages.used_g was NEVER altered
+    const job1Usage = await env.DB
+      .prepare("SELECT used_g FROM print_job_usages WHERE material_snapshot = 'PLA Matte'")
+      .first<{ used_g: number }>();
+    expect(job1Usage?.used_g).toBe(30);
+
+    // 4. Print Job 2 (200g -> 250g) and Job 3 (260g -> -10g negative!)
+    for (const [idx, g] of [
+      [2, 200],
+      [3, 260],
+    ] as const) {
+      await postIngest('/print-job', {
+        printer_serial: PRINTER_SERIAL,
+        dedup_key: `mid-job-${idx}`,
+        plate_name: `Mid_Part_${idx}`,
+        status: 'finished',
+        progress_pct: 100,
+        duration_sec: 1800,
+        usage_source: '3mf',
+        finished_at: `2026-12-03T13:0${idx}:00Z`,
+        usages: [{ ams_id: 'AMS-33', slot_id: '1', tray_uuid: UUID_A, material: 'PLA Matte', color_hex: '0078BFFF', planned_g: g }],
+      });
+    }
+
+    // 5. Rule 4: Physical runout -> penetrates through ams_init_sync and reconciles initial_weight_g to 30+200+260 = 490g!
+    const runoutRes = await postIngest('/filament-runout', {
+      printer_serial: PRINTER_SERIAL,
+      tray_uuid: UUID_A,
+      ams_id: 'AMS-33',
+      slot_id: '1',
+      hms_code: '07008011',
+    });
+    expect(runoutRes.status).toBe(200);
+
+    const spEnd = await env.DB
+      .prepare('SELECT status, nominal_weight_g, initial_weight_g, remaining_weight_g FROM spools WHERE id = ?')
+      .bind(spMid!.id)
+      .first<Record<string, unknown>>();
+    expect(spEnd).toEqual({
+      status: 'empty',
+      nominal_weight_g: 1000,
+      initial_weight_g: 490,
+      remaining_weight_g: 0,
+    });
+
+    const finalLogs = await env.DB
+      .prepare('SELECT reason, delta_g, after_weight_g FROM spool_weight_logs WHERE spool_id = ? ORDER BY id ASC')
+      .bind(spMid!.id)
+      .all<{ reason: string; delta_g: number; after_weight_g: number }>();
+    expect(finalLogs.results).toEqual([
+      { reason: 'init', delta_g: 490, after_weight_g: 490 },
+      { reason: 'print_job', delta_g: -30, after_weight_g: 460 },
+      { reason: 'ams_init_sync', delta_g: 0, after_weight_g: 460 },
+      { reason: 'print_job', delta_g: -200, after_weight_g: 260 },
+      { reason: 'print_job', delta_g: -260, after_weight_g: 0 },
+      { reason: 'reconcile_empty', delta_g: 10, after_weight_g: 0 },
+    ]);
+  });
 });

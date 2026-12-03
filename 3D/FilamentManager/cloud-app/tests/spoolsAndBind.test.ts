@@ -322,9 +322,11 @@ describe('Phase 2.2: Spools CRUD, Custom Naming & Manual Non-Bambu Slot Binding'
     // Detail endpoint includes weight logs (init, manual_calibrate, ams_align)
     const detailRes = await SELF.fetch(`https://example.com/api/spools/${sp.id}`, { headers: { cookie } });
     expect(detailRes.status).toBe(200);
-    const detail = (await detailRes.json()) as { weight_logs: Array<{ reason: string; delta_g: number }> };
+    const detail = (await detailRes.json()) as { weight_logs: Array<{ reason: string; delta_g: number; after_weight_g: number }> };
     expect(detail.weight_logs.map((l) => l.reason)).toEqual(['ams_align', 'manual_calibrate', 'init']);
-    expect(detail.weight_logs[0].delta_g).toBe(-20);
-    expect(detail.weight_logs[1].delta_g).toBe(-280);
+    // After aligning to 500g with no prints in between, back-propagation reconciles init to 500g
+    expect(detail.weight_logs[0]).toMatchObject({ reason: 'ams_align', delta_g: -20, after_weight_g: 500 });
+    expect(detail.weight_logs[1]).toMatchObject({ reason: 'manual_calibrate', delta_g: 0, after_weight_g: 500 });
+    expect(detail.weight_logs[2]).toMatchObject({ reason: 'init', delta_g: 500, after_weight_g: 500 });
   });
 });
