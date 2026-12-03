@@ -1,0 +1,7 @@
+.env
+*.db
+*.sqlite3
+*_raw_report.json
+__pycache__/
+.venv/
+.DS_Store
