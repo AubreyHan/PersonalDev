@@ -1,6 +1,6 @@
 # 详细设计与接口规范 (SPEC) — FilamentManager
 
-> **版本**：v1.3  
+> **版本**：v1.4  
 > **日期**：2026-12-03
 
 ---
@@ -236,7 +236,13 @@ CREATE INDEX idx_job_usages_spool ON print_job_usages(spool_id);
    - 计算实际消耗 `used_g`：
      - `status == 'finished'`：`used_g = planned_g`；
      - `status in ('failed', 'cancelled')`：`used_g = round(planned_g * progress_pct / 100, 2)`。
-   - 通过 `env.DB.batch()` 原子执行：创建 `print_projects` + `print_jobs` + `print_job_usages`，对匹配到 `spool_id` 的线轴执行 `remaining_weight_g = MAX(0, round(remaining_weight_g - used_g, 2))` 并写入 `spool_weight_logs(delta_g = -used_g, reason = 'print_job')`。
+   - 通过 `env.DB.batch()` 原子执行：创建 `print_projects` + `print_jobs` + `print_job_usages`，对匹配到 `spool_id` 的线轴执行 `remaining_weight_g = round(remaining_weight_g - used_g, 2)`（**允许扣减为负数**以保留超额消耗量，待耗材最终用完时再统一回溯纠偏）并写入 `spool_weight_logs(delta_g = -used_g, reason = 'print_job')`。
+3. **终盘回溯纠偏算法（`POST /api/ingest/filament-runout` / `POST /api/spools/:id/reconcile-empty`）**：
+   - **触发源**：打印机在打印中上报断料告警（`print_error` 匹配 `07xx8011` / `03008001`、HMS 断料码、或 AMS 自动续料耗尽原槽位），或在 PWA 手动点击「断料归零并回溯纠偏」。
+   - **回溯逻辑（方案 1，严格闭合）**：保持历次打印消耗 `used_g` 不变，从最终 `0g` 反向遍历该卷 `spool_weight_logs`：
+     - 消费类流水（`print_job` / `job_edit`）：置 `after_weight_g = expectedAfter`，反推 `expectedAfter = expectedAfter - delta_g`；
+     - 中途估算/校准流水（`ams_init_sync` / `manual_calibrate` / `ams_align`）：置 `after_weight_g = expectedAfter, delta_g = 0` 继续穿透向上回溯；
+     - 初始入库流水（`init`）：置 `delta_g = after_weight_g = max(0, expectedAfter)`，同步修正 `spools.initial_weight_g` 为回溯后的真实初始容量、`remaining_weight_g = 0`、`status = 'empty'`，并追加 `reconcile_empty` 审计流水（幂等防重）。
 3. **项目封面自动刷新规则**：
    - 在执行**合并项目**、**拆出单盘**或**删除单盘**后，所有受影响的 `print_projects` 均自动将 `cover_thumbnail` 重算为该项目下剩余 `print_jobs` 中最早一盘（按 `finished_at ASC`）非空 `thumbnail`（若均无图则置 `NULL`）。
 4. **偏差检测规则**：
@@ -346,6 +352,10 @@ CREATE INDEX idx_job_usages_spool ON print_job_usages(spool_id);
   "last_sync_error": null
 }
 ```
+
+#### `POST /api/ingest/filament-runout`
+边缘端检测到打印中断料或自动续料耗尽时上报，触发目标线轴归零并反向回溯历史余量直至初始入库容量（幂等）。
+- **Request Body**：`{ "printer_serial": "...", "tray_uuid"?: "...", "ams_id"?: "AMS-33", "slot_id"?: "1", "hms_code"?: "07008011", "reason"?: "print_error_runout" }`
 
 #### `POST /api/ingest/rfid-scan` *(Phase 2 预留)*
 读卡器单卷刷卡接口，请求含 `mode: "register" | "lookup" | "finish"` 及解密后的 RFID 字段，供后续硬件到货直接对接。

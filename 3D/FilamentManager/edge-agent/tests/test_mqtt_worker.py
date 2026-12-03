@@ -302,3 +302,45 @@ def test_periodic_pushall_triggers_after_interval():
     assert published[1][0] == "device/331L9A01B6B0709682/request"
     assert '"pushall"' in published[1][1]
     cloud.close()
+
+
+def test_worker_detects_filament_runout_via_print_error_and_dedups():
+    posted: list[tuple[str, dict[str, Any]]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        import json
+
+        posted.append((request.url.path, json.loads(request.content.decode("utf-8"))))
+        return httpx.Response(200, json={"ok": True})
+
+    http_client = httpx.Client(base_url="https://example.workers.dev", transport=httpx.MockTransport(handler))
+    cloud = CloudClient(CloudConfig(base_url="https://example.workers.dev", api_token="tok"), http_client=http_client)
+    worker = PrinterMqttWorker(printer=_make_printer(), cloud=cloud)
+
+    # Start printing with slot 1 active (tray_now = 0)
+    running_msg = _make_p3c_report(
+        "RUNNING",
+        extra_print={"subtask_id": "runout-job-1", "gcode_file": "/cache/a.3mf"},
+    )
+    running_msg["print"]["ams"]["tray_now"] = "0"
+    worker.handle_report_payload(running_msg)
+
+    # Printer pauses with AMS filament runout print_error = 0x07008011 (decimal 117473297)
+    runout_msg = _make_p3c_report(
+        "PAUSE",
+        extra_print={
+            "subtask_id": "runout-job-1",
+            "print_error": 0x07008011,
+        },
+    )
+    runout_msg["print"]["ams"]["tray_now"] = "0"
+    worker.handle_report_payload(runout_msg)
+    # Second identical runout frame must be deduplicated
+    worker.handle_report_payload(runout_msg)
+
+    runouts = [body for path, body in posted if path == "/api/ingest/filament-runout"]
+    assert len(runouts) == 1
+    assert runouts[0]["tray_uuid"] == UUID_BLACK
+    assert runouts[0]["hms_code"] == "07008011"
+    assert runouts[0]["reason"] == "print_error_runout"
+    cloud.close()
