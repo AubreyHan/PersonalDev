@@ -304,7 +304,7 @@ def test_periodic_pushall_triggers_after_interval():
     cloud.close()
 
 
-def test_worker_detects_filament_runout_via_print_error_and_dedups():
+def test_worker_detects_filament_runout_via_print_error_and_posts_after_print_job():
     posted: list[tuple[str, dict[str, Any]]] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -315,12 +315,21 @@ def test_worker_detects_filament_runout_via_print_error_and_dedups():
 
     http_client = httpx.Client(base_url="https://example.workers.dev", transport=httpx.MockTransport(handler))
     cloud = CloudClient(CloudConfig(base_url="https://example.workers.dev", api_token="tok"), http_client=http_client)
-    worker = PrinterMqttWorker(printer=_make_printer(), cloud=cloud)
+    worker = PrinterMqttWorker(
+        printer=_make_printer(),
+        cloud=cloud,
+        ftps_loader=lambda ip, code, gfile, port: _make_3mf_bytes(200.0, 0.0),
+    )
 
     # Start printing with slot 1 active (tray_now = 0)
     running_msg = _make_p3c_report(
         "RUNNING",
-        extra_print={"subtask_id": "runout-job-1", "gcode_file": "/cache/a.3mf"},
+        extra_print={
+            "subtask_id": "runout-job-1",
+            "gcode_file": "/cache/a.3mf",
+            "ams_mapping": [0],
+            "mc_percent": 65,
+        },
     )
     running_msg["print"]["ams"]["tray_now"] = "0"
     worker.handle_report_payload(running_msg)
@@ -331,16 +340,141 @@ def test_worker_detects_filament_runout_via_print_error_and_dedups():
         extra_print={
             "subtask_id": "runout-job-1",
             "print_error": 0x07008011,
+            "mc_percent": 65,
         },
     )
     runout_msg["print"]["ams"]["tray_now"] = "0"
+    # Slot 1 empties upon runout
+    runout_msg["print"]["ams"]["ams"][0]["tray"][0] = {"id": "0"}
     worker.handle_report_payload(runout_msg)
     # Second identical runout frame must be deduplicated
     worker.handle_report_payload(runout_msg)
 
-    runouts = [body for path, body in posted if path == "/api/ingest/filament-runout"]
-    assert len(runouts) == 1
-    assert runouts[0]["tray_uuid"] == UUID_BLACK
-    assert runouts[0]["hms_code"] == "07008011"
-    assert runouts[0]["reason"] == "print_error_runout"
+    # During active print, runout is held until print finalizes (so 130g isn't missed!)
+    assert [path for path, _ in posted if path == "/api/ingest/filament-runout"] == []
+
+    # User cancels print (FAILED at 65%) -> print-job (130g) posted FIRST with preserved UUID, runout posted SECOND
+    failed_msg = _make_p3c_report(
+        "FAILED",
+        extra_print={"subtask_id": "runout-job-1", "mc_percent": 65},
+    )
+    failed_msg["print"]["ams"]["ams"][0]["tray"][0] = {"id": "0"}
+    worker.handle_report_payload(failed_msg)
+
+    events = [(path, body) for path, body in posted if path in ("/api/ingest/print-job", "/api/ingest/filament-runout")]
+    assert [path for path, _ in events] == ["/api/ingest/print-job", "/api/ingest/filament-runout"]
+    job = events[0][1]
+    assert len(job["usages"]) == 1
+    assert job["usages"][0]["tray_uuid"] == UUID_BLACK
+    assert job["usages"][0]["used_g"] == 130.0
+    runout = events[1][1]
+    assert runout["tray_uuid"] == UUID_BLACK
+    assert runout["hms_code"] == "07008011"
+    assert runout["reason"] == "print_error_runout"
+    cloud.close()
+
+
+def test_worker_mid_print_auto_refill_splits_usage_and_posts_job_before_runout():
+    posted: list[tuple[str, dict[str, Any]]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        import json
+
+        posted.append((request.url.path, json.loads(request.content.decode("utf-8"))))
+        return httpx.Response(200, json={"ok": True})
+
+    def make_single_color_3mf(used_g: float) -> bytes:
+        xml = f"""<?xml version="1.0" encoding="UTF-8"?>
+<config>
+  <plate>
+    <metadata key="index" value="1"/>
+    <metadata key="name" value="AutoRefill_Big_Part"/>
+    <filament id="1" type="PLA Matte" color="#0078BF" used_m="60.0" used_g="{used_g}"/>
+  </plate>
+</config>"""
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("Metadata/slice_info.config", xml.encode("utf-8"))
+        return buf.getvalue()
+
+    uuid_sp002 = "365DF55F218D4FE582027F25183AE8E3"
+    uuid_sp001 = "338111B03DD0415689D5DACCC42E334A"
+
+    def make_blue_report(
+        gcode_state: str,
+        tray_now: str,
+        slot1_empty: bool = False,
+        mc_percent: int = 0,
+    ) -> dict[str, Any]:
+        slot1 = (
+            {"id": "0"}
+            if slot1_empty
+            else {
+                "id": "0",
+                "tray_uuid": uuid_sp002,
+                "tray_type": "PLA",
+                "tray_sub_brands": "PLA Matte",
+                "tray_color": "0078BFFF",
+                "tray_weight": "1000",
+                "remain": 86,
+            }
+        )
+        slot3 = {
+            "id": "2",
+            "tray_uuid": uuid_sp001,
+            "tray_type": "PLA",
+            "tray_sub_brands": "PLA Matte",
+            "tray_color": "0078BFFF",
+            "tray_weight": "1000",
+            "remain": 22,
+        }
+        return {
+            "print": {
+                "gcode_state": gcode_state,
+                "subtask_id": "autorefill-001",
+                "subtask_name": "AutoRefill_Big_Part",
+                "gcode_file": "/data/Metadata/plate_1.gcode",
+                "ams_mapping": [0],
+                "mc_percent": mc_percent,
+                "ams": {
+                    "tray_now": tray_now,
+                    "ams": [
+                        {
+                            "id": "33",
+                            "tray": [slot1, {"id": "1"}, slot3, {"id": "3"}, {"id": "4"}, {"id": "5"}, {"id": "6"}],
+                        }
+                    ],
+                },
+            }
+        }
+
+    http_client = httpx.Client(base_url="https://example.workers.dev", transport=httpx.MockTransport(handler))
+    cloud = CloudClient(CloudConfig(base_url="https://example.workers.dev", api_token="tok"), http_client=http_client)
+    worker = PrinterMqttWorker(
+        printer=_make_printer(),
+        cloud=cloud,
+        ftps_loader=lambda ip, code, gfile, port: make_single_color_3mf(200.0),
+    )
+
+    # 1. Start printing on Slot 1 (SP-002)
+    worker.handle_report_payload(make_blue_report("RUNNING", tray_now="0", slot1_empty=False, mc_percent=10))
+    # 2. Multi-packet auto-refill at 65%: first Slot 1 empties, next frame switches tray_now -> 2 (Slot 3 / SP-001)
+    worker.handle_report_payload(make_blue_report("RUNNING", tray_now="0", slot1_empty=True, mc_percent=65))
+    worker.handle_report_payload(make_blue_report("RUNNING", tray_now="2", slot1_empty=True, mc_percent=65))
+    # 3. Print finishes at 100%
+    worker.handle_report_payload(make_blue_report("FINISH", tray_now="2", slot1_empty=True, mc_percent=100))
+
+    events = [(path, body) for path, body in posted if path in ("/api/ingest/print-job", "/api/ingest/filament-runout")]
+    assert [path for path, _ in events] == ["/api/ingest/print-job", "/api/ingest/filament-runout"]
+
+    job = events[0][1]
+    assert len(job["usages"]) == 2
+    assert job["usages"][0]["tray_uuid"] == uuid_sp002
+    assert job["usages"][0]["used_g"] == 130.0
+    assert job["usages"][1]["tray_uuid"] == uuid_sp001
+    assert job["usages"][1]["used_g"] == 70.0
+
+    runout = events[1][1]
+    assert runout["tray_uuid"] == uuid_sp002
+    assert runout["reason"] == "auto_refill_exhausted"
     cloud.close()

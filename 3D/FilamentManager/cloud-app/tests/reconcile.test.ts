@@ -369,4 +369,111 @@ describe('Spool Negative Weight & Back-Propagation Reconcile Engine', () => {
       { reason: 'reconcile_empty', delta_g: 10, after_weight_g: 0 },
     ]);
   });
+
+  it('Scenario 4: mid-print runout arriving BEFORE current print-job finishes automatically re-reconciles when print-job (and later usage edits) arrive', async () => {
+    // 1. Spool enters AMS at 100%, prints small 1.63g job
+    await postIngest('/ams-snapshot', {
+      printer_serial: PRINTER_SERIAL,
+      printer_name: 'P3C',
+      ams_units: [{ ams_id: 'AMS-33', slot_count: 7 }],
+      slots: [
+        {
+          ams_id: 'AMS-33',
+          slot_id: '1',
+          is_empty: false,
+          tray_uuid: UUID_A,
+          material: 'PLA',
+          sub_brand: 'PLA Matte',
+          color_hex: '0078BFFF',
+          tray_weight_g: 1000,
+          remain_pct: 100,
+        },
+      ],
+    });
+
+    await postIngest('/print-job', {
+      printer_serial: PRINTER_SERIAL,
+      dedup_key: 'sp002-small-1',
+      plate_name: 'Small_Test',
+      status: 'finished',
+      progress_pct: 100,
+      duration_sec: 300,
+      usage_source: '3mf',
+      finished_at: '2026-12-03T09:44:00Z',
+      usages: [{ ams_id: 'AMS-33', slot_id: '1', tray_uuid: UUID_A, material: 'PLA Matte', color_hex: '0078BFFF', planned_g: 1.63 }],
+    });
+
+    // 2. Spool runs out mid-print during a 130g print BEFORE print-job finishes
+    await postIngest('/filament-runout', {
+      printer_serial: PRINTER_SERIAL,
+      tray_uuid: UUID_A,
+      ams_id: 'AMS-33',
+      slot_id: '1',
+      hms_code: '07008011',
+    });
+
+    const spMidRunout = await env.DB
+      .prepare('SELECT id, status, initial_weight_g, remaining_weight_g FROM spools WHERE tray_uuid = ?')
+      .bind(UUID_A)
+      .first<{ id: number; status: string; initial_weight_g: number; remaining_weight_g: number }>();
+    expect(spMidRunout).toMatchObject({ status: 'empty', initial_weight_g: 1.63, remaining_weight_g: 0 });
+
+    // 3. The 130g print finally finishes and reports its usage -> Cloud MUST auto re-reconcile to 131.63g (NOT -130g!)
+    const lateJobRes = await postIngest('/print-job', {
+      printer_serial: PRINTER_SERIAL,
+      dedup_key: 'sp002-big-2',
+      plate_name: 'Big_Print_With_Runout',
+      status: 'finished',
+      progress_pct: 100,
+      duration_sec: 7200,
+      usage_source: '3mf',
+      finished_at: '2026-12-03T13:15:00Z',
+      usages: [{ ams_id: 'AMS-33', slot_id: '1', tray_uuid: UUID_A, material: 'PLA Matte', color_hex: '0078BFFF', planned_g: 130, used_g: 130 }],
+    });
+    expect(lateJobRes.status).toBe(201);
+    const { job_id } = (await lateJobRes.json()) as { job_id: number };
+
+    const spAfterLateJob = await env.DB
+      .prepare('SELECT status, initial_weight_g, remaining_weight_g FROM spools WHERE id = ?')
+      .bind(spMidRunout!.id)
+      .first<Record<string, unknown>>();
+    expect(spAfterLateJob).toEqual({
+      status: 'empty',
+      initial_weight_g: 131.63,
+      remaining_weight_g: 0,
+    });
+
+    const logsAfterLateJob = await env.DB
+      .prepare('SELECT reason, delta_g, after_weight_g FROM spool_weight_logs WHERE spool_id = ? ORDER BY id ASC')
+      .bind(spMidRunout!.id)
+      .all<{ reason: string; delta_g: number; after_weight_g: number }>();
+    expect(logsAfterLateJob.results).toEqual([
+      { reason: 'init', delta_g: 131.63, after_weight_g: 131.63 },
+      { reason: 'print_job', delta_g: -1.63, after_weight_g: 130 },
+      { reason: 'print_job', delta_g: -130, after_weight_g: 0 },
+      { reason: 'reconcile_empty', delta_g: 130, after_weight_g: 0 },
+    ]);
+
+    // 4. Editing that job's usage from 130g -> 135g also auto re-reconciles empty spool to 136.63g
+    const usageRow = await env.DB
+      .prepare('SELECT id FROM print_job_usages WHERE job_id = ?')
+      .bind(job_id)
+      .first<{ id: number }>();
+    const editRes = await SELF.fetch(`https://example.com/api/jobs/${job_id}/usages/${usageRow!.id}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ used_g: 135 }),
+    });
+    expect(editRes.status).toBe(200);
+
+    const spAfterEdit = await env.DB
+      .prepare('SELECT status, initial_weight_g, remaining_weight_g FROM spools WHERE id = ?')
+      .bind(spMidRunout!.id)
+      .first<Record<string, unknown>>();
+    expect(spAfterEdit).toEqual({
+      status: 'empty',
+      initial_weight_g: 136.63,
+      remaining_weight_g: 0,
+    });
+  });
 });
