@@ -149,6 +149,16 @@ def extract_ams_payload(
 
 
 @dataclass
+class RunoutHandover:
+    tray_index: int
+    exhausted_slot: dict[str, Any]
+    at_progress_pct: int
+    runout_payload: dict[str, Any]
+    replacement_tray_index: int | None = None
+    replacement_slot: dict[str, Any] | None = None
+
+
+@dataclass
 class ActivePrintSession:
     subtask_id: str
     plate_name: str
@@ -158,7 +168,9 @@ class ActivePrintSession:
     ams_mapping: list[int] = field(default_factory=list)
     max_progress_pct: int = 0
     start_slot_remains: dict[tuple[str, str], tuple[int, float, dict[str, Any]]] = field(default_factory=dict)
+    known_slots_by_idx: dict[int, dict[str, Any]] = field(default_factory=dict)
     active_tray_indices: set[int] = field(default_factory=set)
+    runout_handovers: list[RunoutHandover] = field(default_factory=list)
 
 
 FtpsLoader = Callable[..., bytes]
@@ -300,6 +312,20 @@ class PrinterMqttWorker:
         runout_reason: str | None = None
         hms_code_str: str | None = None
         target_slot: dict[str, Any] | None = None
+        exhausted_idx: int | None = None
+        replacement_idx: int | None = None
+        replacement_slot: dict[str, Any] | None = None
+
+        known_lookup = self._active_session.known_slots_by_idx if self._active_session else {}
+
+        def resolve_non_empty_slot(idx: int | None) -> dict[str, Any] | None:
+            if idx is None:
+                return None
+            for src in (curr_lookup, prev_slots_lookup, known_lookup):
+                cand = src.get(idx)
+                if cand and not cand.get("is_empty"):
+                    return cand
+            return curr_lookup.get(idx) or prev_slots_lookup.get(idx) or known_lookup.get(idx)
 
         # A. 检测 print_error 断料错误码（如 07008011 / 07018011 / 03008001）
         print_error_int = _to_int(print_data.get("print_error"))
@@ -308,9 +334,8 @@ class PrinterMqttWorker:
             if re.fullmatch(r"07[0-9A-F]{2}8011", err_hex) or err_hex == "03008001":
                 runout_reason = "print_error_runout"
                 hms_code_str = err_hex
-                active_idx = curr_tray_now if curr_tray_now is not None else prev_tray_now
-                if active_idx is not None:
-                    target_slot = curr_lookup.get(active_idx) or prev_slots_lookup.get(active_idx)
+                exhausted_idx = curr_tray_now if curr_tray_now not in (None, 255, -1) else prev_tray_now
+                target_slot = resolve_non_empty_slot(exhausted_idx)
 
         # B. 检测 hms 数组中的断料告警码（如 attr=0x07002000 / 0x07008011）
         if runout_reason is None and isinstance(print_data.get("hms"), list):
@@ -329,12 +354,12 @@ class PrinterMqttWorker:
                 if is_ams_runout:
                     runout_reason = "hms_runout"
                     hms_code_str = f"{attr_hex}-{code_hex}"
-                    active_idx = curr_tray_now if curr_tray_now is not None else prev_tray_now
-                    if active_idx is not None:
-                        target_slot = curr_lookup.get(active_idx) or prev_slots_lookup.get(active_idx)
+                    exhausted_idx = curr_tray_now if curr_tray_now not in (None, 255, -1) else prev_tray_now
+                    target_slot = resolve_non_empty_slot(exhausted_idx)
                     break
 
         # C. 检测 AMS 自动续料耗尽：打印期间原活跃槽位变为空槽，且切到了同材质同色另一槽位
+        #    兼容单帧切换与多帧先空槽后切槽两种固件上报时序
         if (
             runout_reason is None
             and prev_tray_now is not None
@@ -343,6 +368,8 @@ class PrinterMqttWorker:
             and curr_tray_now not in (255, -1)
         ):
             prev_slot_before = prev_slots_lookup.get(prev_tray_now)
+            if not prev_slot_before or prev_slot_before.get("is_empty"):
+                prev_slot_before = known_lookup.get(prev_tray_now)
             prev_slot_now = curr_lookup.get(prev_tray_now)
             next_slot_now = curr_lookup.get(curr_tray_now)
             if (
@@ -358,7 +385,10 @@ class PrinterMqttWorker:
                 == (next_slot_now.get("color_hex") or "").upper()
             ):
                 runout_reason = "auto_refill_exhausted"
+                exhausted_idx = prev_tray_now
                 target_slot = prev_slot_before
+                replacement_idx = curr_tray_now
+                replacement_slot = next_slot_now
 
         if runout_reason is None or target_slot is None:
             return
@@ -370,6 +400,39 @@ class PrinterMqttWorker:
             return
 
         self._reported_runouts.add(dedup_runout)
+        runout_payload = {
+            "printer_serial": self.printer.serial,
+            "tray_uuid": target_slot.get("tray_uuid"),
+            "ams_id": target_slot.get("ams_id"),
+            "slot_id": target_slot.get("slot_id"),
+            "hms_code": hms_code_str,
+            "reason": runout_reason,
+        }
+
+        if self._active_session is not None and exhausted_idx is not None:
+            mc_pct = _to_int(print_data.get("mc_percent"))
+            at_pct = mc_pct if mc_pct is not None else self._active_session.max_progress_pct
+            self._active_session.runout_handovers.append(
+                RunoutHandover(
+                    tray_index=exhausted_idx,
+                    exhausted_slot=dict(target_slot),
+                    at_progress_pct=max(0, min(100, at_pct)),
+                    runout_payload=runout_payload,
+                    replacement_tray_index=replacement_idx,
+                    replacement_slot=dict(replacement_slot) if replacement_slot else None,
+                )
+            )
+            logger.info(
+                "[%s] 打印中断料暂存 (%s, progress=%d%%): %s / 槽位%s (UUID=%s)，待本盘打印结算后按先扣料后归零顺序上报",
+                self.printer.name,
+                runout_reason,
+                at_pct,
+                target_slot.get("ams_id"),
+                target_slot.get("slot_id"),
+                target_slot.get("tray_uuid"),
+            )
+            return
+
         logger.info(
             "[%s] 检测到耗材用完 (%s, code=%s): %s / 槽位%s (UUID=%s)，上报云端置零并回溯纠偏",
             self.printer.name,
@@ -379,17 +442,7 @@ class PrinterMqttWorker:
             target_slot.get("slot_id"),
             target_slot.get("tray_uuid"),
         )
-        self.cloud.post_filament_runout(
-            {
-                "printer_serial": self.printer.serial,
-                "tray_uuid": target_slot.get("tray_uuid"),
-                "ams_id": target_slot.get("ams_id"),
-                "slot_id": target_slot.get("slot_id"),
-                "hms_code": hms_code_str,
-                "reason": runout_reason,
-            },
-            enqueue_on_failure=True,
-        )
+        self.cloud.post_filament_runout(runout_payload, enqueue_on_failure=True)
 
     def _capture_remain_snapshot(self) -> dict[tuple[str, str], tuple[int, float, dict[str, Any]]]:
         out: dict[tuple[str, str], tuple[int, float, dict[str, Any]]] = {}
@@ -418,6 +471,8 @@ class PrinterMqttWorker:
         tray_now = _to_int(ams_block.get("tray_now")) if isinstance(ams_block, dict) else None
 
         if curr_state == "RUNNING":
+            curr_lookup = self._slot_index_lookup()
+            non_empty_lookup = {idx: dict(s) for idx, s in curr_lookup.items() if not s.get("is_empty")}
             need_new_session = (
                 self._active_session is None
                 or (subtask_id and subtask_id != "0" and self._active_session.subtask_id not in ("", subtask_id))
@@ -432,6 +487,7 @@ class PrinterMqttWorker:
                     ams_mapping=mapping,
                     max_progress_pct=mc_percent or 0,
                     start_slot_remains=self._capture_remain_snapshot(),
+                    known_slots_by_idx=non_empty_lookup,
                 )
             else:
                 sess = self._active_session
@@ -445,13 +501,39 @@ class PrinterMqttWorker:
                     sess.ams_mapping = mapping
                 if mc_percent is not None:
                     sess.max_progress_pct = max(sess.max_progress_pct, mc_percent)
+                for idx, slot_info in non_empty_lookup.items():
+                    if idx not in sess.known_slots_by_idx:
+                        sess.known_slots_by_idx[idx] = slot_info
 
             if self._active_session and tray_now is not None and tray_now not in (255, -1):
                 self._active_session.active_tray_indices.add(tray_now)
+                # 若此前因断料暂停，恢复打印后识别接替打印的新线轴/续料槽位
+                active_slot = curr_lookup.get(tray_now)
+                if active_slot and not active_slot.get("is_empty"):
+                    for h in self._active_session.runout_handovers:
+                        if h.replacement_slot is not None:
+                            continue
+                        same_slot_new_spool = (
+                            tray_now == h.tray_index
+                            and active_slot.get("tray_uuid") != h.exhausted_slot.get("tray_uuid")
+                        )
+                        other_slot_same_filament = (
+                            tray_now != h.tray_index
+                            and (active_slot.get("material") or "").lower()
+                            == (h.exhausted_slot.get("material") or "").lower()
+                            and (active_slot.get("color_hex") or "").upper()
+                            == (h.exhausted_slot.get("color_hex") or "").upper()
+                        )
+                        if same_slot_new_spool or other_slot_same_filament:
+                            h.replacement_tray_index = tray_now
+                            h.replacement_slot = dict(active_slot)
+                            break
             return
 
         # 打印进入终态：FINISH / FAILED
         if curr_state in ("FINISH", "FAILED") and prev_state in ("RUNNING", "PAUSE", "PREPARE"):
+            curr_lookup = self._slot_index_lookup()
+            non_empty_lookup = {idx: dict(s) for idx, s in curr_lookup.items() if not s.get("is_empty")}
             sess = self._active_session or ActivePrintSession(
                 subtask_id=subtask_id,
                 plate_name=subtask_name or gcode_file or "未命名打印",
@@ -461,6 +543,7 @@ class PrinterMqttWorker:
                 ams_mapping=mapping,
                 max_progress_pct=mc_percent or (100 if curr_state == "FINISH" else 0),
                 start_slot_remains=self._capture_remain_snapshot(),
+                known_slots_by_idx=non_empty_lookup,
             )
             if mc_percent is not None:
                 sess.max_progress_pct = max(sess.max_progress_pct, mc_percent)
@@ -472,6 +555,12 @@ class PrinterMqttWorker:
                 sess.plate_name = subtask_name
 
             self._finalize_print_session(sess, curr_state)
+            self._active_session = None
+        elif curr_state == "IDLE" and prev_state in ("RUNNING", "PAUSE") and self._active_session is not None:
+            # 异常中止直接回到 IDLE 时，兜底结算或冲刷暂存的断料事件，避免丢单
+            sess = self._active_session
+            if sess.max_progress_pct > 0 or sess.runout_handovers:
+                self._finalize_print_session(sess, "FAILED")
             self._active_session = None
 
     def _finalize_print_session(self, sess: ActivePrintSession, final_gcode_state: str) -> None:
@@ -511,31 +600,84 @@ class PrinterMqttWorker:
                 if parsed.plate_name:
                     plate_name = parsed.plate_name
                 for item in parsed.usages:
-                    mapped_slot: dict[str, Any] | None = None
+                    global_tray_idx: int | None = None
                     map_pos = item.filament_index - 1
                     if 0 <= map_pos < len(sess.ams_mapping):
                         global_tray_idx = sess.ams_mapping[map_pos]
-                        mapped_slot = slot_lookup.get(global_tray_idx)
                     elif len(parsed.usages) == 1 and len(sess.active_tray_indices) == 1:
-                        only_idx = next(iter(sess.active_tray_indices))
-                        mapped_slot = slot_lookup.get(only_idx)
+                        global_tray_idx = next(iter(sess.active_tray_indices))
+                    elif len(parsed.usages) == 1 and len(sess.runout_handovers) >= 1:
+                        global_tray_idx = sess.runout_handovers[0].tray_index
 
-                    usages.append(
-                        {
-                            "ams_id": mapped_slot["ams_id"] if mapped_slot else "",
-                            "slot_id": mapped_slot["slot_id"] if mapped_slot else "",
-                            "tray_uuid": mapped_slot.get("tray_uuid") if mapped_slot else None,
+                    # 追踪该耗材在打印过程中是否发生了断料交接（支持单次或多次续料链）
+                    handover_chain: list[RunoutHandover] = []
+                    if global_tray_idx is not None and sess.runout_handovers:
+                        cur_idx: int | None = global_tray_idx
+                        seen_ids: set[int] = set()
+                        for h in sess.runout_handovers:
+                            if cur_idx is not None and h.tray_index == cur_idx and id(h) not in seen_ids:
+                                handover_chain.append(h)
+                                seen_ids.add(id(h))
+                                cur_idx = h.replacement_tray_index
+
+                    def build_usage_entry(
+                        slot_info: dict[str, Any] | None,
+                        planned_g: float,
+                        used_g_override: float | None = None,
+                    ) -> dict[str, Any]:
+                        entry: dict[str, Any] = {
+                            "ams_id": slot_info["ams_id"] if slot_info else "",
+                            "slot_id": slot_info["slot_id"] if slot_info else "",
+                            "tray_uuid": slot_info.get("tray_uuid") if slot_info else None,
                             "material": (
-                                (mapped_slot.get("sub_brand") or mapped_slot.get("material"))
-                                if mapped_slot
+                                (slot_info.get("sub_brand") or slot_info.get("material"))
+                                if slot_info
                                 else None
                             )
                             or item.material,
-                            "color_hex": (mapped_slot.get("color_hex") if mapped_slot else None)
+                            "color_hex": (slot_info.get("color_hex") if slot_info else None)
                             or item.color_hex,
-                            "planned_g": item.used_g,
+                            "planned_g": round(planned_g, 2),
                         }
-                    )
+                        if used_g_override is not None:
+                            entry["used_g"] = round(used_g_override, 2)
+                        return entry
+
+                    if handover_chain:
+                        total_item_used_g = round(item.used_g * (progress_pct / 100.0), 2)
+                        last_has_replacement = handover_chain[-1].replacement_slot is not None
+                        prev_pct = 0
+                        allocated_g = 0.0
+
+                        for idx_h, h in enumerate(handover_chain):
+                            is_last = idx_h == len(handover_chain) - 1
+                            if is_last and not last_has_replacement:
+                                seg_g = round(max(0.0, total_item_used_g - allocated_g), 2)
+                            else:
+                                clamped_pct = max(prev_pct, min(progress_pct, h.at_progress_pct))
+                                seg_pct = clamped_pct - prev_pct
+                                seg_g = (
+                                    round(total_item_used_g * (seg_pct / progress_pct), 2)
+                                    if progress_pct > 0
+                                    else 0.0
+                                )
+                                prev_pct = clamped_pct
+                            allocated_g = round(allocated_g + seg_g, 2)
+                            if seg_g > 0 or (is_last and not last_has_replacement):
+                                usages.append(build_usage_entry(h.exhausted_slot, seg_g, seg_g))
+
+                        if last_has_replacement:
+                            rem_g = round(max(0.0, total_item_used_g - allocated_g), 2)
+                            if rem_g > 0:
+                                usages.append(
+                                    build_usage_entry(handover_chain[-1].replacement_slot, rem_g, rem_g)
+                                )
+                    else:
+                        mapped_slot = slot_lookup.get(global_tray_idx) if global_tray_idx is not None else None
+                        # 打印结束时若原槽位已空，回退使用开打前缓存的槽位快照，避免丢失 tray_uuid
+                        if (mapped_slot is None or mapped_slot.get("is_empty")) and global_tray_idx is not None:
+                            mapped_slot = sess.known_slots_by_idx.get(global_tray_idx) or mapped_slot
+                        usages.append(build_usage_entry(mapped_slot, item.used_g))
                 self._last_sync_error = None
             except Exception as exc:
                 self._last_sync_error = f"FTPS 读取 .3mf 失败，已降级为 AMS 估算: {exc}"
@@ -584,6 +726,17 @@ class PrinterMqttWorker:
             "usages": usages,
         }
         self.cloud.post_print_job(job_payload, enqueue_on_failure=True)
+
+        # 严格按「先结算本盘打印消耗 -> 再触发断料归零回溯纠偏」顺序上报，避免本盘用量尚未入账就先归零
+        for h in sess.runout_handovers:
+            logger.info(
+                "[%s] 本盘打印已结算，提交断料归零纠偏: %s / 槽位%s (UUID=%s)",
+                self.printer.name,
+                h.runout_payload.get("ams_id"),
+                h.runout_payload.get("slot_id"),
+                h.runout_payload.get("tray_uuid"),
+            )
+            self.cloud.post_filament_runout(h.runout_payload, enqueue_on_failure=True)
 
     def request_pushall(self, now: float | None = None) -> bool:
         """主动向打印机请求一次全量状态（收到回包仍走签名去重，无变化不写云端）。"""
