@@ -584,3 +584,185 @@ G1 X50 Y50 E15.0
     assert jobs[0]["usages"][0]["tray_uuid"] == UUID_BLACK
     assert jobs[0]["usages"][0]["used_g"] == 80.0
     cloud.close()
+
+
+def test_p3c_nozzle_snow_crosscheck_filters_stale_ams3p_cache_and_triggers_nozzle_unbound_runout():
+    posted: list[tuple[str, dict[str, Any]]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        import json
+
+        posted.append((request.url.path, json.loads(request.content.decode("utf-8"))))
+        return httpx.Response(200, json={"ok": True})
+
+    def make_single_color_3mf_with_gcode() -> bytes:
+        xml = """<?xml version="1.0" encoding="UTF-8"?>
+<config>
+  <plate>
+    <metadata key="index" value="1"/>
+    <metadata key="name" value="Plate2_Front_Right"/>
+    <filament id="1" type="PLA Matte" color="#0078BF" used_m="60.0" used_g="194.48"/>
+  </plate>
+</config>"""
+        gcode = """M83
+M620 S0A
+; layer num/total_layer_count: 1/4
+G1 X10 Y10 E50.0
+; layer num/total_layer_count: 2/4
+G1 X20 Y20 E50.0
+; layer num/total_layer_count: 3/4
+G1 X30 Y30 E50.0
+; layer num/total_layer_count: 4/4
+G1 X40 Y40 E50.0
+"""
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("Metadata/slice_info.config", xml.encode("utf-8"))
+            zf.writestr("Metadata/plate_1.gcode", gcode.encode("utf-8"))
+        return buf.getvalue()
+
+    uuid_sp003 = "33330000333300003333000033330003"
+    uuid_sp001 = "338111B03DD0415689D5DACCC42E334A"
+    uuid_sp004 = "44440000444400004444000044440004"
+
+    # Real P3C AMS-33 snapshot: Slot 1 (T0=8448), Slot 3 (T2=8450), Slot 5 (T4=8452)
+    base_ams = {
+        "tray_now": "2",
+        "ams": [
+            {
+                "id": "33",
+                "tray": [
+                    {
+                        "id": "0",
+                        "tray_uuid": uuid_sp003,
+                        "tray_type": "PLA",
+                        "tray_sub_brands": "PLA Matte",
+                        "tray_color": "F99963FF",
+                        "tray_weight": "1000",
+                        "remain": 100,
+                    },
+                    {"id": "1"},
+                    {
+                        "id": "2",
+                        "tray_uuid": uuid_sp001,
+                        "tray_type": "PLA",
+                        "tray_sub_brands": "PLA Matte",
+                        "tray_color": "0078BFFF",
+                        "tray_weight": "1000",
+                        "remain": 6,  # Stale 6% cache stays in ams.tray[2] even after runout!
+                    },
+                    {"id": "3"},
+                    {
+                        "id": "4",
+                        "tray_uuid": uuid_sp004,
+                        "tray_type": "PLA",
+                        "tray_sub_brands": "PLA Matte",
+                        "tray_color": "FFFFFFFF",
+                        "tray_weight": "1000",
+                        "remain": 99,
+                    },
+                    {"id": "5"},
+                    {"id": "6"},
+                ],
+            }
+        ],
+    }
+
+    http_client = httpx.Client(base_url="https://example.workers.dev", transport=httpx.MockTransport(handler))
+    cloud = CloudClient(CloudConfig(base_url="https://example.workers.dev", api_token="tok"), http_client=http_client)
+    worker = PrinterMqttWorker(
+        printer=_make_printer(),
+        cloud=cloud,
+        ftps_loader=lambda ip, code, gfile, port: make_single_color_3mf_with_gcode(),
+    )
+
+    # 1. Printing starts: T0=8448, T2=8450 (SP-001 active), T4=8452 -> all 3 slots occupied
+    worker.handle_report_payload(
+        {
+            "print": {
+                "gcode_state": "RUNNING",
+                "subtask_id": "p3c-snow-1",
+                "subtask_name": "Plate2_Front_Right",
+                "gcode_file": "/data/Metadata/plate_1.gcode",
+                "ams_mapping": [2],
+                "mc_percent": 25,
+                "layer_num": 1,
+                "total_layer_num": 4,
+                "ams": base_ams,
+                "device": {
+                    "nozzle": {
+                        "info": [
+                            {"id": 0, "snow": 8448, "rfid": 6, "stat": 160},
+                            {"id": 1, "snow": 65023, "rfid": 0, "stat": 0},
+                            {"id": 2, "snow": 8450, "rfid": 6, "stat": 160},
+                            {"id": 3, "snow": 65023, "rfid": 0, "stat": 0},
+                            {"id": 4, "snow": 8452, "rfid": 6, "stat": 161},
+                        ]
+                    }
+                },
+            }
+        }
+    )
+
+    snaps = [body for path, body in posted if path == "/api/ingest/ams-snapshot"]
+    assert len(snaps) == 1
+    assert snaps[0]["slots"][0]["is_empty"] is False  # Slot 1
+    assert snaps[0]["slots"][2]["is_empty"] is False  # Slot 3 (SP-001 bound)
+    assert snaps[0]["slots"][4]["is_empty"] is False  # Slot 5
+
+    # 2. Delta packet arrives at layer 2: ONLY device.nozzle.info updates T2 -> snow=65023, rfid=0, stat=0!
+    #    ams.tray[2] still has stale cached SP-001 (6%)!
+    worker.handle_report_payload(
+        {
+            "print": {
+                "gcode_state": "RUNNING",
+                "mc_percent": 50,
+                "layer_num": 2,
+                "device": {
+                    "nozzle": {
+                        "info": [
+                            {"id": 2, "snow": 65023, "rfid": 0, "stat": 0},
+                        ]
+                    }
+                },
+            }
+        }
+    )
+
+    # AMS snapshot MUST immediately clear Slot 3 (stale cache filtered!) while keeping Slot 1 & Slot 5 occupied!
+    snaps = [body for path, body in posted if path == "/api/ingest/ams-snapshot"]
+    assert len(snaps) == 2
+    assert snaps[1]["slots"][0]["is_empty"] is False
+    assert snaps[1]["slots"][2]["is_empty"] is True
+    assert snaps[1]["slots"][2]["tray_uuid"] is None
+    assert snaps[1]["slots"][4]["is_empty"] is False
+
+    # AND nozzle_unbound_runout MUST immediately settle SP-001 at layer 2 (50% of 194.48g = 97.24g)!
+    runouts = [body for path, body in posted if path == "/api/ingest/filament-runout"]
+    assert len(runouts) == 1
+    assert runouts[0]["tray_uuid"] == uuid_sp001
+    assert runouts[0]["reason"] == "nozzle_unbound_runout"
+    assert runouts[0]["consumed_g_before_runout"] == 97.24
+
+    # 3. Subsequent full pushall with stale ams.tray[2] (6%) + T2 snow=65023 MUST keep Slot 3 empty (no ghost revival!)
+    worker.handle_report_payload(
+        {
+            "print": {
+                "gcode_state": "IDLE",
+                "ams": base_ams,
+                "device": {
+                    "nozzle": {
+                        "info": [
+                            {"id": 0, "snow": 8448, "rfid": 6, "stat": 160},
+                            {"id": 1, "snow": 65023, "rfid": 0, "stat": 0},
+                            {"id": 2, "snow": 65023, "rfid": 0, "stat": 0},
+                            {"id": 3, "snow": 65023, "rfid": 0, "stat": 0},
+                            {"id": 4, "snow": 8452, "rfid": 6, "stat": 161},
+                        ]
+                    }
+                },
+            }
+        }
+    )
+    assert worker._latest_slots[2]["is_empty"] is True
+    cloud.close()

@@ -534,6 +534,47 @@ class PrinterMqttWorker:
                 replacement_idx = curr_tray_now
                 replacement_slot = next_slot_now
 
+        # D. 检测 P3C Swaptek 喷嘴端通道解绑断料：
+        #    打印过程中某喷嘴从已绑定 (snow=8448..8454) 突变为已解绑 (snow=65023, rfid=0, stat=0)，
+        #    即使 ams.tray 仍保留旧缓存且未发出 HMS 码，也应立刻确认该槽位物理用完
+        if runout_reason is None and prev_nozzle_info:
+            for nozzle_id, prev_entry in prev_nozzle_info.items():
+                decoded = decode_nozzle_snow(prev_entry.get("snow"))
+                curr_entry = self._latest_nozzle_info.get(nozzle_id)
+                if decoded is None or not is_nozzle_unbound(curr_entry):
+                    continue
+                unit_id, tray_idx = decoded
+                target_ams_id = f"AMS-{unit_id}"
+                target_slot_id = str(tray_idx + 1)
+                matched_global_idx: int | None = None
+                matched_slot: dict[str, Any] | None = None
+                for src in (prev_slots_lookup, known_lookup):
+                    for g_idx, s in src.items():
+                        if (
+                            s.get("ams_id") == target_ams_id
+                            and str(s.get("slot_id")) == target_slot_id
+                            and not s.get("is_empty")
+                        ):
+                            matched_global_idx = g_idx
+                            matched_slot = s
+                            break
+                    if matched_slot is not None:
+                        break
+                if matched_slot is not None:
+                    runout_reason = "nozzle_unbound_runout"
+                    exhausted_idx = matched_global_idx
+                    target_slot = matched_slot
+                    if (
+                        curr_tray_now is not None
+                        and curr_tray_now not in (255, -1)
+                        and curr_tray_now != matched_global_idx
+                    ):
+                        cand_repl = curr_lookup.get(curr_tray_now)
+                        if cand_repl and not cand_repl.get("is_empty"):
+                            replacement_idx = curr_tray_now
+                            replacement_slot = cand_repl
+                    break
+
         if runout_reason is None or target_slot is None:
             return
 
