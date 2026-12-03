@@ -1,0 +1,4 @@
+# 复制本文件为 .dev.vars 用于本地 wrangler dev 调试（.dev.vars 已被 .gitignore 忽略）
+ADMIN_PASSWORD=changeme123
+JWT_SECRET=dev-jwt-secret-replace-in-production-32chars
+INGEST_API_TOKEN=dev-ingest-token-replace-in-production

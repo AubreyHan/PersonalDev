@@ -1,7 +1,11 @@
 .env
+.dev.vars
 *.db
 *.sqlite3
 *_raw_report.json
 __pycache__/
 .venv/
+node_modules/
+.wrangler/
+dist/
 .DS_Store

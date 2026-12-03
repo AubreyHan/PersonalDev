@@ -1,0 +1,9 @@
+name = "filament-manager"
+main = "worker/index.ts"
+compatibility_date = "2026-01-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "filament-db"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
