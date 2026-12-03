@@ -25,4 +25,12 @@ app.route('/api/printers', printersRoutes);
 app.route('/api/projects', projectsRoutes);
 app.route('/api/jobs', jobsRoutes);
 
+// 其余非 /api/* 路由交由 Cloudflare Workers Static Assets 托管 PWA
+app.all('*', async (c) => {
+  if (c.env.ASSETS) {
+    return c.env.ASSETS.fetch(c.req.raw);
+  }
+  return c.json({ error: 'Not Found' }, 404);
+});
+
 export default app;

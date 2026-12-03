@@ -186,4 +186,19 @@ describe('Phase 1: D1 Schema & Dual-Channel Auth', () => {
     });
     expect(okToken.status).toBe(400);
   });
+
+  it('serves built PWA index.html and manifest.webmanifest alongside /api/health', async () => {
+    const health = await SELF.fetch('https://example.com/api/health');
+    expect(health.status).toBe(200);
+
+    const htmlRes = await SELF.fetch('https://example.com/');
+    expect(htmlRes.status).toBe(200);
+    expect(await htmlRes.text()).toContain('FilamentManager');
+
+    const manifestRes = await SELF.fetch('https://example.com/manifest.webmanifest');
+    expect(manifestRes.status).toBe(200);
+    const manifest = (await manifestRes.json()) as { display: string; short_name: string };
+    expect(manifest.display).toBe('standalone');
+    expect(manifest.short_name).toBe('耗材管理');
+  });
 });
