@@ -14,7 +14,7 @@ import paho.mqtt.client as mqtt
 
 from cloud_client import CloudClient
 from config import PrinterConfig
-from ftps_parser import download_3mf_via_ftps, parse_3mf_bytes
+from ftps_parser import Parsed3mfResult, download_3mf_via_ftps, parse_3mf_bytes
 
 logger = logging.getLogger("edge.mqtt")
 
@@ -153,7 +153,11 @@ class RunoutHandover:
     tray_index: int
     exhausted_slot: dict[str, Any]
     at_progress_pct: int
+    at_layer: int
     runout_payload: dict[str, Any]
+    runout_dedup_key: str = ""
+    pre_settled_g: float | None = None
+    runout_sent: bool = False
     replacement_tray_index: int | None = None
     replacement_slot: dict[str, Any] | None = None
 
@@ -167,10 +171,13 @@ class ActivePrintSession:
     started_at_ts: float
     ams_mapping: list[int] = field(default_factory=list)
     max_progress_pct: int = 0
+    current_layer: int = 0
+    total_layers: int = 0
     start_slot_remains: dict[tuple[str, str], tuple[int, float, dict[str, Any]]] = field(default_factory=dict)
     known_slots_by_idx: dict[int, dict[str, Any]] = field(default_factory=dict)
     active_tray_indices: set[int] = field(default_factory=set)
     runout_handovers: list[RunoutHandover] = field(default_factory=list)
+    parsed_3mf: Parsed3mfResult | None = None
 
 
 FtpsLoader = Callable[..., bytes]
@@ -410,27 +417,45 @@ class PrinterMqttWorker:
         }
 
         if self._active_session is not None and exhausted_idx is not None:
+            sess = self._active_session
             mc_pct = _to_int(print_data.get("mc_percent"))
-            at_pct = mc_pct if mc_pct is not None else self._active_session.max_progress_pct
-            self._active_session.runout_handovers.append(
-                RunoutHandover(
-                    tray_index=exhausted_idx,
-                    exhausted_slot=dict(target_slot),
-                    at_progress_pct=max(0, min(100, at_pct)),
-                    runout_payload=runout_payload,
-                    replacement_tray_index=replacement_idx,
-                    replacement_slot=dict(replacement_slot) if replacement_slot else None,
-                )
+            at_pct = max(0, min(100, mc_pct if mc_pct is not None else sess.max_progress_pct))
+            layer_num = _to_int(print_data.get("layer_num"))
+            at_layer = max(0, layer_num if layer_num is not None else sess.current_layer)
+            runout_dedup_key = f"{self.printer.serial}:{sess.subtask_id or sess.started_at_iso}:runout:{ident}"
+
+            # 换盘/断料当下立刻解析 .3mf 内 G-code 逐层挤出量，精确算出本半盘已消耗克数并即时上报归零纠偏
+            consumed_g = self._compute_runout_consumed_grams(sess, exhausted_idx, at_layer, at_pct)
+            enriched_payload = dict(runout_payload)
+            enriched_payload["runout_dedup_key"] = runout_dedup_key
+            if consumed_g is not None and consumed_g > 0:
+                enriched_payload["consumed_g_before_runout"] = consumed_g
+
+            handover = RunoutHandover(
+                tray_index=exhausted_idx,
+                exhausted_slot=dict(target_slot),
+                at_progress_pct=at_pct,
+                at_layer=at_layer,
+                runout_payload=enriched_payload,
+                runout_dedup_key=runout_dedup_key,
+                pre_settled_g=consumed_g if (consumed_g is not None and consumed_g > 0) else None,
+                runout_sent=True,
+                replacement_tray_index=replacement_idx,
+                replacement_slot=dict(replacement_slot) if replacement_slot else None,
             )
+            sess.runout_handovers.append(handover)
             logger.info(
-                "[%s] 打印中断料暂存 (%s, progress=%d%%): %s / 槽位%s (UUID=%s)，待本盘打印结算后按先扣料后归零顺序上报",
+                "[%s] 打印中断料即时结算 (%s, layer=%d, progress=%d%%, pre_settled=%.2fg): %s / 槽位%s (UUID=%s)",
                 self.printer.name,
                 runout_reason,
+                at_layer,
                 at_pct,
+                consumed_g or 0.0,
                 target_slot.get("ams_id"),
                 target_slot.get("slot_id"),
                 target_slot.get("tray_uuid"),
             )
+            self.cloud.post_filament_runout(enriched_payload, enqueue_on_failure=True)
             return
 
         logger.info(
@@ -443,6 +468,100 @@ class PrinterMqttWorker:
             target_slot.get("tray_uuid"),
         )
         self.cloud.post_filament_runout(runout_payload, enqueue_on_failure=True)
+
+    def _ensure_session_3mf(self, sess: ActivePrintSession) -> Parsed3mfResult | None:
+        """按需下载并缓存当前打印会话的 .3mf 解析结果（含 G-code 逐层挤出积分），避免重复拉取 FTPS。"""
+        if sess.parsed_3mf is not None:
+            return sess.parsed_3mf
+        if not self.printer.ftps_enabled or not (sess.gcode_file or sess.plate_name):
+            return None
+        try:
+            if self._custom_ftps_loader:
+                raw_3mf = self._ftps_loader(
+                    self.printer.ip,
+                    self.printer.access_code,
+                    sess.gcode_file,
+                    self.printer.ftps_port,
+                )
+            else:
+                raw_3mf = self._ftps_loader(
+                    self.printer.ip,
+                    self.printer.access_code,
+                    sess.gcode_file,
+                    self.printer.ftps_port,
+                    subtask_name=sess.plate_name,
+                )
+            sess.parsed_3mf = parse_3mf_bytes(
+                raw_3mf,
+                gcode_file=sess.gcode_file,
+                fallback_plate_name=sess.plate_name,
+            )
+            self._last_sync_error = None
+            return sess.parsed_3mf
+        except Exception as exc:
+            self._last_sync_error = f"FTPS 读取 .3mf 失败，已降级为 AMS 估算: {exc}"
+            logger.warning("[%s] %s", self.printer.name, self._last_sync_error)
+            return None
+
+    def _resolve_filament_index_for_tray(
+        self,
+        sess: ActivePrintSession,
+        parsed: Parsed3mfResult,
+        tray_index: int,
+    ) -> int | None:
+        """定位指定全局槽位索引对应的 .3mf 1-based filament_index（支持串联续料反查原槽位）。"""
+        # 若该槽位是之前某次断料的接替槽位，向上追溯找到最初映射到 ams_mapping 的源槽位
+        origin_idx = tray_index
+        visited: set[int] = {origin_idx}
+        changed = True
+        while changed:
+            changed = False
+            for h in sess.runout_handovers:
+                if h.replacement_tray_index == origin_idx and h.tray_index not in visited:
+                    origin_idx = h.tray_index
+                    visited.add(origin_idx)
+                    changed = True
+                    break
+
+        for map_pos, mapped_idx in enumerate(sess.ams_mapping):
+            if mapped_idx == origin_idx:
+                fil_idx = map_pos + 1
+                if parsed.get_usage(fil_idx) is not None:
+                    return fil_idx
+        if len(parsed.usages) == 1:
+            return parsed.usages[0].filament_index
+        return None
+
+    def _compute_runout_consumed_grams(
+        self,
+        sess: ActivePrintSession,
+        exhausted_idx: int,
+        at_layer: int,
+        at_pct: int,
+    ) -> float | None:
+        """在换盘当下计算刚耗尽线轴在本盘中截至当前层的精确消耗克数。"""
+        parsed = self._ensure_session_3mf(sess)
+        if parsed is None or not parsed.usages:
+            return None
+        fil_idx = self._resolve_filament_index_for_tray(sess, parsed, exhausted_idx)
+        if fil_idx is None:
+            return None
+
+        # 若本耗材此前已经换过一次盘，本次从上一次换盘层/进度起算，不重复计入前卷
+        prev_layer = 0
+        prev_pct = 0
+        for h in sess.runout_handovers:
+            if h.replacement_tray_index == exhausted_idx:
+                prev_layer = max(prev_layer, h.at_layer)
+                prev_pct = max(prev_pct, h.at_progress_pct)
+
+        return parsed.grams_for_layer_range(
+            filament_index=fil_idx,
+            start_layer_exclusive=prev_layer,
+            end_layer_inclusive=at_layer if at_layer > 0 else None,
+            fallback_start_pct=prev_pct,
+            fallback_end_pct=at_pct,
+        )
 
     def _capture_remain_snapshot(self) -> dict[tuple[str, str], tuple[int, float, dict[str, Any]]]:
         out: dict[tuple[str, str], tuple[int, float, dict[str, Any]]] = {}
@@ -463,6 +582,8 @@ class PrinterMqttWorker:
         subtask_name = str(print_data.get("subtask_name") or "").strip()
         gcode_file = str(print_data.get("gcode_file") or "").strip()
         mc_percent = _to_int(print_data.get("mc_percent"))
+        layer_num = _to_int(print_data.get("layer_num"))
+        total_layer_num = _to_int(print_data.get("total_layer_num"))
         raw_mapping = print_data.get("ams_mapping")
         mapping = [int(x) for x in raw_mapping if _to_int(x) is not None] if isinstance(raw_mapping, list) else []
 
@@ -486,6 +607,8 @@ class PrinterMqttWorker:
                     started_at_ts=time.time(),
                     ams_mapping=mapping,
                     max_progress_pct=mc_percent or 0,
+                    current_layer=layer_num or 0,
+                    total_layers=total_layer_num or 0,
                     start_slot_remains=self._capture_remain_snapshot(),
                     known_slots_by_idx=non_empty_lookup,
                 )
@@ -501,6 +624,10 @@ class PrinterMqttWorker:
                     sess.ams_mapping = mapping
                 if mc_percent is not None:
                     sess.max_progress_pct = max(sess.max_progress_pct, mc_percent)
+                if layer_num is not None and layer_num > 0:
+                    sess.current_layer = max(sess.current_layer, layer_num)
+                if total_layer_num is not None and total_layer_num > 0:
+                    sess.total_layers = max(sess.total_layers, total_layer_num)
                 for idx, slot_info in non_empty_lookup.items():
                     if idx not in sess.known_slots_by_idx:
                         sess.known_slots_by_idx[idx] = slot_info
@@ -547,6 +674,10 @@ class PrinterMqttWorker:
             )
             if mc_percent is not None:
                 sess.max_progress_pct = max(sess.max_progress_pct, mc_percent)
+            if layer_num is not None and layer_num > 0:
+                sess.current_layer = max(sess.current_layer, layer_num)
+            if total_layer_num is not None and total_layer_num > 0:
+                sess.total_layers = max(sess.total_layers, total_layer_num)
             if mapping:
                 sess.ams_mapping = mapping
             if gcode_file and not sess.gcode_file:
@@ -577,112 +708,148 @@ class PrinterMqttWorker:
         thumbnail: str | None = None
         plate_name = sess.plate_name
 
-        # 1. 优先通过局域网 FTPS 读取 .3mf 精确克数与缩略图
-        if self.printer.ftps_enabled and (sess.gcode_file or sess.plate_name):
-            try:
-                if self._custom_ftps_loader:
-                    raw_3mf = self._ftps_loader(
-                        self.printer.ip,
-                        self.printer.access_code,
-                        sess.gcode_file,
-                        self.printer.ftps_port,
-                    )
-                else:
-                    raw_3mf = self._ftps_loader(
-                        self.printer.ip,
-                        self.printer.access_code,
-                        sess.gcode_file,
-                        self.printer.ftps_port,
-                        subtask_name=sess.plate_name,
-                    )
-                parsed = parse_3mf_bytes(raw_3mf, gcode_file=sess.gcode_file, fallback_plate_name=plate_name)
-                thumbnail = parsed.thumbnail_data_url
-                if parsed.plate_name:
-                    plate_name = parsed.plate_name
-                for item in parsed.usages:
-                    global_tray_idx: int | None = None
-                    map_pos = item.filament_index - 1
-                    if 0 <= map_pos < len(sess.ams_mapping):
-                        global_tray_idx = sess.ams_mapping[map_pos]
-                    elif len(parsed.usages) == 1 and len(sess.active_tray_indices) == 1:
-                        global_tray_idx = next(iter(sess.active_tray_indices))
-                    elif len(parsed.usages) == 1 and len(sess.runout_handovers) >= 1:
-                        global_tray_idx = sess.runout_handovers[0].tray_index
+        # 1. 优先使用缓存或通过 FTPS 读取 .3mf 精确克数、G-code 逐层挤出与缩略图
+        parsed = self._ensure_session_3mf(sess)
+        if parsed is not None:
+            thumbnail = parsed.thumbnail_data_url
+            if parsed.plate_name:
+                plate_name = parsed.plate_name
+            final_layer = sess.current_layer if job_status != "finished" and sess.current_layer > 0 else None
 
-                    # 追踪该耗材在打印过程中是否发生了断料交接（支持单次或多次续料链）
-                    handover_chain: list[RunoutHandover] = []
-                    if global_tray_idx is not None and sess.runout_handovers:
-                        cur_idx: int | None = global_tray_idx
-                        seen_ids: set[int] = set()
-                        for h in sess.runout_handovers:
-                            if cur_idx is not None and h.tray_index == cur_idx and id(h) not in seen_ids:
-                                handover_chain.append(h)
-                                seen_ids.add(id(h))
-                                cur_idx = h.replacement_tray_index
+            for item in parsed.usages:
+                global_tray_idx: int | None = None
+                map_pos = item.filament_index - 1
+                if 0 <= map_pos < len(sess.ams_mapping):
+                    global_tray_idx = sess.ams_mapping[map_pos]
+                elif len(parsed.usages) == 1 and len(sess.active_tray_indices) == 1:
+                    global_tray_idx = next(iter(sess.active_tray_indices))
+                elif len(parsed.usages) == 1 and len(sess.runout_handovers) >= 1:
+                    global_tray_idx = sess.runout_handovers[0].tray_index
 
-                    def build_usage_entry(
-                        slot_info: dict[str, Any] | None,
-                        planned_g: float,
-                        used_g_override: float | None = None,
-                    ) -> dict[str, Any]:
-                        entry: dict[str, Any] = {
-                            "ams_id": slot_info["ams_id"] if slot_info else "",
-                            "slot_id": slot_info["slot_id"] if slot_info else "",
-                            "tray_uuid": slot_info.get("tray_uuid") if slot_info else None,
-                            "material": (
-                                (slot_info.get("sub_brand") or slot_info.get("material"))
-                                if slot_info
-                                else None
+                # 追踪该耗材在打印过程中是否发生了断料交接（支持单次或多次续料链）
+                handover_chain: list[RunoutHandover] = []
+                if global_tray_idx is not None and sess.runout_handovers:
+                    cur_idx: int | None = global_tray_idx
+                    seen_ids: set[int] = set()
+                    for h in sess.runout_handovers:
+                        if cur_idx is not None and h.tray_index == cur_idx and id(h) not in seen_ids:
+                            handover_chain.append(h)
+                            seen_ids.add(id(h))
+                            cur_idx = h.replacement_tray_index
+
+                def build_usage_entry(
+                    slot_info: dict[str, Any] | None,
+                    planned_g: float,
+                    used_g_override: float | None = None,
+                    already_deducted: bool = False,
+                    runout_dedup_key: str | None = None,
+                ) -> dict[str, Any]:
+                    entry: dict[str, Any] = {
+                        "ams_id": slot_info["ams_id"] if slot_info else "",
+                        "slot_id": slot_info["slot_id"] if slot_info else "",
+                        "tray_uuid": slot_info.get("tray_uuid") if slot_info else None,
+                        "material": (
+                            (slot_info.get("sub_brand") or slot_info.get("material"))
+                            if slot_info
+                            else None
+                        )
+                        or item.material,
+                        "color_hex": (slot_info.get("color_hex") if slot_info else None)
+                        or item.color_hex,
+                        "planned_g": round(planned_g, 2),
+                    }
+                    if used_g_override is not None:
+                        entry["used_g"] = round(used_g_override, 2)
+                    if already_deducted:
+                        entry["already_deducted"] = True
+                    if runout_dedup_key:
+                        entry["runout_dedup_key"] = runout_dedup_key
+                    return entry
+
+                if handover_chain:
+                    total_item_used_g = (
+                        item.used_g
+                        if job_status == "finished"
+                        else parsed.grams_for_layer_range(
+                            filament_index=item.filament_index,
+                            start_layer_exclusive=0,
+                            end_layer_inclusive=final_layer,
+                            fallback_start_pct=0,
+                            fallback_end_pct=progress_pct,
+                        )
+                    )
+                    last_has_replacement = handover_chain[-1].replacement_slot is not None
+                    prev_layer = 0
+                    prev_pct = 0
+                    allocated_g = 0.0
+
+                    for idx_h, h in enumerate(handover_chain):
+                        is_last = idx_h == len(handover_chain) - 1
+                        if h.pre_settled_g is not None and h.pre_settled_g > 0:
+                            seg_g = h.pre_settled_g
+                            pre_deducted = True
+                        elif is_last and not last_has_replacement:
+                            seg_g = round(max(0.0, total_item_used_g - allocated_g), 2)
+                            pre_deducted = False
+                        else:
+                            seg_g = parsed.grams_for_layer_range(
+                                filament_index=item.filament_index,
+                                start_layer_exclusive=prev_layer,
+                                end_layer_inclusive=h.at_layer if h.at_layer > 0 else None,
+                                fallback_start_pct=prev_pct,
+                                fallback_end_pct=min(progress_pct, h.at_progress_pct),
                             )
-                            or item.material,
-                            "color_hex": (slot_info.get("color_hex") if slot_info else None)
-                            or item.color_hex,
-                            "planned_g": round(planned_g, 2),
-                        }
-                        if used_g_override is not None:
-                            entry["used_g"] = round(used_g_override, 2)
-                        return entry
+                            pre_deducted = False
 
-                    if handover_chain:
-                        total_item_used_g = round(item.used_g * (progress_pct / 100.0), 2)
-                        last_has_replacement = handover_chain[-1].replacement_slot is not None
-                        prev_pct = 0
-                        allocated_g = 0.0
-
-                        for idx_h, h in enumerate(handover_chain):
-                            is_last = idx_h == len(handover_chain) - 1
-                            if is_last and not last_has_replacement:
-                                seg_g = round(max(0.0, total_item_used_g - allocated_g), 2)
-                            else:
-                                clamped_pct = max(prev_pct, min(progress_pct, h.at_progress_pct))
-                                seg_pct = clamped_pct - prev_pct
-                                seg_g = (
-                                    round(total_item_used_g * (seg_pct / progress_pct), 2)
-                                    if progress_pct > 0
-                                    else 0.0
+                        prev_layer = max(prev_layer, h.at_layer)
+                        prev_pct = max(prev_pct, min(progress_pct, h.at_progress_pct))
+                        allocated_g = round(allocated_g + seg_g, 2)
+                        if seg_g > 0 or (is_last and not last_has_replacement):
+                            usages.append(
+                                build_usage_entry(
+                                    h.exhausted_slot,
+                                    seg_g,
+                                    seg_g,
+                                    already_deducted=pre_deducted,
+                                    runout_dedup_key=h.runout_dedup_key if pre_deducted else None,
                                 )
-                                prev_pct = clamped_pct
-                            allocated_g = round(allocated_g + seg_g, 2)
-                            if seg_g > 0 or (is_last and not last_has_replacement):
-                                usages.append(build_usage_entry(h.exhausted_slot, seg_g, seg_g))
+                            )
 
-                        if last_has_replacement:
-                            rem_g = round(max(0.0, total_item_used_g - allocated_g), 2)
-                            if rem_g > 0:
-                                usages.append(
-                                    build_usage_entry(handover_chain[-1].replacement_slot, rem_g, rem_g)
+                    if last_has_replacement:
+                        rem_g = round(max(0.0, total_item_used_g - allocated_g), 2)
+                        if rem_g > 0:
+                            usages.append(
+                                build_usage_entry(
+                                    handover_chain[-1].replacement_slot,
+                                    rem_g,
+                                    rem_g,
+                                    already_deducted=False,
                                 )
-                    else:
-                        mapped_slot = slot_lookup.get(global_tray_idx) if global_tray_idx is not None else None
-                        # 打印结束时若原槽位已空，回退使用开打前缓存的槽位快照，避免丢失 tray_uuid
-                        if (mapped_slot is None or mapped_slot.get("is_empty")) and global_tray_idx is not None:
-                            mapped_slot = sess.known_slots_by_idx.get(global_tray_idx) or mapped_slot
+                            )
+                else:
+                    mapped_slot = slot_lookup.get(global_tray_idx) if global_tray_idx is not None else None
+                    # 打印结束时若原槽位已空，回退使用开打前缓存的槽位快照，避免丢失 tray_uuid
+                    if (mapped_slot is None or mapped_slot.get("is_empty")) and global_tray_idx is not None:
+                        mapped_slot = sess.known_slots_by_idx.get(global_tray_idx) or mapped_slot
+                    if job_status == "finished":
                         usages.append(build_usage_entry(mapped_slot, item.used_g))
-                self._last_sync_error = None
-            except Exception as exc:
-                self._last_sync_error = f"FTPS 读取 .3mf 失败，已降级为 AMS 估算: {exc}"
-                logger.warning("[%s] %s", self.printer.name, self._last_sync_error)
-                usage_source = "ams_estimate"
+                    else:
+                        # 失败/取消任务：若有 G-code 逐层数据，精确按失败层号计算各色实际消耗
+                        exact_failed_g = parsed.grams_for_layer_range(
+                            filament_index=item.filament_index,
+                            start_layer_exclusive=0,
+                            end_layer_inclusive=final_layer,
+                            fallback_start_pct=0,
+                            fallback_end_pct=progress_pct,
+                        )
+                        if exact_failed_g > 0 or not parsed.has_gcode_layers:
+                            usages.append(
+                                build_usage_entry(
+                                    mapped_slot,
+                                    item.used_g,
+                                    used_g_override=exact_failed_g if parsed.has_gcode_layers else None,
+                                )
+                            )
         else:
             usage_source = "ams_estimate"
 
@@ -727,15 +894,11 @@ class PrinterMqttWorker:
         }
         self.cloud.post_print_job(job_payload, enqueue_on_failure=True)
 
-        # 严格按「先结算本盘打印消耗 -> 再触发断料归零回溯纠偏」顺序上报，避免本盘用量尚未入账就先归零
+        # 兜底：若存在尚未提交的断料事件（如断料瞬间异常未发送），在打印结算后补发
         for h in sess.runout_handovers:
-            logger.info(
-                "[%s] 本盘打印已结算，提交断料归零纠偏: %s / 槽位%s (UUID=%s)",
-                self.printer.name,
-                h.runout_payload.get("ams_id"),
-                h.runout_payload.get("slot_id"),
-                h.runout_payload.get("tray_uuid"),
-            )
+            if h.runout_sent:
+                continue
+            h.runout_sent = True
             self.cloud.post_filament_runout(h.runout_payload, enqueue_on_failure=True)
 
     def request_pushall(self, now: float | None = None) -> bool:
