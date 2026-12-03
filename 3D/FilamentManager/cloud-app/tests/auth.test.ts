@@ -86,11 +86,11 @@ describe('Phase 1: D1 Schema & Dual-Channel Auth', () => {
     expect(meRes.status).toBe(200);
     expect(await meRes.json()).toEqual({ authenticated: true });
 
-    // Authenticated request reaches protected route (Phase 1 placeholder returns 501, not 401)
+    // Authenticated request reaches protected route successfully
     const spoolsRes = await SELF.fetch('https://example.com/api/spools', {
       headers: { cookie: cookieHeader },
     });
-    expect(spoolsRes.status).toBe(501);
+    expect(spoolsRes.status).toBe(200);
   });
 
   it('persists PBKDF2-SHA256 hash in D1 on change-password and invalidates old password & old cookie', async () => {
@@ -175,7 +175,7 @@ describe('Phase 1: D1 Schema & Dual-Channel Auth', () => {
     });
     expect(wrongToken.status).toBe(401);
 
-    // Valid Bearer Token passes auth middleware (reaches Phase 1 501 placeholder)
+    // Valid Bearer Token passes auth middleware (reaches payload validation -> 400, not 401)
     const okToken = await SELF.fetch('https://example.com/api/ingest/ams-snapshot', {
       method: 'POST',
       headers: {
@@ -184,6 +184,6 @@ describe('Phase 1: D1 Schema & Dual-Channel Auth', () => {
       },
       body: JSON.stringify({}),
     });
-    expect(okToken.status).toBe(501);
+    expect(okToken.status).toBe(400);
   });
 });
