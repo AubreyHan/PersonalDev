@@ -145,6 +145,8 @@ export interface ProjectSummary {
   last_printed_at: string;
   printer_names: string[];
   material_summary: MaterialSummaryItem[];
+  deleted_at: string | null;
+  expires_at: string | null;
 }
 
 export interface ProjectJobUsage {
@@ -190,6 +192,8 @@ export interface ProjectDetail {
   total_duration_sec: number;
   material_summary: MaterialSummaryItem[];
   jobs: ProjectJob[];
+  deleted_at: string | null;
+  expires_at: string | null;
 }
 
 export class ApiError extends Error {
@@ -295,12 +299,30 @@ export const api = {
       ),
   },
   projects: {
-    list: () => request<{ projects: ProjectSummary[] }>('/api/projects'),
+    list: () => request<{ projects: ProjectSummary[]; trash_count: number }>('/api/projects'),
+    listTrash: () => request<{ projects: ProjectSummary[] }>('/api/projects/trash'),
     get: (id: number) => request<{ project: ProjectDetail }>(`/api/projects/${id}`),
     rename: (id: number, name: string) =>
       request<{ ok: boolean; id: number; name: string }>(`/api/projects/${id}`, {
         method: 'PATCH',
         body: JSON.stringify({ name }),
+      }),
+    softDelete: (id: number) =>
+      request<{ ok: boolean; id: number; deleted_at: string; expires_at: string | null }>(
+        `/api/projects/${id}`,
+        { method: 'DELETE' },
+      ),
+    restore: (id: number) =>
+      request<{ ok: boolean; id: number }>(`/api/projects/${id}/restore`, {
+        method: 'POST',
+      }),
+    permanentDelete: (id: number) =>
+      request<{ ok: boolean; id: number }>(`/api/projects/${id}/permanent`, {
+        method: 'DELETE',
+      }),
+    emptyTrash: () =>
+      request<{ ok: boolean; deleted_count: number }>('/api/projects/trash', {
+        method: 'DELETE',
       }),
     merge: (project_ids: number[], target_name: string) =>
       request<{ ok: boolean; project_id: number }>('/api/projects/merge', {
@@ -320,9 +342,9 @@ export const api = {
           body: JSON.stringify({ used_g }),
         },
       ),
-    deleteJob: (jobId: number, refundWeight: boolean) =>
-      request<{ ok: boolean; project_deleted: boolean }>(
-        `/api/jobs/${jobId}?refund_weight=${refundWeight ? '1' : '0'}`,
+    deleteJob: (jobId: number) =>
+      request<{ ok: boolean; project_deleted: boolean; moved_to_trash: boolean }>(
+        `/api/jobs/${jobId}`,
         { method: 'DELETE' },
       ),
   },

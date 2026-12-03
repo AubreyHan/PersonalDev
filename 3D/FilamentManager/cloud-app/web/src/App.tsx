@@ -21,6 +21,7 @@ export function App() {
   const [spools, setSpools] = useState<Spool[]>([]);
   const [printers, setPrinters] = useState<Printer[]>([]);
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
+  const [projectTrashCount, setProjectTrashCount] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
@@ -42,6 +43,7 @@ export function App() {
       setSpools(spRes.spools);
       setPrinters(prRes.printers);
       setProjects(pjRes.projects);
+      setProjectTrashCount(pjRes.trash_count ?? 0);
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         setAuthState('unauthed');
@@ -170,7 +172,12 @@ export function App() {
           <FinishedSpoolsPage spools={spools} onRefresh={refreshAll} onToast={showToast} />
         )}
         {activeTab === 'projects' && (
-          <ProjectsPage projects={projects} onRefresh={refreshAll} onToast={showToast} />
+          <ProjectsPage
+            projects={projects}
+            trashCount={projectTrashCount}
+            onRefresh={refreshAll}
+            onToast={showToast}
+          />
         )}
         {activeTab === 'settings' && (
           <SettingsPage
