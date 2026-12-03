@@ -28,6 +28,7 @@ FilamentManager 是一套面向个人 3D 打印玩家的**两段式云边解耦*
 | [ARCHITECTURE.md](./ARCHITECTURE.md) | 云边整体架构图、数据流时序、单仓库目录结构与技术栈选型 | 对齐“怎么搭”与部署形态 |
 | [SPEC.md](./SPEC.md) | D1 SQLite 数据库 DDL、状态机与幂等算法、完整 REST API 契约、异常处理 | 编码期的唯一详细设计基准 |
 | [IMPLEMENTATION_PLAN.md](./IMPLEMENTATION_PLAN.md) | Phase 1 ~ Phase 6 原子化 Vibe Coding 任务清单与验证命令 | 后续逐阶段直接喂给 AI 执行编码 |
+| [ESXI_DEPLOYMENT_RUNBOOK.md](./ESXI_DEPLOYMENT_RUNBOOK.md) | 面向 ESXi / Linux VM 的无状态边缘端自动化部署与真机 P3C 联调手册 | 交给具备 ESXi 权限的 Agent 一键部署与排错 |
 
 ---
 
