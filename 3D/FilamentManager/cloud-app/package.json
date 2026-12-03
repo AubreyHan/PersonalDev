@@ -5,19 +5,31 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
-    "deploy": "wrangler deploy",
-    "typecheck": "tsc --noEmit",
+    "dev:web": "vite --config web/vite.config.ts",
+    "build": "vite build --config web/vite.config.ts",
+    "deploy": "npm run build && wrangler deploy",
+    "typecheck": "tsc --noEmit && tsc -p web/tsconfig.json --noEmit",
     "test": "vitest run",
     "db:migrate:local": "wrangler d1 migrations apply filament-db --local --yes"
   },
   "dependencies": {
     "hono": "^4.7.10",
+    "lucide-react": "^0.511.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
     "zod": "^3.24.2"
   },
   "devDependencies": {
     "@cloudflare/vitest-pool-workers": "^0.23.0",
     "@cloudflare/workers-types": "^5.20261129.1",
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/react": "^19.1.2",
+    "@types/react-dom": "^19.1.2",
+    "@vitejs/plugin-react": "^4.5.0",
+    "tailwindcss": "^4.3.5",
     "typescript": "^5.8.3",
+    "vite": "^8.4.1",
+    "vite-plugin-pwa": "^2.0.0",
     "vitest": "^4.1.0",
     "wrangler": "^4.14.0"
   }
