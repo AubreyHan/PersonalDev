@@ -254,6 +254,14 @@ export function SpoolsPage({ spools, printers, onRefresh, onToast }: SpoolsPageP
                                   <div className="mt-2 flex w-full items-center gap-2">
                                     <SpoolSwatch
                                       colorHex={slot.spool?.color_hex ?? slot.raw_color_hex}
+                                      percent={
+                                        slot.spool && slot.spool.initial_weight_g > 0
+                                          ? (slot.spool.remaining_weight_g / slot.spool.initial_weight_g) * 100
+                                          : slot.remain_pct !== null && slot.remain_pct >= 0
+                                            ? slot.remain_pct
+                                            : 100
+                                      }
+                                      isNegative={Boolean(slot.spool && slot.spool.remaining_weight_g < 0)}
                                       size="sm"
                                     />
                                     <div className="min-w-0 flex-1">
@@ -376,7 +384,12 @@ export function SpoolsPage({ spools, printers, onRefresh, onToast }: SpoolsPageP
               >
                 <div className="flex w-full items-start justify-between gap-2">
                   <div className="flex min-w-0 items-center gap-3">
-                    <SpoolSwatch colorHex={sp.color_hex} size="md" />
+                    <SpoolSwatch
+                      colorHex={sp.color_hex}
+                      percent={pct}
+                      isNegative={sp.remaining_weight_g < 0}
+                      size="md"
+                    />
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5">
                         <span className="font-mono text-xs font-semibold text-slate-500">
@@ -524,7 +537,16 @@ export function SpoolsPage({ spools, printers, onRefresh, onToast }: SpoolsPageP
                       }`}
                     >
                       <div className="flex items-center gap-2.5">
-                        <SpoolSwatch colorHex={sp.color_hex} size="sm" />
+                        <SpoolSwatch
+                          colorHex={sp.color_hex}
+                          percent={
+                            sp.initial_weight_g > 0
+                              ? (sp.remaining_weight_g / sp.initial_weight_g) * 100
+                              : 100
+                          }
+                          isNegative={sp.remaining_weight_g < 0}
+                          size="sm"
+                        />
                         <div>
                           <div className="text-sm font-medium text-slate-900">
                             {sp.spool_code} · {sp.brand} {sp.sub_brand || sp.material}
@@ -1018,7 +1040,16 @@ function SpoolDetailModal({
         <div className="space-y-4 text-xs">
           <div className="flex items-center justify-between rounded-xl bg-slate-50 p-3.5">
             <div className="flex items-center gap-3">
-              <SpoolSwatch colorHex={spool.color_hex} size="lg" />
+              <SpoolSwatch
+                colorHex={spool.color_hex}
+                percent={
+                  spool.initial_weight_g > 0
+                    ? (spool.remaining_weight_g / spool.initial_weight_g) * 100
+                    : 100
+                }
+                isNegative={spool.remaining_weight_g < 0}
+                size="lg"
+              />
               <div>
                 <div className="text-base font-bold text-slate-900">
                   {spool.brand} {spool.sub_brand || spool.material}

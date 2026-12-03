@@ -2,23 +2,116 @@ import React from 'react';
 import { X } from 'lucide-react';
 import { rgbaHexToCss, STATUS_META } from '../constants/presets';
 
+function isVeryLightColor(hexCss: string): boolean {
+  const m = hexCss.replace(/^#/, '');
+  if (m.length !== 6) return false;
+  const r = parseInt(m.slice(0, 2), 16);
+  const g = parseInt(m.slice(2, 4), 16);
+  const b = parseInt(m.slice(4, 6), 16);
+  const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  return luminance > 0.88;
+}
+
 export function SpoolSwatch({
   colorHex,
+  percent,
+  isNegative = false,
   size = 'md',
 }: {
   colorHex?: string | null;
+  /** 0~100 剩余百分比；不传时默认显示 100% 满圈 */
+  percent?: number | null;
+  isNegative?: boolean;
   size?: 'sm' | 'md' | 'lg';
 }) {
   const cssColor = rgbaHexToCss(colorHex);
+  const clampedPct =
+    percent === undefined || percent === null
+      ? 100
+      : Math.min(100, Math.max(0, percent));
+
+  const radius = 13.5;
+  const circumference = 2 * Math.PI * radius;
+  const dashOffset = circumference * (1 - clampedPct / 100);
+  const lightFilament = isVeryLightColor(cssColor);
+  const trackColor = lightFilament ? '#cbd5e1' : '#e2e8f0';
+
   const dim =
-    size === 'sm' ? 'h-5 w-5 border-[4px]' : size === 'lg' ? 'h-12 w-12 border-[9px]' : 'h-9 w-9 border-[7px]';
+    size === 'sm' ? 'h-6 w-6' : size === 'lg' ? 'h-12 w-12' : 'h-10 w-10';
+
+  const titleText =
+    percent !== undefined && percent !== null
+      ? `#${(colorHex ?? '').replace(/^#/, '')} · 余量 ${Math.round(clampedPct)}%`
+      : `#${(colorHex ?? '').replace(/^#/, '')}`;
+
   return (
     <span
-      className={`inline-flex shrink-0 items-center justify-center rounded-full bg-white shadow-inner ring-1 ring-slate-300/80 ${dim}`}
-      style={{ borderColor: cssColor }}
-      title={`#${(colorHex ?? '').replace(/^#/, '')}`}
+      className={`inline-flex shrink-0 items-center justify-center ${dim}`}
+      title={titleText}
     >
-      <span className="h-1.5 w-1.5 rounded-full bg-slate-300" />
+      <svg viewBox="0 0 40 40" className="h-full w-full" aria-hidden="true">
+        {/* 外圈料盘边缘（超额负余量时显示醒目玫红细环） */}
+        <circle
+          cx="20"
+          cy="20"
+          r="18.8"
+          fill="#ffffff"
+          stroke={isNegative ? '#f43f5e' : '#cbd5e1'}
+          strokeWidth={isNegative ? '1.6' : '1.1'}
+        />
+
+        {/* 空余轨道底环 */}
+        <circle
+          cx="20"
+          cy="20"
+          r={radius}
+          fill="none"
+          stroke={trackColor}
+          strokeWidth="8.2"
+        />
+
+        {/* 按余量百分比从 12 点钟方向顺时针填充耗材真实颜色 */}
+        {clampedPct > 0 && (
+          <circle
+            cx="20"
+            cy="20"
+            r={radius}
+            fill="none"
+            stroke={cssColor}
+            strokeWidth="8.2"
+            strokeDasharray={circumference}
+            strokeDashoffset={dashOffset}
+            strokeLinecap="butt"
+            transform="rotate(-90 20 20)"
+          />
+        )}
+
+        {/* 浅色/白色耗材增加极细边缘分隔，避免与白底融为一体 */}
+        {lightFilament && clampedPct > 0 && (
+          <circle
+            cx="20"
+            cy="20"
+            r="17.5"
+            fill="none"
+            stroke="#94a3b8"
+            strokeWidth="0.6"
+            strokeDasharray={2 * Math.PI * 17.5}
+            strokeDashoffset={2 * Math.PI * 17.5 * (1 - clampedPct / 100)}
+            transform="rotate(-90 20 20)"
+          />
+        )}
+
+        {/* 中心料盘轴心 */}
+        <circle
+          cx="20"
+          cy="20"
+          r="8.8"
+          fill="#ffffff"
+          stroke="#cbd5e1"
+          strokeWidth="1"
+        />
+        <circle cx="20" cy="20" r="3" fill="#cbd5e1" />
+      </svg>
     </span>
   );
 }
