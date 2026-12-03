@@ -37,6 +37,7 @@ class CloudClient:
             headers={
                 "Authorization": f"Bearer {cfg.api_token}",
                 "Content-Type": "application/json",
+                "User-Agent": "FilamentManager-EdgeAgent/1.0",
             },
         )
         self._owns_client = http_client is None
