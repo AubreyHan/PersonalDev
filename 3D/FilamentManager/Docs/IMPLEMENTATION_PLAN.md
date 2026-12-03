@@ -1,5 +1,6 @@
 # Vibe Coding 实施路线图 (IMPLEMENTATION_PLAN) — FilamentManager
 
+> **版本**：v1.1  
 > **使用方式**：在后续新会话中直接按阶段下达指令，例如：  
 > *“请根据 `FilamentManager/Docs/IMPLEMENTATION_PLAN.md` 中的 Phase 1 进行编码实现并完成验证。”*
 
@@ -21,8 +22,8 @@
   ```
   命令退出码为 `0`，本地 D1 成功建立 8 张表且无 SQL 语法错误。
 
-### 1.2 实现双通道鉴权中间件（Cookie JWT + Bearer Token）
-- **目标**：实现单用户主密码登录/登出/状态校验（`/api/auth/*`），以及 `/api/ingest/*` 的 Bearer Token 拦截器。
+### 1.2 实现双通道鉴权中间件（Cookie JWT + PBKDF2 改密 + Bearer Token）
+- **目标**：实现单用户主密码登录/登出/状态校验/改密（`/api/auth/*`，Web Crypto `PBKDF2-SHA256`，优先读 `app_config` 回退 `env.ADMIN_PASSWORD`），以及 `/api/ingest/*` 的 Bearer Token 拦截器。
 - **产出文件**：
   - `cloud-app/worker/middleware/auth.ts`
   - `cloud-app/worker/routes/auth.ts`
@@ -31,7 +32,7 @@
   ```bash
   cd FilamentManager/cloud-app && npm test -- tests/auth.test.ts
   ```
-  测试覆盖：正确密码返回 `200` + HttpOnly Cookie、错误密码返回 `401`、无 Cookie 调 `/api/spools` 返回 `401`、错误 Bearer Token 调 `/api/ingest/ams-snapshot` 返回 `401`。
+  测试覆盖：正确密码返回 `200` + HttpOnly Cookie、错误密码返回 `401`、修改密码写入 D1 后旧密码失效且新密码可用、无 Cookie 调 `/api/spools` 返回 `401`、错误 Bearer Token 调 `/api/ingest/ams-snapshot` 返回 `401`。
 
 ---
 
@@ -47,13 +48,16 @@
   ```bash
   cd FilamentManager/cloud-app && npm test -- tests/amsSync.test.ts
   ```
-  单测必须验证以下 6 个场景全部通过：
-  1. 首次收到 7 槽位 AMS 3P 快照自动创建 `SP-001`.. 并写入三段式位置与 `in_use`；
+  单测必须验证以下 9 个场景全部通过（全程使用 D1 `db.batch()` 原子批处理）：
+  1. 首次收到新打印机 7 槽位 AMS 3P 快照自动 Upsert 打印机并创建 `SP-001`..（基于自增 `id` 生成，删卷后不碰撞）；
   2. 重复上报同一快照严格幂等不产生重复记录；
   3. `unopened` 卷进 AMS 自动转 `in_use` 且记录 `opened_at`；
   4. 同机换槽（槽 1 → 槽 5）更新位置不新增记录；
   5. 拔出变空槽后位置归 `无/无/无`、状态转 `opened`；
-  6. 收到空 `slots[]` 不误清空原在机耗材。
+  6. 收到空 `slots[]` 不误清空原在机耗材；
+  7. 已标为 `empty` 的空盘仍在 AMS 快照中时**不自动复活**；
+  8. 同一卷跨机移槽（A 机 → B 机，B 快照先到）清理 A 机旧槽位且 A 机后续快照不误归位；
+  9. 打印机改名后基于 `loc_printer_id` 仍能准确同步与归位。
 
 ### 2.2 耗材库 CRUD、余量校准与非拓竹手动绑定槽位
 - **目标**：实现 `/api/spools/*`、`/api/printers` 与 `/api/printers/:id/slots/:amsId/:slotId/bind`。
@@ -92,7 +96,7 @@
   ```bash
   cd FilamentManager/cloud-app && npm test
   ```
-  单测验证：3 个单盘项目一键合并并重命名后，同卷耗材克数准确累加、盘数与成功/失败计数准确、拆出单盘后两侧项目实时重算；所有 Worker 测试套件全部绿灯。
+  单测验证：3 个单盘项目一键合并并重命名后，同卷耗材克数准确累加、盘数与成功/失败计数准确、拆出或删除首盘后两侧项目汇总与 `cover_thumbnail` 实时重算；所有 Worker 测试套件全部绿灯。
 
 ---
 
@@ -111,9 +115,9 @@
 
 ### 4.2 核心 3 大页面实现（移动优先响应式）
 - **目标**：
-  1. **耗材库页 (`SpoolsPage`)**：顶部可展开 **P3C / AMS 3P 7 槽位实时看板**（点击无 RFID 槽位弹窗绑定非拓竹耗材）+ 筛选条 + 耗材卡片列表（色块、编号、三段式位置、余量进度条、偏差提醒）+ 手工录入非拓竹弹窗 + 单卷详情/校准/标用完抽屉。
+  1. **耗材库页 (`SpoolsPage`)**：顶部可展开 **P3C / AMS 3P 7 槽位实时看板**（支持「空盘待取出」醒目标注、点击无 RFID 槽位弹窗绑定非拓竹耗材）+ 筛选条 + 耗材卡片列表（色块、编号、三段式位置、余量进度条、偏差提醒）+ 手工录入非拓竹弹窗（使用 `constants/presets.ts` 静态材质预设）+ 单卷详情/校准/一键对齐 AMS/标用完或恢复启用抽屉。
   2. **打印项目页 (`ProjectsPage`)**：带缩略图的项目卡片列表 + 原地重命名 + 多选勾选模式「一键合并项目」+ 项目详情（总克数、分卷耗材汇总、各盘明细与拆出/克数修正）。
-  3. **设备与设置页 (`SettingsPage`)**：打印机在线/离线状态、AMS 温湿度、最近同步时间、登出按钮。
+  3. **设备与设置页 (`SettingsPage`)**：打印机在线/离线状态、AMS 温湿度、最近同步摘要与诊断错误信息、修改管理员密码表单、登出按钮。
 - **验证标准**：
   ```bash
   cd FilamentManager/cloud-app && npm run build && npx wrangler dev --local

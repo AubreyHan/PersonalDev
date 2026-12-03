@@ -1,6 +1,6 @@
 # 技术架构设计 (ARCHITECTURE) — FilamentManager
 
-> **版本**：v1.0  
+> **版本**：v1.1  
 > **日期**：2026-12-03
 
 ---
@@ -53,18 +53,17 @@ sequenceDiagram
   P3C-->>Edge: report JSON (ams.ams[0].tray[0..6])
   Note over Edge: 计算槽位签名，仅变化或定时心跳时上报
   Edge->>Worker: POST /api/ingest/ams-snapshot (Bearer Token)
-  Worker->>D1: 开启事务：读取该打印机当前在机耗材 & 槽位状态
-  loop 遍历快照中每个槽位
+  Worker->>D1: 自动 Upsert 打印机并读取该机在机耗材与槽位状态
+  loop 计算本次快照 Diff（空盘 empty 不自动复活；跨机移卷清旧机槽位）
     alt 官方 RFID (非全零 tray_uuid)
-      Worker->>D1: 按 tray_uuid 查找：无则新建 / 有则更新位置与状态(->in_use)
+      Worker->>D1: 无则新建 / 非 empty 则更新位置与状态(->in_use)
     else 无 RFID 有料槽位
       Worker->>D1: 保留已手动绑定的非拓竹耗材关系，更新槽位材质/色值展示
     else 空槽
       Worker->>D1: 若该槽原绑定耗材，解绑并设位置=无/无/无、状态=opened
     end
   end
-  Worker->>D1: 对比此前登记在本机但未出现在本次快照中的耗材 -> 归位 无/无/无 & opened
-  Worker->>D1: 更新打印机 last_seen_at 心跳
+  Worker->>D1: D1 db.batch() 原子执行写入：将原登记在本机(loc_printer_id)但未在快照中的耗材归位 无/无/无 & opened，更新心跳
   Worker-->>Edge: 200 OK (同步摘要)
 ```
 
@@ -95,7 +94,7 @@ sequenceDiagram
 | :--- | :--- | :--- | :--- |
 | **云端运行环境** | Cloudflare Workers (Static Assets) | Wrangler `>= 4.x` | 全球边缘免运维、免内网穿透、单项目同时托管 API 与 PWA 静态资源，个人免费额度充裕 |
 | **云端 Web 框架** | Hono + TypeScript + Zod | `hono >= 4.7`, `zod >= 3.24` | 专为 Cloudflare Workers 打造的极轻框架，类型安全、中间件清晰、冷启动近乎零开销 |
-| **云端数据库** | Cloudflare D1 (SQLite) | 原生 SQL Migrations | 关系型数据库天然适合 `Spool ↔ PrintJob ↔ PrintProject` 多对多关联与事务扣减，免费 5GB 足够存数万条记录与压缩缩略图 |
+| **云端数据库** | Cloudflare D1 (SQLite) | 原生 SQL Migrations + `db.batch()` | 关系型数据库天然适合 `Spool ↔ PrintJob ↔ PrintProject` 多对多关联，通过 D1 原生 `db.batch()` 保证多表原子性（严禁手写 `BEGIN/COMMIT`）；免费 5GB 足够存数万条记录与压缩缩略图 |
 | **前端 PWA** | React + Vite + Tailwind CSS + `vite-plugin-pwa` | React `19`, Vite `6`, Tailwind `v4` | 组件化开发高效，响应式移动端体验好，一键生成 Web App Manifest 与 Service Worker 实现类原生 PWA 安装 |
 | **边缘采集端** | Python + `paho-mqtt` + `httpx` + `Pillow` + `PyYAML` | Python `3.12`, `paho-mqtt >= 2.1` | 拓竹社区 MQTT / FTPS 实践最成熟，易解析 `.3mf` Zip/XML 与压缩图片；零本地存储 |
 | **边缘部署形态** | Docker + Docker Compose | `python:3.12-slim` | 内存占用 < 60MB，在 ESXi 任意轻量 Linux VM（如 Alpine / Ubuntu / Debian）一键启动、自动重启 |
@@ -143,6 +142,8 @@ FilamentManager/
 │   │       ├── main.tsx
 │   │       ├── App.tsx
 │   │       ├── api/               # 类型化 API 客户端
+│   │       ├── constants/
+│   │       │   └── presets.ts     # 内置常见材质/温度/空盘重静态预设
 │   │       ├── components/        # 通用组件（色块、槽位卡片、弹窗等）
 │   │       └── pages/
 │   │           ├── LoginPage.tsx
@@ -172,7 +173,7 @@ FilamentManager/
 
 1. **凭证隔离**：
    - 打印机局域网 `Access Code` 仅保存在家用 ESXi 的 `edge-agent` 配置中，**绝不上传至 Cloudflare**。
-   - 云端主密码哈希、JWT 签名密钥与 `INGEST_API_TOKEN` 通过 `wrangler secret put` 注入，绝不写入代码仓库。
+   - 初始管理员密码 `ADMIN_PASSWORD`、JWT 签名密钥 `JWT_SECRET` 与采集端密钥 `INGEST_API_TOKEN` 均通过 `wrangler secret put` 注入，绝不写入代码仓库；用户在 PWA 修改密码后，以 Web Crypto `PBKDF2-SHA256` 哈希覆盖写入 D1 `app_config`，登录优先校验 D1 哈希。
 2. **边缘断网容错**：
    - `edge-agent` 维护一个小型**内存级重试队列**（如最多 50 条待上报事件，指数退避重试），外网短暂抖动几分钟内不丢打印记录；容器重启则通过下次 `pushall` 立即以全量快照自愈 AMS 状态。
 3. **无状态构建与交付**：
