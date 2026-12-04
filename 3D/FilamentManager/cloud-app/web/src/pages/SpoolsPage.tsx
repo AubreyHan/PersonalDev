@@ -932,3 +932,111 @@ function CreateSpoolModal({
     </Modal>
   );
 }
+
+function SpoolInventoryCard({ sp, onClick }: { sp: Spool; onClick: () => void }) {
+  const nominalBase = sp.nominal_weight_g > 0 ? sp.nominal_weight_g : 1000;
+  const pct = Math.min(100, Math.max(0, Math.round((sp.remaining_weight_g / nominalBase) * 100)));
+  const locText =
+    sp.loc_printer !== '无'
+      ? `${sp.loc_printer} / ${sp.loc_ams} / 槽位${sp.loc_slot}`
+      : '无 / 无 / 无';
+
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="flex flex-col rounded-2xl border border-slate-200/80 bg-white p-4 text-left shadow-xs transition hover:border-emerald-300 hover:shadow-md"
+    >
+      <div className="flex w-full items-start justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-3">
+          <SpoolSwatch
+            colorHex={sp.color_hex}
+            percent={pct}
+            isNegative={sp.remaining_weight_g < 0}
+            size="md"
+          />
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5">
+              <span className="font-mono text-xs font-semibold text-slate-500">
+                {sp.spool_code}
+              </span>
+              <span className="truncate text-sm font-semibold text-slate-900">
+                {sp.brand} {sp.sub_brand || sp.material}
+              </span>
+            </div>
+            <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
+              <span>{sp.color_name || `#${sp.color_hex.slice(0, 6)}`}</span>
+              <span>·</span>
+              <span>{sp.diameter_mm}mm</span>
+              {sp.is_official === 1 ? (
+                <span className="rounded bg-emerald-50 px-1 text-[10px] text-emerald-700">
+                  拓竹 RFID
+                </span>
+              ) : (
+                <span className="rounded bg-slate-100 px-1 text-[10px] text-slate-600">
+                  手动录入
+                </span>
+              )}
+            </div>
+          </div>
+        </div>
+        <StatusBadge status={sp.status} />
+      </div>
+
+      <div className="mt-3 flex w-full items-center justify-between text-xs text-slate-600">
+        <span className="truncate font-medium">位置：{locText}</span>
+      </div>
+
+      {/* 余量进度条（支持负余量超额展示） */}
+      <div className="mt-3 w-full">
+        <div className="mb-1 flex items-center justify-between gap-2 text-xs">
+          <span
+            className={`font-semibold ${
+              sp.remaining_weight_g < 0 ? 'text-rose-600' : 'text-slate-900'
+            }`}
+          >
+            {Math.round(sp.remaining_weight_g)}g
+            <span className="ml-1 font-normal text-slate-400">/ {Math.round(nominalBase)}g</span>
+            {sp.remaining_weight_g < 0 && (
+              <span className="ml-1.5 rounded bg-rose-50 px-1 py-0.5 text-[10px] font-medium text-rose-600 ring-1 ring-rose-200">
+                超额使用
+              </span>
+            )}
+          </span>
+          <div className="flex items-center gap-1.5">
+            {sp.ams_remain_pct !== null && (
+              <span
+                className="rounded bg-sky-50 px-1.5 py-0.5 text-[11px] font-medium text-sky-700"
+                title={`AMS 估算约 ${sp.ams_est_g ?? '-'}g`}
+              >
+                AMS {sp.ams_remain_pct}%
+              </span>
+            )}
+            <span className="font-medium text-slate-500">{pct}%</span>
+          </div>
+        </div>
+        <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100">
+          <div
+            className={`h-full rounded-full transition-all ${
+              sp.remaining_weight_g < 0 || pct <= 15
+                ? 'bg-rose-500'
+                : pct <= 35
+                  ? 'bg-amber-500'
+                  : 'bg-emerald-500'
+            }`}
+            style={{ width: `${pct}%` }}
+          />
+        </div>
+      </div>
+
+      {(sp.weight_drift_warning || sp.weight_needs_verify === 1) && (
+        <div className="mt-2.5 flex items-center gap-1.5 rounded-lg bg-amber-50 px-2.5 py-1 text-[11px] text-amber-800">
+          <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+          {sp.weight_drift_warning
+            ? `与 AMS 估算(${sp.ams_est_g}g)偏差 >15%，点此校准`
+            : '新识别卷待核实：旧料可点此毛重去皮，或待 AMS 首测自动纠偏'}
+        </div>
+      )}
+    </button>
+  );
+}
