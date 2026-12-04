@@ -143,7 +143,7 @@ void pickCharsInService(BLERemoteService* svc,
     for (auto& kv : *chars) {
         BLERemoteCharacteristic* ch = kv.second;
         if (!ch) continue;
-        String su = shortUuid16(ch->getUUID().toString());
+        String su = shortUuid16(String(ch->getUUID().toString().c_str()));
         bool canWnr = ch->canWriteNoResponse();
         bool canW = ch->canWrite();
         bool canN = ch->canNotify();
@@ -228,15 +228,11 @@ bool BtTransport::begin() {
         Serial.printf("[BT-SPP] SSP confirm %06lu -> YES\n", (unsigned long)num_val);
         SerialBT.confirmReply(true);
     });
-    SerialBT.onKeyRequest([]() {
-        Serial.println("[BT-SPP] Key request -> 1234");
-        SerialBT.respondPasskey(1234);
-    });
     SerialBT.onAuthComplete([](boolean ok) {
         Serial.printf("[BT-SPP] Auth %s\n", ok ? "OK" : "FAIL");
     });
 
-    classicReady_ = SerialBT.begin("M5Core2_NFC", true, false);
+    classicReady_ = SerialBT.begin("M5Core2_NFC", true);
     logLine(classicReady_ ? "[BT] Classic BT Master OK" : "[BT] Classic BT Master FAIL");
 
     // 2. Initialize BLE SECOND
@@ -289,12 +285,12 @@ bool BtTransport::scanDevices(ScanMode mode, std::vector<BtDeviceItem>& out, Sta
             BLEAdvertisedDevice d = results.getDevice(i);
             BtDeviceItem item;
             item.mode = BT_BLE;
-            item.address = normalizeMacUpper(d.getAddress().toString());
+            item.address = normalizeMacUpper(String(d.getAddress().toString().c_str()));
             item.bleAddrType = static_cast<uint8_t>(d.getAddressType());
             item.rssi = d.getRSSI();
-            item.name = d.haveName() ? d.getName() : String("");
+            item.name = d.haveName() ? String(d.getName().c_str()) : String("");
             item.name.trim();
-            String svcUuid = d.haveServiceUUID() ? d.getServiceUUID().toString() : String("");
+            String svcUuid = d.haveServiceUUID() ? String(d.getServiceUUID().toString().c_str()) : String("");
             item.likelyReader = isLikelyReaderNameOrUuid(item.name, svcUuid);
             upsertDevice(item);
         }
@@ -382,7 +378,7 @@ bool BtTransport::connectSpp(const BtDeviceItem& dev, const char* pin, StatusCb 
     if (statusCb) statusCb("正在配对经典蓝牙 SPP...");
     logLine("[BT-SPP] Connecting to %s (%s) PIN=%s",
             dev.name.c_str(), dev.address.c_str(), pin);
-    SerialBT.setPin(pin, static_cast<uint8_t>(strlen(pin)));
+    SerialBT.setPin(pin);
 
     if (!SerialBT.connect(mac)) {
         logLine("[BT-SPP] Connect failed");
@@ -424,12 +420,12 @@ bool BtTransport::connectBle(const BtDeviceItem& dev, StatusCb statusCb) {
     gBleClient = BLEDevice::createClient();
     gBleClient->setClientCallbacks(&gBleClientCb);
 
-    BLEAddress addr(dev.address.c_str());
+    BLEAddress addr(std::string(dev.address.c_str()));
     bool connected = gBleClient->connect(
-        addr, static_cast<esp_ble_addr_type_t>(dev.bleAddrType), 5000);
+        addr, static_cast<esp_ble_addr_type_t>(dev.bleAddrType));
     if (!connected && dev.bleAddrType == BLE_ADDR_TYPE_PUBLIC) {
         // Retry as random address in case MAC wasn't from a fresh scan
-        connected = gBleClient->connect(addr, BLE_ADDR_TYPE_RANDOM, 4000);
+        connected = gBleClient->connect(addr, BLE_ADDR_TYPE_RANDOM);
     }
     if (!connected) {
         logLine("[BT-BLE] Connect failed");
@@ -452,7 +448,7 @@ bool BtTransport::connectBle(const BtDeviceItem& dev, StatusCb statusCb) {
     for (auto& sKv : *services) {
         BLERemoteService* svc = sKv.second;
         if (!svc) continue;
-        String su = svc->getUUID().toString();
+        String su(svc->getUUID().toString().c_str());
         logLine("[BLE-SVC] %s", su.c_str());
         auto* chars = svc->getCharacteristics();
         if (chars) {
@@ -486,7 +482,7 @@ bool BtTransport::connectBle(const BtDeviceItem& dev, StatusCb statusCb) {
         for (auto& sKv : *services) {
             BLERemoteService* svc = sKv.second;
             if (!svc) continue;
-            String su = shortUuid16(svc->getUUID().toString());
+            String su = shortUuid16(String(svc->getUUID().toString().c_str()));
             if (su == targetUuid) {
                 BLERemoteCharacteristic* tx = nullptr;
                 BLERemoteCharacteristic* rx = nullptr;
@@ -509,7 +505,7 @@ bool BtTransport::connectBle(const BtDeviceItem& dev, StatusCb statusCb) {
         for (auto& sKv : *services) {
             BLERemoteService* svc = sKv.second;
             if (!svc) continue;
-            String su = shortUuid16(svc->getUUID().toString());
+            String su = shortUuid16(String(svc->getUUID().toString().c_str()));
             if (su == "1800" || su == "1801" || su == "180a" || su == "180f") continue;
             BLERemoteCharacteristic* tx = nullptr;
             BLERemoteCharacteristic* rx = nullptr;
