@@ -246,6 +246,7 @@ bool BtTransport::begin() {
     logLine("[BT] BLE Client OK");
 
     initialized_ = classicReady_ || bleReady_;
+    loadSavedFromNvs();
     return initialized_;
 }
 
@@ -545,45 +546,52 @@ bool BtTransport::connectBle(const BtDeviceItem& dev, StatusCb statusCb) {
     return true;
 }
 
+void BtTransport::loadSavedFromNvs() {
+    hasSavedCache_ = false;
+    savedDevCache_ = BtDeviceItem{};
+    savedPinCache_ = "1234";
+
+    Preferences prefs;
+    if (!prefs.begin(kNvsNamespace, false)) return;
+    String addr = prefs.getString("addr", "");
+    uint8_t mode = prefs.getUChar("mode", 0);
+    if (addr.length() >= 11 && (mode == BT_BLE || mode == BT_SPP)) {
+        hasSavedCache_ = true;
+        savedDevCache_.name = prefs.getString("name", "");
+        savedDevCache_.address = addr;
+        savedDevCache_.mode = static_cast<BtMode>(mode);
+        savedDevCache_.bleAddrType = prefs.getUChar("atype", 0);
+        savedPinCache_ = prefs.getString("pin", "1234");
+    }
+    prefs.end();
+}
+
 void BtTransport::saveDeviceToNvs(const BtDeviceItem& dev, const char* pin) {
+    savedDevCache_ = dev;
+    savedPinCache_ = (pin && strlen(pin) > 0) ? String(pin) : String("1234");
+    hasSavedCache_ = true;
+
     Preferences prefs;
     if (!prefs.begin(kNvsNamespace, false)) return;
     prefs.putString("name", dev.name);
     prefs.putString("addr", dev.address);
     prefs.putUChar("mode", static_cast<uint8_t>(dev.mode));
     prefs.putUChar("atype", dev.bleAddrType);
-    prefs.putString("pin", pin ? pin : "1234");
+    prefs.putString("pin", savedPinCache_);
     prefs.end();
     logLine("[BT] Saved device to NVS: %s (%s)", dev.name.c_str(), dev.address.c_str());
 }
 
 bool BtTransport::hasSavedDevice() {
-    Preferences prefs;
-    if (!prefs.begin(kNvsNamespace, true)) return false;
-    String addr = prefs.getString("addr", "");
-    uint8_t mode = prefs.getUChar("mode", 0);
-    prefs.end();
-    return addr.length() >= 11 && (mode == BT_BLE || mode == BT_SPP);
+    return hasSavedCache_;
 }
 
 BtDeviceItem BtTransport::getSavedDevice() {
-    BtDeviceItem dev;
-    Preferences prefs;
-    if (!prefs.begin(kNvsNamespace, true)) return dev;
-    dev.name = prefs.getString("name", "");
-    dev.address = prefs.getString("addr", "");
-    dev.mode = static_cast<BtMode>(prefs.getUChar("mode", 0));
-    dev.bleAddrType = prefs.getUChar("atype", 0);
-    prefs.end();
-    return dev;
+    return savedDevCache_;
 }
 
 String BtTransport::getSavedPin() {
-    Preferences prefs;
-    if (!prefs.begin(kNvsNamespace, true)) return "1234";
-    String pin = prefs.getString("pin", "1234");
-    prefs.end();
-    return pin;
+    return savedPinCache_;
 }
 
 bool BtTransport::connectSaved(StatusCb statusCb) {

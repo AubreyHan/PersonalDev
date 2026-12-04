@@ -73,6 +73,7 @@ private:
     void logLine(const char* fmt, ...);
     bool connectSpp(const BtDeviceItem& dev, const char* pin, StatusCb statusCb);
     bool connectBle(const BtDeviceItem& dev, StatusCb statusCb);
+    void loadSavedFromNvs();
     void saveDeviceToNvs(const BtDeviceItem& dev, const char* pin);
 
     static constexpr size_t kRxBufSize = 1024;
@@ -84,6 +85,9 @@ private:
     bool initialized_ = false;
     bool classicReady_ = false;
     bool bleReady_ = false;
+    bool hasSavedCache_ = false;
+    BtDeviceItem savedDevCache_;
+    String savedPinCache_ = "1234";
     BtMode activeMode_ = BT_NONE;
     String activeName_;
     String activeAddress_;
