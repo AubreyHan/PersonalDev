@@ -209,7 +209,8 @@ void BtTransport::pushRxBytes(const uint8_t* data, size_t len) {
 
 void BtTransport::handleBleDisconnect() {
     if (activeMode_ == BT_BLE) {
-        logLine("[BT-BLE] Disconnected from %s", activeName_.c_str());
+        // Called from Bluedroid BTC task; avoid calling UI logCb_ across threads
+        Serial.printf("[BT-BLE] Disconnected from %s\n", activeName_.c_str());
         activeMode_ = BT_NONE;
         gBleTxChar = nullptr;
         gBleRxChar = nullptr;
@@ -224,15 +225,15 @@ bool BtTransport::begin() {
     // 1. CRITICAL: Initialize Classic Bluetooth (SPP Master) FIRST in BTDM mode
     SerialBT.enableSSP();
     SerialBT.onConfirmRequest([](uint32_t num_val) {
-        if (gBt) gBt->logLine("[BT-SPP] SSP confirm %06lu -> YES", (unsigned long)num_val);
+        Serial.printf("[BT-SPP] SSP confirm %06lu -> YES\n", (unsigned long)num_val);
         SerialBT.confirmReply(true);
     });
     SerialBT.onKeyRequest([]() {
-        if (gBt) gBt->logLine("[BT-SPP] Key request -> 1234");
+        Serial.println("[BT-SPP] Key request -> 1234");
         SerialBT.respondPasskey(1234);
     });
     SerialBT.onAuthComplete([](boolean ok) {
-        if (gBt) gBt->logLine("[BT-SPP] Auth %s", ok ? "OK" : "FAIL");
+        Serial.printf("[BT-SPP] Auth %s\n", ok ? "OK" : "FAIL");
     });
 
     classicReady_ = SerialBT.begin("M5Core2_NFC", true, false);

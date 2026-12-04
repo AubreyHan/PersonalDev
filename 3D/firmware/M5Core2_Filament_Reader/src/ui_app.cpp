@@ -349,6 +349,10 @@ void UiApp::handleBtnC() {
 }
 
 void UiApp::handleTouch(int x, int y) {
+    // Capacitive touch circles below the display (y >= 240) are handled by M5.BtnA/B/C
+    if (y >= 240) {
+        return;
+    }
     // Persistent bottom bar (on-screen area matching BtnA/B/C)
     if (y >= 204) {
         if (x < 107) {
