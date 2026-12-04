@@ -3,8 +3,11 @@ import {
   AlertTriangle,
   CheckCircle2,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
   Droplets,
+  Layers,
+  LayoutGrid,
   Link2,
   Plus,
   Search,
@@ -16,8 +19,12 @@ import { Modal, SpoolSwatch, StatusBadge } from '../components/SpoolSwatch';
 import {
   COMMON_BRANDS,
   COMMON_COLORS,
+  comparePrimaryMaterials,
   formatDateTime,
+  formatWeightKgOrG,
+  getPrimaryMaterialBadgeClass,
   MATERIAL_PRESETS,
+  resolveSpoolGroups,
 } from '../constants/presets';
 
 interface SpoolsPageProps {
@@ -32,6 +39,9 @@ export function SpoolsPage({ spools, printers, onRefresh, onToast }: SpoolsPageP
   const [materialFilter, setMaterialFilter] = useState<string>('');
   const [search, setSearch] = useState<string>('');
   const [showAmsBoard, setShowAmsBoard] = useState<boolean>(true);
+  const [groupedView, setGroupedView] = useState<boolean>(true);
+  const [collapsedPrimary, setCollapsedPrimary] = useState<Record<string, boolean>>({});
+  const [collapsedSecondary, setCollapsedSecondary] = useState<Record<string, boolean>>({});
 
   // Modals
   const [createOpen, setCreateOpen] = useState(false);
@@ -43,14 +53,16 @@ export function SpoolsPage({ spools, printers, onRefresh, onToast }: SpoolsPageP
 
   const materials = useMemo(() => {
     const set = new Set<string>();
-    activeSpools.forEach((s) => set.add(s.material));
-    return Array.from(set).sort();
+    activeSpools.forEach((s) => set.add(resolveSpoolGroups(s.material, s.sub_brand).primary));
+    return Array.from(set).sort(comparePrimaryMaterials);
   }, [activeSpools]);
 
   const filteredSpools = useMemo(() => {
     return activeSpools.filter((s) => {
       if (statusFilter !== 'active' && s.status !== statusFilter) return false;
-      if (materialFilter && s.material !== materialFilter) return false;
+      if (materialFilter && resolveSpoolGroups(s.material, s.sub_brand).primary !== materialFilter) {
+        return false;
+      }
       if (search.trim()) {
         const q = search.trim().toLowerCase();
         const hay = `${s.spool_code} ${s.brand} ${s.material} ${s.sub_brand} ${s.color_name} ${s.loc_printer} ${s.loc_ams} ${s.notes}`.toLowerCase();
@@ -59,6 +71,58 @@ export function SpoolsPage({ spools, printers, onRefresh, onToast }: SpoolsPageP
       return true;
     });
   }, [activeSpools, statusFilter, materialFilter, search]);
+
+  // 两级分组：一级按大类（PLA / PETG / ABS 等），二级按细分系列（PLA Basic / PLA Matte / PETG HF 等）
+  const groupedSpools = useMemo(() => {
+    const statusOrder: Record<string, number> = { in_use: 0, opened: 1, unopened: 2 };
+    const primaryMap = new Map<
+      string,
+      {
+        primary: string;
+        totalCount: number;
+        totalRemainingG: number;
+        subGroups: Map<string, { key: string; secondary: string; totalRemainingG: number; spools: Spool[] }>;
+      }
+    >();
+
+    for (const sp of filteredSpools) {
+      const { primary, secondary } = resolveSpoolGroups(sp.material, sp.sub_brand);
+      let pGroup = primaryMap.get(primary);
+      if (!pGroup) {
+        pGroup = { primary, totalCount: 0, totalRemainingG: 0, subGroups: new Map() };
+        primaryMap.set(primary, pGroup);
+      }
+      pGroup.totalCount += 1;
+      pGroup.totalRemainingG += Math.max(0, sp.remaining_weight_g);
+
+      const subKey = `${primary}||${secondary}`;
+      let sGroup = pGroup.subGroups.get(secondary);
+      if (!sGroup) {
+        sGroup = { key: subKey, secondary, totalRemainingG: 0, spools: [] };
+        pGroup.subGroups.set(secondary, sGroup);
+      }
+      sGroup.totalRemainingG += Math.max(0, sp.remaining_weight_g);
+      sGroup.spools.push(sp);
+    }
+
+    return Array.from(primaryMap.values())
+      .sort((a, b) => comparePrimaryMaterials(a.primary, b.primary))
+      .map((p) => ({
+        primary: p.primary,
+        totalCount: p.totalCount,
+        totalRemainingG: p.totalRemainingG,
+        subGroups: Array.from(p.subGroups.values())
+          .sort((a, b) => a.secondary.localeCompare(b.secondary, 'zh-CN'))
+          .map((sg) => ({
+            ...sg,
+            spools: sg.spools.sort(
+              (a, b) =>
+                (statusOrder[a.status] ?? 9) - (statusOrder[b.status] ?? 9) ||
+                a.spool_code.localeCompare(b.spool_code),
+            ),
+          })),
+      }));
+  }, [filteredSpools]);
 
   const stats = useMemo(() => {
     const inUse = activeSpools.filter((s) => s.status === 'in_use').length;
@@ -330,7 +394,7 @@ export function SpoolsPage({ spools, printers, onRefresh, onToast }: SpoolsPageP
               onChange={(e) => setMaterialFilter(e.target.value)}
               className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700 outline-none focus:border-emerald-500"
             >
-              <option value="">全部材质</option>
+              <option value="">全部大类</option>
               {materials.map((m) => (
                 <option key={m} value={m}>
                   {m}
@@ -338,6 +402,19 @@ export function SpoolsPage({ spools, printers, onRefresh, onToast }: SpoolsPageP
               ))}
             </select>
           )}
+          <button
+            type="button"
+            onClick={() => setGroupedView((v) => !v)}
+            className={`inline-flex shrink-0 items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-medium transition ${
+              groupedView
+                ? 'bg-slate-900 text-white shadow-xs'
+                : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+            }`}
+            title={groupedView ? '当前：按材质两级分组展示（点击切换平铺）' : '当前：平铺展示（点击切换两级分组）'}
+          >
+            {groupedView ? <Layers className="h-3.5 w-3.5" /> : <LayoutGrid className="h-3.5 w-3.5" />}
+            <span className="hidden sm:inline">{groupedView ? '分组' : '平铺'}</span>
+          </button>
           <button
             type="button"
             onClick={() => setCreateOpen(true)}
@@ -349,123 +426,115 @@ export function SpoolsPage({ spools, printers, onRefresh, onToast }: SpoolsPageP
         </div>
       </div>
 
-      {/* 耗材库存卡片网格 */}
+      {/* 耗材库存展示（支持按大类 -> 细分系列两级分组 或 平铺） */}
       {filteredSpools.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-slate-200 bg-white py-12 text-center text-sm text-slate-400">
           当前筛选条件下暂无耗材记录
         </div>
-      ) : (
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          {filteredSpools.map((sp) => {
-            const nominalBase = sp.nominal_weight_g > 0 ? sp.nominal_weight_g : 1000;
-            const pct = Math.min(100, Math.max(0, Math.round((sp.remaining_weight_g / nominalBase) * 100)));
-            const locText =
-              sp.loc_printer !== '无'
-                ? `${sp.loc_printer} / ${sp.loc_ams} / 槽位${sp.loc_slot}`
-                : '无 / 无 / 无';
-
+      ) : groupedView ? (
+        <div className="space-y-4">
+          {groupedSpools.map((group) => {
+            const isPrimaryCollapsed = Boolean(collapsedPrimary[group.primary]);
             return (
-              <button
-                key={sp.id}
-                type="button"
-                onClick={() => setDetailSpoolId(sp.id)}
-                className="flex flex-col rounded-2xl border border-slate-200/80 bg-white p-4 text-left shadow-xs transition hover:border-emerald-300 hover:shadow-md"
+              <section
+                key={group.primary}
+                className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white/75 shadow-xs"
               >
-                <div className="flex w-full items-start justify-between gap-2">
-                  <div className="flex min-w-0 items-center gap-3">
-                    <SpoolSwatch
-                      colorHex={sp.color_hex}
-                      percent={pct}
-                      isNegative={sp.remaining_weight_g < 0}
-                      size="md"
-                    />
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
-                        <span className="font-mono text-xs font-semibold text-slate-500">
-                          {sp.spool_code}
-                        </span>
-                        <span className="truncate text-sm font-semibold text-slate-900">
-                          {sp.brand} {sp.sub_brand || sp.material}
-                        </span>
-                      </div>
-                      <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
-                        <span>{sp.color_name || `#${sp.color_hex.slice(0, 6)}`}</span>
-                        <span>·</span>
-                        <span>{sp.diameter_mm}mm</span>
-                        {sp.is_official === 1 ? (
-                          <span className="rounded bg-emerald-50 px-1 text-[10px] text-emerald-700">
-                            拓竹 RFID
-                          </span>
-                        ) : (
-                          <span className="rounded bg-slate-100 px-1 text-[10px] text-slate-600">
-                            手动录入
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                  <StatusBadge status={sp.status} />
-                </div>
-
-                <div className="mt-3 flex w-full items-center justify-between text-xs text-slate-600">
-                  <span className="truncate font-medium">位置：{locText}</span>
-                </div>
-
-                {/* 余量进度条（支持负余量超额展示） */}
-                <div className="mt-3 w-full">
-                  <div className="mb-1 flex items-center justify-between gap-2 text-xs">
+                {/* 一级分组头：大类（PLA / PETG 等） */}
+                <button
+                  type="button"
+                  onClick={() =>
+                    setCollapsedPrimary((prev) => ({
+                      ...prev,
+                      [group.primary]: !prev[group.primary],
+                    }))
+                  }
+                  className="flex w-full items-center justify-between gap-2 bg-slate-50/90 px-4 py-3 text-left transition hover:bg-slate-100/80"
+                >
+                  <div className="flex flex-wrap items-center gap-2">
                     <span
-                      className={`font-semibold ${
-                        sp.remaining_weight_g < 0 ? 'text-rose-600' : 'text-slate-900'
-                      }`}
+                      className={`rounded-lg px-2.5 py-0.5 text-xs font-bold tracking-wide ${getPrimaryMaterialBadgeClass(group.primary)}`}
                     >
-                      {Math.round(sp.remaining_weight_g)}g
-                      <span className="ml-1 font-normal text-slate-400">
-                        / {Math.round(nominalBase)}g
-                      </span>
-                      {sp.remaining_weight_g < 0 && (
-                        <span className="ml-1.5 rounded bg-rose-50 px-1 py-0.5 text-[10px] font-medium text-rose-600 ring-1 ring-rose-200">
-                          超额使用
-                        </span>
-                      )}
+                      {group.primary}
                     </span>
-                    <div className="flex items-center gap-1.5">
-                      {sp.ams_remain_pct !== null && (
-                        <span
-                          className="rounded bg-sky-50 px-1.5 py-0.5 text-[11px] font-medium text-sky-700"
-                          title={`AMS 估算约 ${sp.ams_est_g ?? '-'}g`}
-                        >
-                          AMS {sp.ams_remain_pct}%
-                        </span>
-                      )}
-                      <span className="font-medium text-slate-500">{pct}%</span>
-                    </div>
+                    <span className="text-xs font-semibold text-slate-700">
+                      {group.totalCount} 卷
+                    </span>
+                    <span className="text-xs text-slate-400">
+                      · {group.subGroups.length} 个细分类型 · 合计余量{' '}
+                      <strong className="font-mono text-slate-700">
+                        {formatWeightKgOrG(group.totalRemainingG)}
+                      </strong>
+                    </span>
                   </div>
-                  <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100">
-                    <div
-                      className={`h-full rounded-full transition-all ${
-                        sp.remaining_weight_g < 0 || pct <= 15
-                          ? 'bg-rose-500'
-                          : pct <= 35
-                            ? 'bg-amber-500'
-                            : 'bg-emerald-500'
-                      }`}
-                      style={{ width: `${pct}%` }}
-                    />
-                  </div>
-                </div>
+                  {isPrimaryCollapsed ? (
+                    <ChevronRight className="h-4 w-4 shrink-0 text-slate-400" />
+                  ) : (
+                    <ChevronDown className="h-4 w-4 shrink-0 text-slate-400" />
+                  )}
+                </button>
 
-                {(sp.weight_drift_warning || sp.weight_needs_verify === 1) && (
-                  <div className="mt-2.5 flex items-center gap-1.5 rounded-lg bg-amber-50 px-2.5 py-1 text-[11px] text-amber-800">
-                    <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                    {sp.weight_drift_warning
-                      ? `与 AMS 估算(${sp.ams_est_g}g)偏差 >15%，点此校准`
-                      : '新识别卷待核实：旧料可点此毛重去皮，或待 AMS 首测自动纠偏'}
+                {/* 二级分组列表：系列（PLA Basic / PLA Matte 等） */}
+                {!isPrimaryCollapsed && (
+                  <div className="divide-y divide-slate-100 px-4 py-2">
+                    {group.subGroups.map((sub) => {
+                      const isSubCollapsed = Boolean(collapsedSecondary[sub.key]);
+                      return (
+                        <div key={sub.key} className="py-2.5 first:pt-1.5 last:pb-1.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setCollapsedSecondary((prev) => ({
+                                ...prev,
+                                [sub.key]: !prev[sub.key],
+                              }))
+                            }
+                            className="mb-2.5 flex w-full items-center justify-between gap-2 text-left"
+                          >
+                            <div className="flex items-center gap-2">
+                              <span className="h-3.5 w-1 rounded-full bg-emerald-500" />
+                              <span className="text-xs font-bold text-slate-800">
+                                {sub.secondary}
+                              </span>
+                              <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">
+                                {sub.spools.length} 卷
+                              </span>
+                              <span className="font-mono text-[11px] text-slate-400">
+                                余 {formatWeightKgOrG(sub.totalRemainingG)}
+                              </span>
+                            </div>
+                            {isSubCollapsed ? (
+                              <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
+                            ) : (
+                              <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+                            )}
+                          </button>
+
+                          {!isSubCollapsed && (
+                            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                              {sub.spools.map((sp) => (
+                                <SpoolInventoryCard
+                                  key={sp.id}
+                                  sp={sp}
+                                  onClick={() => setDetailSpoolId(sp.id)}
+                                />
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
-              </button>
+              </section>
             );
           })}
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          {filteredSpools.map((sp) => (
+            <SpoolInventoryCard key={sp.id} sp={sp} onClick={() => setDetailSpoolId(sp.id)} />
+          ))}
         </div>
       )}
 

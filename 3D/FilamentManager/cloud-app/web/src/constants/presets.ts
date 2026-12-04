@@ -154,3 +154,92 @@ export const WEIGHT_REASON_LABEL: Record<string, string> = {
   ams_align: '一键对齐 AMS 估算',
   reconcile_empty: '断料终盘回溯纠偏',
 };
+
+const KNOWN_MATERIAL_FAMILIES = [
+  'PETG',
+  'PLA',
+  'ABS',
+  'ASA',
+  'TPU',
+  'PAHT',
+  'PA',
+  'PC',
+  'PVA',
+  'HIPS',
+  'PP',
+  'PEEK',
+  'SUPPORT',
+] as const;
+
+const PRIMARY_MATERIAL_RANK: Record<string, number> = {
+  PLA: 1,
+  PETG: 2,
+  ABS: 3,
+  ASA: 4,
+  TPU: 5,
+  PA: 6,
+  PAHT: 7,
+  PC: 8,
+  PVA: 9,
+  Support: 10,
+};
+
+export function resolveSpoolGroups(material: string, subBrand?: string | null): {
+  primary: string;
+  secondary: string;
+} {
+  const rawMat = (material || '').trim();
+  const rawSub = (subBrand || '').trim();
+  const upperMat = rawMat.toUpperCase();
+
+  let primary = rawMat || '其他';
+  for (const fam of KNOWN_MATERIAL_FAMILIES) {
+    if (
+      upperMat === fam ||
+      upperMat.startsWith(`${fam} `) ||
+      upperMat.startsWith(`${fam}-`) ||
+      upperMat.startsWith(`${fam}+`)
+    ) {
+      primary = fam === 'SUPPORT' ? 'Support' : fam;
+      break;
+    }
+  }
+
+  const secondary = rawSub || rawMat || primary;
+  return { primary, secondary };
+}
+
+export function comparePrimaryMaterials(a: string, b: string): number {
+  const ra = PRIMARY_MATERIAL_RANK[a] ?? 99;
+  const rb = PRIMARY_MATERIAL_RANK[b] ?? 99;
+  if (ra !== rb) return ra - rb;
+  return a.localeCompare(b, 'zh-CN');
+}
+
+export function getPrimaryMaterialBadgeClass(primary: string): string {
+  switch (primary.toUpperCase()) {
+    case 'PLA':
+      return 'bg-emerald-50 text-emerald-800 ring-1 ring-emerald-200';
+    case 'PETG':
+      return 'bg-sky-50 text-sky-800 ring-1 ring-sky-200';
+    case 'ABS':
+    case 'ASA':
+      return 'bg-amber-50 text-amber-800 ring-1 ring-amber-200';
+    case 'TPU':
+      return 'bg-violet-50 text-violet-800 ring-1 ring-violet-200';
+    case 'PA':
+    case 'PAHT':
+    case 'PC':
+      return 'bg-indigo-50 text-indigo-800 ring-1 ring-indigo-200';
+    default:
+      return 'bg-slate-100 text-slate-700 ring-1 ring-slate-200';
+  }
+}
+
+export function formatWeightKgOrG(grams: number): string {
+  const rounded = Math.round(grams);
+  if (Math.abs(rounded) >= 1000) {
+    return `${(rounded / 1000).toFixed(2)} kg`;
+  }
+  return `${rounded} g`;
+}
