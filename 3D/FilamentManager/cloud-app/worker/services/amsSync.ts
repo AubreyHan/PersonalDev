@@ -498,7 +498,7 @@ export async function syncAmsSnapshot(db: D1Database, payload: AmsSnapshotPayloa
                      updated_at = ?
                  WHERE id = ?`,
               )
-              .bind(remainPct, rawSlot.tag_uid ?? null, resolvedSlotColorName || null, now, spoolId),
+              .bind(remainPct, rawSlot.tag_uid ?? null, resolvedSlotColorName, now, spoolId),
           );
         } else {
           const openedAt = existingSpool.opened_at ?? now;
@@ -540,7 +540,7 @@ export async function syncAmsSnapshot(db: D1Database, payload: AmsSnapshotPayloa
                 slotId,
                 remainPct,
                 rawSlot.tag_uid ?? null,
-                resolvedSlotColorName || null,
+                resolvedSlotColorName,
                 openedAt,
                 now,
                 spoolId,
