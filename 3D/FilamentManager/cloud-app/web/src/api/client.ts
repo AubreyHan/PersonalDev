@@ -131,6 +131,7 @@ export interface MaterialSummaryItem {
   spool_id: number | null;
   spool_code: string | null;
   material: string;
+  color_name?: string;
   color_hex: string;
   used_g: number;
 }
@@ -160,6 +161,7 @@ export interface ProjectJobUsage {
   ams_name: string;
   slot_id: string;
   material: string;
+  color_name?: string;
   color_hex: string;
   planned_g: number;
   used_g: number;

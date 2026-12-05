@@ -392,7 +392,10 @@ export function FinishedSpoolsPage({ spools, onRefresh, onToast }: FinishedSpool
                   className="flex w-full items-center justify-between px-3 py-2.5 text-left transition hover:bg-slate-50"
                 >
                   <div>
-                    <div className="font-mono font-semibold text-slate-800">{sp.spool_code}</div>
+                    <div className="font-mono font-semibold text-slate-800">
+                      {sp.spool_code}
+                      {sp.color_name ? ` · ${sp.color_name}` : ''}
+                    </div>
                     <div className="text-[11px] text-slate-500">
                       用完于 {formatDateTime(sp.finished_at ?? sp.updated_at)}
                     </div>

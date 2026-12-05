@@ -324,7 +324,9 @@ export function SpoolsPage({ spools, printers, onRefresh, onToast }: SpoolsPageP
                                     <div className="min-w-0 flex-1">
                                       <div className="truncate text-xs font-medium text-slate-900">
                                         {slot.spool
-                                          ? slot.spool.sub_brand || slot.spool.material
+                                          ? `${slot.spool.sub_brand || slot.spool.material}${
+                                              slot.spool.color_name ? ` · ${slot.spool.color_name}` : ''
+                                            }`
                                           : slot.raw_material || '无 RFID 耗材'}
                                       </div>
                                       <div className="truncate text-[11px] text-slate-500">
@@ -965,7 +967,13 @@ function SpoolInventoryCard({ sp, onClick }: { sp: Spool; onClick: () => void })
               </span>
             </div>
             <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
-              <span>{sp.color_name || `#${sp.color_hex.slice(0, 6)}`}</span>
+              {sp.color_name ? (
+                <span className="font-medium text-slate-700" title={`#${sp.color_hex.slice(0, 6)}`}>
+                  {sp.color_name}
+                </span>
+              ) : (
+                <span>#{sp.color_hex.slice(0, 6)}</span>
+              )}
               <span>·</span>
               <span>{sp.diameter_mm}mm</span>
               {sp.is_official === 1 ? (

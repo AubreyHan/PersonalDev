@@ -388,7 +388,8 @@ export function ProjectsPage({ projects, trashCount, onRefresh, onToast }: Proje
                             style={{ backgroundColor: rgbaHexToCss(m.color_hex) }}
                           />
                           {m.spool_code ? `${m.spool_code} ` : ''}
-                          {m.material} <strong>{m.used_g}g</strong>
+                          {m.material}
+                          {m.color_name ? ` · ${m.color_name}` : ''} <strong>{m.used_g}g</strong>
                         </span>
                       ))}
                     </div>
@@ -867,6 +868,7 @@ function ProjectDetailModal({
                       <span className="font-medium text-slate-800">
                         {m.spool_code ? `${m.spool_code} · ` : ''}
                         {m.material}
+                        {m.color_name ? ` · ${m.color_name}` : ''}
                       </span>
                     </div>
                     <span className="font-mono font-semibold text-slate-900">{m.used_g}g</span>
@@ -961,6 +963,7 @@ function ProjectDetailModal({
                               <span>
                                 {u.spool_code ? `${u.spool_code} ` : ''}
                                 {u.material}
+                                {u.color_name ? ` · ${u.color_name}` : ''}
                               </span>
                               <span className="text-[11px] text-slate-400">
                                 ({u.ams_name} / 槽位{u.slot_id})

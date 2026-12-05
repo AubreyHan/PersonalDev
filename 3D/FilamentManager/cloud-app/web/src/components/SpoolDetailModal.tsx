@@ -21,6 +21,7 @@ export function SpoolDetailModal({
   const [calWeight, setCalWeight] = useState('');
   const [grossWeight, setGrossWeight] = useState('');
   const [tareWeight, setTareWeight] = useState('250');
+  const [colorName, setColorName] = useState('');
   const [notes, setNotes] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -41,6 +42,7 @@ export function SpoolDetailModal({
         setTareWeight(String(tare));
         setGrossWeight(String(Math.round((res.spool.remaining_weight_g + tare) * 100) / 100));
         setCalMode('net');
+        setColorName(res.spool.color_name ?? '');
         setNotes(res.spool.notes ?? '');
       })
       .finally(() => setLoading(false));
@@ -56,6 +58,8 @@ export function SpoolDetailModal({
     setCalWeight(String(res.spool.remaining_weight_g));
     setTareWeight(String(tare));
     setGrossWeight(String(Math.round((res.spool.remaining_weight_g + tare) * 100) / 100));
+    setColorName(res.spool.color_name ?? '');
+    setNotes(res.spool.notes ?? '');
   }
 
   const computedGrossNet = Math.max(
@@ -73,6 +77,7 @@ export function SpoolDetailModal({
       await api.spools.update(spool.id, {
         remaining_weight_g: val,
         ...(Number.isFinite(tareNum) && tareNum >= 0 ? { tare_weight_g: tareNum } : {}),
+        color_name: colorName.trim(),
         notes,
       });
       await reloadDetail();
@@ -189,7 +194,10 @@ export function SpoolDetailModal({
                   {spool.brand} {spool.sub_brand || spool.material}
                 </div>
                 <div className="mt-0.5 text-slate-500">
-                  {spool.color_name || `#${spool.color_hex.slice(0, 6)}`} · {spool.diameter_mm}mm ·{' '}
+                  {spool.color_name
+                    ? `${spool.color_name} (#${spool.color_hex.slice(0, 6)})`
+                    : `#${spool.color_hex.slice(0, 6)}`}{' '}
+                  · {spool.diameter_mm}mm ·{' '}
                   {spool.loc_printer !== '无'
                     ? `${spool.loc_printer} / ${spool.loc_ams} / 槽位${spool.loc_slot}`
                     : '位置：无 / 无 / 无'}
@@ -305,13 +313,22 @@ export function SpoolDetailModal({
               </div>
             )}
 
-            <input
-              type="text"
-              value={notes}
-              onChange={(e) => setNotes(e.target.value)}
-              placeholder="备注信息（如防潮箱位置、实测流量等）"
-              className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 outline-none focus:border-emerald-500"
-            />
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+              <input
+                type="text"
+                value={colorName}
+                onChange={(e) => setColorName(e.target.value)}
+                placeholder="颜色名称（如 岩石灰）"
+                className="rounded-lg border border-slate-200 px-2.5 py-1.5 outline-none focus:border-emerald-500"
+              />
+              <input
+                type="text"
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+                placeholder="备注信息（如防潮箱位置、实测流量等）"
+                className="sm:col-span-2 rounded-lg border border-slate-200 px-2.5 py-1.5 outline-none focus:border-emerald-500"
+              />
+            </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
               <div className="flex flex-wrap items-center gap-2">
