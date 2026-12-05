@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
 import { requireUserAuth } from '../middleware/auth';
-import { formatSpoolCode, normalizeColorHex, round2 } from '../services/amsSync';
+import { formatSpoolCode, isBambuBrand, normalizeColorHex, round2 } from '../services/amsSync';
 import { resolveOfficialColorName } from '../services/bambuColors';
 import {
   reconcileSpoolRunout,
@@ -14,6 +14,7 @@ const createSpoolSchema = z.object({
   brand: z.string().trim().min(1).max(80),
   material: z.string().trim().min(1).max(40),
   sub_brand: z.string().trim().max(60).optional().default(''),
+  tray_info_idx: z.string().trim().max(40).optional().default(''),
   color_name: z.string().trim().max(60).optional().default(''),
   color_hex: z.string().trim().min(6).max(9),
   diameter_mm: z.number().positive().optional().default(1.75),
@@ -191,8 +192,10 @@ spoolsRoutes.post('/', async (c) => {
   const remainingWeight = round2(data.remaining_weight_g ?? nominalWeight);
   const initialWeight = remainingWeight;
   const colorHex = normalizeColorHex(data.color_hex);
+  const isOfficial = isBambuBrand(data.brand) ? 1 : 0;
   const resolvedColorName = resolveOfficialColorName({
     colorName: data.color_name,
+    trayInfoIdx: data.tray_info_idx,
     subBrand: data.sub_brand,
     material: data.material,
     colorHex,
@@ -205,15 +208,15 @@ spoolsRoutes.post('/', async (c) => {
     const insertRes = await c.env.DB.prepare(
       `INSERT INTO spools (
         spool_code, tray_uuid, is_official,
-        brand, material, sub_brand, color_name, color_hex, diameter_mm,
+        brand, material, sub_brand, tray_info_idx, color_name, color_hex, diameter_mm,
         spool_type, tare_weight_g, nominal_weight_g, initial_weight_g, remaining_weight_g,
         weight_needs_verify, status,
         loc_printer_id, loc_ams_id, loc_printer, loc_ams, loc_slot,
         nozzle_temp_min, nozzle_temp_max, bed_temp, drying_temp, drying_time_h,
         price, purchased_at, notes, opened_at, created_at, updated_at
       ) VALUES (
-        ?, NULL, 0,
-        ?, ?, ?, ?, ?, ?,
+        ?, NULL, ?,
+        ?, ?, ?, ?, ?, ?, ?,
         ?, ?, ?, ?, ?,
         0, ?,
         NULL, NULL, '无', '无', '无',
@@ -223,9 +226,11 @@ spoolsRoutes.post('/', async (c) => {
     )
       .bind(
         tempCode,
+        isOfficial,
         data.brand,
         data.material,
         data.sub_brand,
+        data.tray_info_idx,
         resolvedColorName,
         colorHex,
         data.diameter_mm,

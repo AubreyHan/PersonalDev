@@ -119,6 +119,7 @@ export interface Printer {
     synced_at?: string;
     slot_count?: number;
     created_spools?: string[];
+    backfilled_spools?: string[];
     updated_spools?: string[];
     removed_spools?: string[];
   } | null;

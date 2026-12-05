@@ -1,4 +1,4 @@
-import { resolveOfficialColorName } from './bambuColors';
+import { resolveOfficialColorName, resolveOfficialSubBrand } from './bambuColors';
 import { reconcileSpoolToWeight } from './spoolReconcile';
 
 export const ZERO_TRAY_UUID = '00000000000000000000000000000000';
@@ -74,6 +74,28 @@ export interface RfidScanPayload {
 
 export function formatSpoolCode(id: number): string {
   return `SP-${String(id).padStart(3, '0')}`;
+}
+
+export function isBambuBrand(brand?: string | null): boolean {
+  const normalized = (brand ?? '').trim().toLowerCase();
+  if (!normalized) return false;
+  return (
+    normalized === 'bambu' ||
+    normalized === 'bambu lab' ||
+    normalized === 'bambulab' ||
+    normalized === 'bbl' ||
+    normalized.startsWith('bambu ') ||
+    normalized.includes('拓竹')
+  );
+}
+
+function normalizeSubBrandBase(raw?: string | null): string {
+  return (raw ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/\(\s*\d+(?:\.\d+)?\s*mm\s*\)/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 export function round2(val: number): number {
@@ -152,6 +174,155 @@ interface ExistingSlotRow {
   slot_id: string;
   spool_id: number | null;
   binding_mode: string;
+}
+
+interface ManualCandidateSpoolRow extends SpoolRow {
+  is_official: number;
+  brand: string;
+  diameter_mm: number;
+}
+
+function findManualSpoolForUuidBackfill(params: {
+  candidates: ManualCandidateSpoolRow[];
+  rawSlot: AmsSlotInput;
+  resolvedSlotColorName: string;
+  remainPct: number | null;
+  prevSlot: ExistingSlotRow | undefined;
+  printerId: string;
+  amsId: string;
+  slotId: string;
+  excludedSpoolIds: Set<number>;
+}): ManualCandidateSpoolRow | null {
+  const {
+    candidates,
+    rawSlot,
+    resolvedSlotColorName,
+    remainPct,
+    prevSlot,
+    printerId,
+    amsId,
+    slotId,
+    excludedSpoolIds,
+  } = params;
+
+  const slotIdx = (rawSlot.tray_info_idx ?? '').trim().toUpperCase();
+  const officialSlotSub = resolveOfficialSubBrand(slotIdx);
+  const slotEffectiveSub = (rawSlot.sub_brand ?? '').trim() || officialSlotSub;
+  const slotExactSub = slotEffectiveSub.toLowerCase();
+  const slotBaseSub = normalizeSubBrandBase(slotEffectiveSub);
+  const slotMaterial = (rawSlot.material ?? '').trim().toLowerCase();
+  const slotDiameter =
+    slotEffectiveSub.toLowerCase().includes('2.85mm') ||
+    officialSlotSub.toLowerCase().includes('2.85mm')
+      ? 2.85
+      : typeof rawSlot.diameter_mm === 'number' && rawSlot.diameter_mm > 0
+        ? rawSlot.diameter_mm
+        : 1.75;
+
+  const slotHasExplicitHex = Boolean((rawSlot.color_hex ?? '').trim());
+  const slotHex8 = slotHasExplicitHex ? normalizeColorHex(rawSlot.color_hex) : '';
+  const slotRgb = slotHex8 ? slotHex8.slice(0, 6) : '';
+  const slotColorName = resolvedSlotColorName.trim().toLowerCase();
+
+  let bestCandidate: ManualCandidateSpoolRow | null = null;
+  let bestScore = -1;
+
+  for (const cand of candidates) {
+    if (excludedSpoolIds.has(cand.id)) {
+      continue;
+    }
+
+    const isBoundHere =
+      (prevSlot?.binding_mode === 'manual' && prevSlot.spool_id === cand.id) ||
+      (cand.loc_printer_id === printerId &&
+        cand.loc_ams_id === amsId &&
+        cand.loc_slot === slotId);
+    if (cand.status !== 'unopened' && cand.status !== 'opened') {
+      if (cand.status !== 'in_use' || !isBoundHere) {
+        continue;
+      }
+    }
+
+    if (cand.is_official !== 1 && !isBambuBrand(cand.brand)) {
+      continue;
+    }
+
+    const candIdx = (cand.tray_info_idx ?? '').trim().toUpperCase();
+    const candEffectiveSub = (cand.sub_brand ?? '').trim() || resolveOfficialSubBrand(candIdx);
+    const candExactSub = candEffectiveSub.toLowerCase();
+    const candBaseSub = normalizeSubBrandBase(candEffectiveSub);
+    const candMaterial = (cand.material ?? '').trim().toLowerCase();
+
+    let idxMatched = false;
+    if (candIdx && slotIdx) {
+      if (candIdx !== slotIdx) {
+        continue;
+      }
+      idxMatched = true;
+    }
+
+    if (!idxMatched) {
+      if (candBaseSub && slotBaseSub && candBaseSub !== slotBaseSub) {
+        continue;
+      }
+      const materialCompatible =
+        (candMaterial !== '' && slotMaterial !== '' && candMaterial === slotMaterial) ||
+        (candBaseSub !== '' && candBaseSub === slotBaseSub);
+      if (!materialCompatible) {
+        continue;
+      }
+
+      const candDiameter = cand.diameter_mm > 0 ? cand.diameter_mm : 1.75;
+      if (Math.abs(candDiameter - slotDiameter) >= 0.05) {
+        continue;
+      }
+    }
+
+    const candRgb = normalizeColorHex(cand.color_hex).slice(0, 6);
+    const exactRgbMatch = Boolean(
+      slotRgb &&
+        candRgb === slotRgb &&
+        (slotRgb !== 'CCCCCC' || (rawSlot.color_hex ?? '').toUpperCase().includes('CCCCCC')),
+    );
+    const candColorName = (cand.color_name ?? '').trim().toLowerCase();
+    const colorNameMatch = Boolean(candColorName && slotColorName && candColorName === slotColorName);
+
+    if (
+      !exactRgbMatch &&
+      !(colorNameMatch && (idxMatched || (candBaseSub !== '' && candBaseSub === slotBaseSub)))
+    ) {
+      continue;
+    }
+
+    let score = 0;
+    if (prevSlot?.binding_mode === 'manual' && prevSlot.spool_id === cand.id) {
+      score += 1000;
+    }
+    if (idxMatched) {
+      score += 200;
+    }
+    if (candExactSub && slotExactSub && candExactSub === slotExactSub) {
+      score += 100;
+    } else if (candBaseSub && slotBaseSub && candBaseSub === slotBaseSub) {
+      score += 60;
+    }
+    if (exactRgbMatch) {
+      score += 50;
+    }
+    if (colorNameMatch) {
+      score += 20;
+    }
+    if (remainPct === null || remainPct >= 98 ? cand.status === 'unopened' : cand.status === 'opened') {
+      score += 10;
+    }
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestCandidate = cand;
+    }
+  }
+
+  return bestCandidate;
 }
 
 export async function upsertPrinterRecord(
@@ -336,6 +507,7 @@ export async function syncAmsSnapshot(db: D1Database, payload: AmsSnapshotPayloa
       ok: true,
       printer_id: printerId,
       created_spools: [] as string[],
+      backfilled_spools: [] as string[],
       updated_spools: [] as string[],
       removed_spools: [] as string[],
       skipped_diff: true,
@@ -353,12 +525,15 @@ export async function syncAmsSnapshot(db: D1Database, payload: AmsSnapshotPayloa
   );
 
   const createdSpools: string[] = [];
+  const backfilledSpools: string[] = [];
   const updatedSpools: string[] = [];
   const removedSpools: string[] = [];
   const activeSpoolIds = new Set<number>();
+  const claimedManualSpoolIds = new Set<number>();
   const currentSlotKeys = new Set<string>();
   const pendingMidwayReconciles: Array<{ spoolId: number; targetRemainingG: number }> = [];
   const batchStmts: D1PreparedStatement[] = [];
+  let manualCandidates: ManualCandidateSpoolRow[] | null = null;
 
   for (const rawSlot of payload.slots) {
     const amsId = rawSlot.ams_id.trim();
@@ -379,7 +554,16 @@ export async function syncAmsSnapshot(db: D1Database, payload: AmsSnapshotPayloa
 
     if (trayUuid) {
       // 情况 A：官方 RFID 槽位
-      const existingSpool = await db
+      const resolvedSlotColorName = resolveOfficialColorName({
+        colorName: rawSlot.color_name,
+        trayInfoIdx: rawSlot.tray_info_idx,
+        variantId: rawSlot.variant_id,
+        subBrand: rawSlot.sub_brand,
+        material: rawSlot.material,
+        colorHex: rawSlot.color_hex,
+      });
+
+      let existingSpool = await db
         .prepare(
           `SELECT id, spool_code, tray_uuid, material, sub_brand, tray_info_idx,
                   color_name, color_hex, status, loc_printer_id, loc_ams_id,
@@ -389,6 +573,42 @@ export async function syncAmsSnapshot(db: D1Database, payload: AmsSnapshotPayloa
         )
         .bind(trayUuid)
         .first<SpoolRow>();
+
+      let uuidBackfilled = false;
+      if (!existingSpool) {
+        if (manualCandidates === null) {
+          const candidatesRes = await db
+            .prepare(
+              `SELECT id, spool_code, tray_uuid, is_official, brand, material, sub_brand, tray_info_idx,
+                      color_name, color_hex, diameter_mm, status, loc_printer_id, loc_ams_id,
+                      loc_printer, loc_ams, loc_slot, opened_at,
+                      nominal_weight_g, initial_weight_g, remaining_weight_g, weight_needs_verify
+               FROM spools
+               WHERE (tray_uuid IS NULL OR TRIM(tray_uuid) = '') AND status != 'empty'
+               ORDER BY id ASC`,
+            )
+            .all<ManualCandidateSpoolRow>();
+          manualCandidates = candidatesRes.results;
+        }
+
+        const excludedSpoolIds = new Set<number>([...activeSpoolIds, ...claimedManualSpoolIds]);
+        const matchedManual = findManualSpoolForUuidBackfill({
+          candidates: manualCandidates,
+          rawSlot,
+          resolvedSlotColorName,
+          remainPct,
+          prevSlot: existingSlotsMap.get(slotKey),
+          printerId,
+          amsId,
+          slotId,
+          excludedSpoolIds,
+        });
+        if (matchedManual) {
+          existingSpool = matchedManual;
+          uuidBackfilled = true;
+          claimedManualSpoolIds.add(matchedManual.id);
+        }
+      }
 
       let spoolId: number;
       if (!existingSpool) {
@@ -403,13 +623,6 @@ export async function syncAmsSnapshot(db: D1Database, payload: AmsSnapshotPayloa
         const initialWeight = remainingWeight;
         const weightNeedsVerify = remainPct === null || remainPct >= 100 ? 1 : 0;
         const tempCode = `TMP-${crypto.randomUUID()}`;
-        const resolvedColorName = resolveOfficialColorName({
-          colorName: rawSlot.color_name,
-          trayInfoIdx: rawSlot.tray_info_idx,
-          subBrand: rawSlot.sub_brand,
-          material: rawSlot.material,
-          colorHex: rawSlot.color_hex,
-        });
 
         const insertRes = await db
           .prepare(
@@ -438,7 +651,7 @@ export async function syncAmsSnapshot(db: D1Database, payload: AmsSnapshotPayloa
             (rawSlot.material || 'Unknown').trim(),
             (rawSlot.sub_brand || '').trim(),
             (rawSlot.tray_info_idx || '').trim(),
-            resolvedColorName,
+            resolvedSlotColorName,
             normalizeColorHex(rawSlot.color_hex),
             rawSlot.diameter_mm ?? 1.75,
             nominalWeight,
@@ -477,13 +690,14 @@ export async function syncAmsSnapshot(db: D1Database, payload: AmsSnapshotPayloa
         activeSpoolIds.add(spoolId);
       } else {
         spoolId = existingSpool.id;
-        const resolvedSlotColorName =
+        const effectiveColorName =
           (existingSpool.color_name || '').trim() ||
           resolveOfficialColorName({
             colorName: rawSlot.color_name,
-            trayInfoIdx: rawSlot.tray_info_idx ?? existingSpool.tray_info_idx,
-            subBrand: rawSlot.sub_brand ?? existingSpool.sub_brand,
-            material: rawSlot.material ?? existingSpool.material,
+            trayInfoIdx: (rawSlot.tray_info_idx || '').trim() || existingSpool.tray_info_idx,
+            variantId: rawSlot.variant_id,
+            subBrand: (rawSlot.sub_brand || '').trim() || existingSpool.sub_brand,
+            material: (rawSlot.material || '').trim() || existingSpool.material,
             colorHex: rawSlot.color_hex ?? existingSpool.color_hex,
           });
         if (existingSpool.status === 'empty') {
@@ -498,7 +712,7 @@ export async function syncAmsSnapshot(db: D1Database, payload: AmsSnapshotPayloa
                      updated_at = ?
                  WHERE id = ?`,
               )
-              .bind(remainPct, rawSlot.tag_uid ?? null, resolvedSlotColorName, now, spoolId),
+              .bind(remainPct, rawSlot.tag_uid ?? null, effectiveColorName, now, spoolId),
           );
         } else {
           const openedAt = existingSpool.opened_at ?? now;
@@ -519,41 +733,96 @@ export async function syncAmsSnapshot(db: D1Database, payload: AmsSnapshotPayloa
             existingSpool.loc_ams !== effectiveAmsName ||
             existingSpool.loc_slot !== slotId;
 
-          batchStmts.push(
-            db
-              .prepare(
-                `UPDATE spools
-                 SET status = 'in_use',
-                     loc_printer_id = ?, loc_ams_id = ?,
-                     loc_printer = ?, loc_ams = ?, loc_slot = ?,
-                     ams_remain_pct = COALESCE(?, ams_remain_pct),
-                     tag_uid = COALESCE(?, tag_uid),
-                     color_name = COALESCE(NULLIF(TRIM(color_name), ''), ?),
-                     opened_at = ?, updated_at = ?
-                 WHERE id = ?`,
-              )
-              .bind(
-                printerId,
-                amsId,
-                effectivePrinterName,
-                effectiveAmsName,
-                slotId,
-                remainPct,
-                rawSlot.tag_uid ?? null,
-                resolvedSlotColorName,
-                openedAt,
-                now,
-                spoolId,
-              ),
-          );
+          if (uuidBackfilled) {
+            const slotIdxClean = (rawSlot.tray_info_idx || '').trim();
+            const slotSubClean = (rawSlot.sub_brand || '').trim() || resolveOfficialSubBrand(rawSlot.tray_info_idx);
+            batchStmts.push(
+              db
+                .prepare(
+                  `UPDATE spools
+                   SET tray_uuid = ?,
+                       is_official = 1,
+                       tray_info_idx = COALESCE(NULLIF(TRIM(tray_info_idx), ''), ?),
+                       sub_brand = COALESCE(NULLIF(TRIM(sub_brand), ''), ?),
+                       color_name = COALESCE(NULLIF(TRIM(color_name), ''), ?),
+                       color_hex = CASE WHEN ? != '' THEN ? ELSE color_hex END,
+                       nozzle_temp_min = COALESCE(nozzle_temp_min, ?),
+                       nozzle_temp_max = COALESCE(nozzle_temp_max, ?),
+                       bed_temp = COALESCE(bed_temp, ?),
+                       drying_temp = COALESCE(drying_temp, ?),
+                       drying_time_h = COALESCE(drying_time_h, ?),
+                       status = 'in_use',
+                       loc_printer_id = ?, loc_ams_id = ?,
+                       loc_printer = ?, loc_ams = ?, loc_slot = ?,
+                       ams_remain_pct = COALESCE(?, ams_remain_pct),
+                       tag_uid = COALESCE(?, tag_uid),
+                       opened_at = ?, updated_at = ?
+                   WHERE id = ?`,
+                )
+                .bind(
+                  trayUuid,
+                  slotIdxClean,
+                  slotSubClean,
+                  effectiveColorName,
+                  rawColorHex,
+                  rawColorHex,
+                  rawSlot.nozzle_temp_min ?? null,
+                  rawSlot.nozzle_temp_max ?? null,
+                  rawSlot.bed_temp ?? null,
+                  rawSlot.drying_temp ?? null,
+                  rawSlot.drying_time_h ?? null,
+                  printerId,
+                  amsId,
+                  effectivePrinterName,
+                  effectiveAmsName,
+                  slotId,
+                  remainPct,
+                  rawSlot.tag_uid ?? null,
+                  openedAt,
+                  now,
+                  spoolId,
+                ),
+            );
+            backfilledSpools.push(existingSpool.spool_code);
+            updatedSpools.push(existingSpool.spool_code);
+          } else {
+            batchStmts.push(
+              db
+                .prepare(
+                  `UPDATE spools
+                   SET status = 'in_use',
+                       loc_printer_id = ?, loc_ams_id = ?,
+                       loc_printer = ?, loc_ams = ?, loc_slot = ?,
+                       ams_remain_pct = COALESCE(?, ams_remain_pct),
+                       tag_uid = COALESCE(?, tag_uid),
+                       color_name = COALESCE(NULLIF(TRIM(color_name), ''), ?),
+                       opened_at = ?, updated_at = ?
+                   WHERE id = ?`,
+                )
+                .bind(
+                  printerId,
+                  amsId,
+                  effectivePrinterName,
+                  effectiveAmsName,
+                  slotId,
+                  remainPct,
+                  rawSlot.tag_uid ?? null,
+                  effectiveColorName,
+                  openedAt,
+                  now,
+                  spoolId,
+                ),
+            );
+            if (locationChanged || shouldAutoInitSync) {
+              updatedSpools.push(existingSpool.spool_code);
+            }
+          }
+
           if (shouldAutoInitSync) {
             pendingMidwayReconciles.push({
               spoolId,
               targetRemainingG: round2((nominalBase * remainPct) / 100),
             });
-          }
-          if (locationChanged || shouldAutoInitSync) {
-            updatedSpools.push(existingSpool.spool_code);
           }
           activeSpoolIds.add(spoolId);
         }
@@ -711,6 +980,7 @@ export async function syncAmsSnapshot(db: D1Database, payload: AmsSnapshotPayloa
     synced_at: now,
     slot_count: payload.slots.length,
     created_spools: createdSpools,
+    backfilled_spools: backfilledSpools,
     updated_spools: updatedSpools,
     removed_spools: removedSpools,
   };
@@ -737,6 +1007,7 @@ export async function syncAmsSnapshot(db: D1Database, payload: AmsSnapshotPayloa
     ok: true,
     printer_id: printerId,
     created_spools: createdSpools,
+    backfilled_spools: backfilledSpools,
     updated_spools: updatedSpools,
     removed_spools: removedSpools,
   };
