@@ -1,4 +1,5 @@
 import { round2 } from './amsSync';
+import { resolveOfficialColorName } from './bambuColors';
 import { cleanProjectName } from './jobIngest';
 import { reconcileSpoolRunout } from './spoolReconcile';
 
@@ -39,6 +40,7 @@ interface UsageJoinRow {
   printer_id: string;
   spool_id: number | null;
   spool_code: string | null;
+  spool_color_name: string | null;
   ams_id: string;
   ams_name: string | null;
   slot_id: string;
@@ -52,6 +54,7 @@ export interface MaterialSummaryItem {
   spool_id: number | null;
   spool_code: string | null;
   material: string;
+  color_name: string;
   color_hex: string;
   used_g: number;
 }
@@ -106,6 +109,17 @@ export async function countTrashedProjects(db: D1Database): Promise<number> {
   return Number(row?.cnt ?? 0);
 }
 
+function resolveUsageColorName(u: UsageJoinRow): string {
+  return (
+    (u.spool_color_name || '').trim() ||
+    resolveOfficialColorName({
+      subBrand: u.material_snapshot,
+      material: u.material_snapshot,
+      colorHex: u.color_hex_snapshot,
+    })
+  );
+}
+
 function aggregateMaterialSummary(usages: UsageJoinRow[]): MaterialSummaryItem[] {
   const map = new Map<string, MaterialSummaryItem>();
   for (const u of usages) {
@@ -116,11 +130,15 @@ function aggregateMaterialSummary(usages: UsageJoinRow[]): MaterialSummaryItem[]
     const existing = map.get(key);
     if (existing) {
       existing.used_g = round2(existing.used_g + u.used_g);
+      if (!existing.color_name) {
+        existing.color_name = resolveUsageColorName(u);
+      }
     } else {
       map.set(key, {
         spool_id: u.spool_id,
         spool_code: u.spool_code,
         material: u.material_snapshot,
+        color_name: resolveUsageColorName(u),
         color_hex: u.color_hex_snapshot,
         used_g: round2(u.used_g),
       });
@@ -174,6 +192,7 @@ export async function listProjects(db: D1Database, options?: { trashed?: boolean
     db
       .prepare(
         `SELECT u.id, u.job_id, j.project_id, j.printer_id, u.spool_id, sp.spool_code,
+                sp.color_name AS spool_color_name,
                 u.ams_id, au.name AS ams_name, u.slot_id,
                 u.material_snapshot, u.color_hex_snapshot, u.planned_g, u.used_g
          FROM print_job_usages u
@@ -261,6 +280,7 @@ export async function getProjectDetail(db: D1Database, projectId: number) {
     db
       .prepare(
         `SELECT u.id, u.job_id, j.project_id, j.printer_id, u.spool_id, sp.spool_code,
+                sp.color_name AS spool_color_name,
                 u.ams_id, au.name AS ams_name, u.slot_id,
                 u.material_snapshot, u.color_hex_snapshot, u.planned_g, u.used_g
          FROM print_job_usages u
@@ -291,6 +311,7 @@ export async function getProjectDetail(db: D1Database, projectId: number) {
       ams_name: u.ams_name ?? (u.ams_id || '无'),
       slot_id: u.slot_id || '无',
       material: u.material_snapshot,
+      color_name: resolveUsageColorName(u),
       color_hex: u.color_hex_snapshot,
       planned_g: u.planned_g,
       used_g: u.used_g,

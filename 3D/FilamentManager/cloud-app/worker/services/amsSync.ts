@@ -1,3 +1,4 @@
+import { resolveOfficialColorName } from './bambuColors';
 import { reconcileSpoolToWeight } from './spoolReconcile';
 
 export const ZERO_TRAY_UUID = '00000000000000000000000000000000';
@@ -19,6 +20,7 @@ export interface AmsSlotInput {
   material?: string | null;
   sub_brand?: string | null;
   tray_info_idx?: string | null;
+  variant_id?: string | null;
   color_name?: string | null;
   color_hex?: string | null;
   diameter_mm?: number | null;
@@ -57,6 +59,7 @@ export interface RfidScanPayload {
   material?: string | null;
   sub_brand?: string | null;
   tray_info_idx?: string | null;
+  variant_id?: string | null;
   color_name?: string | null;
   color_hex?: string | null;
   diameter_mm?: number | null;
@@ -126,6 +129,11 @@ interface SpoolRow {
   id: number;
   spool_code: string;
   tray_uuid: string | null;
+  material: string;
+  sub_brand: string;
+  tray_info_idx: string;
+  color_name: string;
+  color_hex: string;
   status: string;
   loc_printer_id: string | null;
   loc_ams_id: string | null;
@@ -373,7 +381,8 @@ export async function syncAmsSnapshot(db: D1Database, payload: AmsSnapshotPayloa
       // 情况 A：官方 RFID 槽位
       const existingSpool = await db
         .prepare(
-          `SELECT id, spool_code, tray_uuid, status, loc_printer_id, loc_ams_id,
+          `SELECT id, spool_code, tray_uuid, material, sub_brand, tray_info_idx,
+                  color_name, color_hex, status, loc_printer_id, loc_ams_id,
                   loc_printer, loc_ams, loc_slot, opened_at,
                   nominal_weight_g, initial_weight_g, remaining_weight_g, weight_needs_verify
            FROM spools WHERE tray_uuid = ?`,
@@ -394,6 +403,13 @@ export async function syncAmsSnapshot(db: D1Database, payload: AmsSnapshotPayloa
         const initialWeight = remainingWeight;
         const weightNeedsVerify = remainPct === null || remainPct >= 100 ? 1 : 0;
         const tempCode = `TMP-${crypto.randomUUID()}`;
+        const resolvedColorName = resolveOfficialColorName({
+          colorName: rawSlot.color_name,
+          trayInfoIdx: rawSlot.tray_info_idx,
+          subBrand: rawSlot.sub_brand,
+          material: rawSlot.material,
+          colorHex: rawSlot.color_hex,
+        });
 
         const insertRes = await db
           .prepare(
@@ -422,7 +438,7 @@ export async function syncAmsSnapshot(db: D1Database, payload: AmsSnapshotPayloa
             (rawSlot.material || 'Unknown').trim(),
             (rawSlot.sub_brand || '').trim(),
             (rawSlot.tray_info_idx || '').trim(),
-            (rawSlot.color_name || '').trim(),
+            resolvedColorName,
             normalizeColorHex(rawSlot.color_hex),
             rawSlot.diameter_mm ?? 1.75,
             nominalWeight,
@@ -461,6 +477,15 @@ export async function syncAmsSnapshot(db: D1Database, payload: AmsSnapshotPayloa
         activeSpoolIds.add(spoolId);
       } else {
         spoolId = existingSpool.id;
+        const resolvedSlotColorName =
+          (existingSpool.color_name || '').trim() ||
+          resolveOfficialColorName({
+            colorName: rawSlot.color_name,
+            trayInfoIdx: rawSlot.tray_info_idx ?? existingSpool.tray_info_idx,
+            subBrand: rawSlot.sub_brand ?? existingSpool.sub_brand,
+            material: rawSlot.material ?? existingSpool.material,
+            colorHex: rawSlot.color_hex ?? existingSpool.color_hex,
+          });
         if (existingSpool.status === 'empty') {
           // 已标为 empty 的空盘不自动复活，仅关联槽位供前端标注「空盘待取出」
           batchStmts.push(
@@ -469,10 +494,11 @@ export async function syncAmsSnapshot(db: D1Database, payload: AmsSnapshotPayloa
                 `UPDATE spools
                  SET ams_remain_pct = COALESCE(?, ams_remain_pct),
                      tag_uid = COALESCE(?, tag_uid),
+                     color_name = COALESCE(NULLIF(TRIM(color_name), ''), ?),
                      updated_at = ?
                  WHERE id = ?`,
               )
-              .bind(remainPct, rawSlot.tag_uid ?? null, now, spoolId),
+              .bind(remainPct, rawSlot.tag_uid ?? null, resolvedSlotColorName || null, now, spoolId),
           );
         } else {
           const openedAt = existingSpool.opened_at ?? now;
@@ -502,6 +528,7 @@ export async function syncAmsSnapshot(db: D1Database, payload: AmsSnapshotPayloa
                      loc_printer = ?, loc_ams = ?, loc_slot = ?,
                      ams_remain_pct = COALESCE(?, ams_remain_pct),
                      tag_uid = COALESCE(?, tag_uid),
+                     color_name = COALESCE(NULLIF(TRIM(color_name), ''), ?),
                      opened_at = ?, updated_at = ?
                  WHERE id = ?`,
               )
@@ -513,6 +540,7 @@ export async function syncAmsSnapshot(db: D1Database, payload: AmsSnapshotPayloa
                 slotId,
                 remainPct,
                 rawSlot.tag_uid ?? null,
+                resolvedSlotColorName || null,
                 openedAt,
                 now,
                 spoolId,
@@ -775,10 +803,28 @@ export async function handleRfidScan(db: D1Database, payload: RfidScanPayload) {
   }
 
   // mode === 'register'
+  const resolvedColorName = resolveOfficialColorName({
+    colorName: payload.color_name,
+    trayInfoIdx: payload.tray_info_idx ?? (existing?.tray_info_idx as string | null),
+    variantId: payload.variant_id,
+    subBrand: payload.sub_brand ?? (existing?.sub_brand as string | null),
+    material: payload.material ?? (existing?.material as string | null),
+    colorHex: payload.color_hex ?? (existing?.color_hex as string | null),
+  });
+
   if (existing) {
+    let spoolResult = existing;
+    if (!(String(existing.color_name ?? '').trim()) && resolvedColorName) {
+      await db
+        .prepare('UPDATE spools SET color_name = ?, updated_at = ? WHERE id = ?')
+        .bind(resolvedColorName, now, existing.id)
+        .run();
+      spoolResult =
+        (await db.prepare('SELECT * FROM spools WHERE id = ?').bind(existing.id).first()) ?? existing;
+    }
     return {
       status: 200 as const,
-      body: { ok: true, already_exists: true, spool: existing },
+      body: { ok: true, already_exists: true, spool: spoolResult },
     };
   }
 
@@ -815,7 +861,7 @@ export async function handleRfidScan(db: D1Database, payload: RfidScanPayload) {
       (payload.material || 'PLA').trim(),
       (payload.sub_brand || '').trim(),
       (payload.tray_info_idx || '').trim(),
-      (payload.color_name || '').trim(),
+      resolvedColorName,
       normalizeColorHex(payload.color_hex),
       payload.diameter_mm ?? 1.75,
       payload.spool_type ?? 'spooled',

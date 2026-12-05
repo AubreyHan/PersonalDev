@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import { requireUserAuth } from '../middleware/auth';
 import { formatSpoolCode, normalizeColorHex, round2 } from '../services/amsSync';
+import { resolveOfficialColorName } from '../services/bambuColors';
 import {
   reconcileSpoolRunout,
   reconcileSpoolToWeight,
@@ -190,6 +191,12 @@ spoolsRoutes.post('/', async (c) => {
   const remainingWeight = round2(data.remaining_weight_g ?? nominalWeight);
   const initialWeight = remainingWeight;
   const colorHex = normalizeColorHex(data.color_hex);
+  const resolvedColorName = resolveOfficialColorName({
+    colorName: data.color_name,
+    subBrand: data.sub_brand,
+    material: data.material,
+    colorHex,
+  });
   const openedAt = data.status === 'opened' ? now : null;
   const createdIds: number[] = [];
 
@@ -219,7 +226,7 @@ spoolsRoutes.post('/', async (c) => {
         data.brand,
         data.material,
         data.sub_brand,
-        data.color_name,
+        resolvedColorName,
         colorHex,
         data.diameter_mm,
         data.spool_type,
@@ -402,6 +409,18 @@ spoolsRoutes.patch('/:id', async (c) => {
     }
   }
 
+  const nextColorHex = data.color_hex ? normalizeColorHex(data.color_hex) : existing.color_hex;
+  const nextColorName =
+    data.color_name !== undefined
+      ? data.color_name.trim()
+      : existing.color_name.trim() ||
+        resolveOfficialColorName({
+          trayInfoIdx: existing.tray_info_idx,
+          subBrand: data.sub_brand ?? existing.sub_brand,
+          material: data.material ?? existing.material,
+          colorHex: nextColorHex,
+        });
+
   const stmts: D1PreparedStatement[] = [
     c.env.DB.prepare(
       `UPDATE spools
@@ -417,8 +436,8 @@ spoolsRoutes.patch('/:id', async (c) => {
       data.brand ?? existing.brand,
       data.material ?? existing.material,
       data.sub_brand ?? existing.sub_brand,
-      data.color_name ?? existing.color_name,
-      data.color_hex ? normalizeColorHex(data.color_hex) : existing.color_hex,
+      nextColorName,
+      nextColorHex,
       data.diameter_mm ?? existing.diameter_mm,
       data.spool_type ?? existing.spool_type,
       data.tare_weight_g !== undefined ? data.tare_weight_g : existing.tare_weight_g,
