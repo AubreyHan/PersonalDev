@@ -369,6 +369,16 @@ function extractVariantSuffix(variantId?: string | null): string {
 }
 
 /**
+ * 根据 tray_info_idx（如 GFU06 / GFA01）反查官方标准系列名称（fila_type）
+ */
+export function resolveOfficialSubBrand(trayInfoIdx?: string | null): string {
+  const filaId = (trayInfoIdx ?? '').trim().toUpperCase();
+  if (!filaId) return '';
+  const hit = BAMBU_OFFICIAL_COLORS.find(([fid]) => fid === filaId);
+  return hit?.[2] ?? '';
+}
+
+/**
  * 根据 Bambu Studio 官方配色表解析中文颜色名称；
  * 若已有人工/外部指定的非空 colorName，则原样保留。
  */
