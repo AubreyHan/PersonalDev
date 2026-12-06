@@ -62,7 +62,6 @@ function buildSkuKey(sp: Spool, primary: string, secondary: string): string {
     secondary.toLowerCase(),
     rgbHex,
     String(sp.diameter_mm),
-    String(sp.is_official),
   ].join('||');
 }
 
@@ -100,6 +99,9 @@ function aggregateSpoolsToSkuGroups(spools: Spool[]): SpoolSkuGroup[] {
 
     if (!group.colorName && sp.color_name) {
       group.colorName = sp.color_name;
+    }
+    if (sp.is_official === 1) {
+      group.isOfficial = 1;
     }
     group.totalRemainingG += sp.remaining_weight_g;
     group.totalNominalG += nominal;
