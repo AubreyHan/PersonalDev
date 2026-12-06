@@ -162,7 +162,14 @@ describe('Phase 3.2: Print Projects Aggregation, Rename, Merge, Detach & Cover R
       })
     ).json()) as { project_id: number; job_id: number };
 
-    // Merge all 3 projects into one
+    // Before merge/rename, all 3 auto-ingested projects MUST be raw (is_organized = false)
+    const rawListRes = await SELF.fetch('https://example.com/api/projects', { headers: { cookie } });
+    const rawListBody = (await rawListRes.json()) as {
+      projects: Array<{ id: number; is_organized: boolean }>;
+    };
+    expect(rawListBody.projects.every((x) => x.is_organized === false)).toBe(true);
+
+    // Merge all 3 projects into one -> becomes organized (is_organized = true)
     const mergeRes = await SELF.fetch('https://example.com/api/projects/merge', {
       method: 'POST',
       headers: { 'content-type': 'application/json', cookie },
@@ -182,6 +189,7 @@ describe('Phase 3.2: Print Projects Aggregation, Rename, Merge, Detach & Cover R
         id: number;
         name: string;
         cover_thumbnail: string | null;
+        is_organized: boolean;
         job_count: number;
         finished_count: number;
         failed_count: number;
@@ -195,6 +203,7 @@ describe('Phase 3.2: Print Projects Aggregation, Rename, Merge, Detach & Cover R
     const p = listBody.projects[0];
     expect(p.id).toBe(mergedId);
     expect(p.name).toBe('车载支架完整版');
+    expect(p.is_organized).toBe(true);
     expect(p.cover_thumbnail).toBe('data:image/webp;base64,THUMB_PLATE_1');
     expect(p.job_count).toBe(3);
     expect(p.finished_count).toBe(2);
@@ -249,10 +258,35 @@ describe('Phase 3.2: Print Projects Aggregation, Rename, Merge, Detach & Cover R
 
     const detachedProj = (await (
       await SELF.fetch(`https://example.com/api/projects/${detachedProjId}`, { headers: { cookie } })
-    ).json()) as { project: { name: string; cover_thumbnail: string | null; total_used_g: number } };
+    ).json()) as { project: { name: string; is_organized: boolean; cover_thumbnail: string | null; total_used_g: number } };
     expect(detachedProj.project.name).toBe('拆出的首盘');
+    expect(detachedProj.project.is_organized).toBe(true);
     expect(detachedProj.project.total_used_g).toBe(40);
     expect(detachedProj.project.cover_thumbnail).toBe('data:image/webp;base64,THUMB_PLATE_1');
+
+    // Detaching without a custom name creates a raw project (is_organized = false); renaming it promotes to organized (true)
+    const rawDetachRes = await SELF.fetch(`https://example.com/api/jobs/${j3.job_id}/detach`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({}),
+    });
+    expect(rawDetachRes.status).toBe(200);
+    const rawDetachedId = ((await rawDetachRes.json()) as { new_project_id: number }).new_project_id;
+    const rawDetachedDetail = (await (
+      await SELF.fetch(`https://example.com/api/projects/${rawDetachedId}`, { headers: { cookie } })
+    ).json()) as { project: { is_organized: boolean } };
+    expect(rawDetachedDetail.project.is_organized).toBe(false);
+
+    const promoteRes = await SELF.fetch(`https://example.com/api/projects/${rawDetachedId}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ name: '已整理单盘项目' }),
+    });
+    expect(promoteRes.status).toBe(200);
+    const promotedDetail = (await (
+      await SELF.fetch(`https://example.com/api/projects/${rawDetachedId}`, { headers: { cookie } })
+    ).json()) as { project: { is_organized: boolean } };
+    expect(promotedDetail.project.is_organized).toBe(true);
 
     // Detaching the only job of a single-job project into a new project is rejected with 400
     const badDetach = await SELF.fetch(`https://example.com/api/jobs/${j1.job_id}/detach`, {
