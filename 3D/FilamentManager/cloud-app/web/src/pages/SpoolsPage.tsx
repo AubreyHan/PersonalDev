@@ -34,6 +34,101 @@ interface SpoolsPageProps {
   onToast: (msg: string) => void;
 }
 
+interface SpoolSkuGroup {
+  key: string;
+  primary: string;
+  secondary: string;
+  brand: string;
+  colorName: string;
+  colorHex: string;
+  diameterMm: number;
+  isOfficial: number;
+  totalRemainingG: number;
+  totalNominalG: number;
+  inUseCount: number;
+  openedCount: number;
+  unopenedCount: number;
+  hasDriftWarning: boolean;
+  hasVerifyWarning: boolean;
+  hasNegative: boolean;
+  spools: Spool[];
+}
+
+function buildSkuKey(sp: Spool, primary: string, secondary: string): string {
+  const rgbHex = (sp.color_hex || 'CCCCCCFF').slice(0, 6).toUpperCase();
+  return [
+    sp.brand.trim().toLowerCase(),
+    primary.toLowerCase(),
+    secondary.toLowerCase(),
+    rgbHex,
+    String(sp.diameter_mm),
+    String(sp.is_official),
+  ].join('||');
+}
+
+function aggregateSpoolsToSkuGroups(spools: Spool[]): SpoolSkuGroup[] {
+  const statusOrder: Record<string, number> = { in_use: 0, opened: 1, unopened: 2 };
+  const map = new Map<string, SpoolSkuGroup>();
+
+  for (const sp of spools) {
+    const { primary, secondary } = resolveSpoolGroups(sp.material, sp.sub_brand);
+    const key = buildSkuKey(sp, primary, secondary);
+    const nominal = sp.nominal_weight_g > 0 ? sp.nominal_weight_g : 1000;
+    let group = map.get(key);
+    if (!group) {
+      group = {
+        key,
+        primary,
+        secondary,
+        brand: sp.brand,
+        colorName: sp.color_name,
+        colorHex: sp.color_hex,
+        diameterMm: sp.diameter_mm,
+        isOfficial: sp.is_official,
+        totalRemainingG: 0,
+        totalNominalG: 0,
+        inUseCount: 0,
+        openedCount: 0,
+        unopenedCount: 0,
+        hasDriftWarning: false,
+        hasVerifyWarning: false,
+        hasNegative: false,
+        spools: [],
+      };
+      map.set(key, group);
+    }
+
+    if (!group.colorName && sp.color_name) {
+      group.colorName = sp.color_name;
+    }
+    group.totalRemainingG += sp.remaining_weight_g;
+    group.totalNominalG += nominal;
+    if (sp.status === 'in_use') group.inUseCount += 1;
+    else if (sp.status === 'opened') group.openedCount += 1;
+    else if (sp.status === 'unopened') group.unopenedCount += 1;
+    if (sp.weight_drift_warning) group.hasDriftWarning = true;
+    if (sp.weight_needs_verify === 1) group.hasVerifyWarning = true;
+    if (sp.remaining_weight_g < 0) group.hasNegative = true;
+    group.spools.push(sp);
+  }
+
+  return Array.from(map.values())
+    .map((g) => ({
+      ...g,
+      spools: g.spools.sort(
+        (a, b) =>
+          (statusOrder[a.status] ?? 9) - (statusOrder[b.status] ?? 9) ||
+          a.spool_code.localeCompare(b.spool_code),
+      ),
+    }))
+    .sort(
+      (a, b) =>
+        (b.inUseCount > 0 ? 1 : 0) - (a.inUseCount > 0 ? 1 : 0) ||
+        b.spools.length - a.spools.length ||
+        a.spools[0].spool_code.localeCompare(b.spools[0].spool_code),
+    );
+}
+
 export function SpoolsPage({ spools, printers, onRefresh, onToast }: SpoolsPageProps) {
   const [statusFilter, setStatusFilter] = useState<string>('active');
   const [materialFilter, setMaterialFilter] = useState<string>('');
@@ -46,6 +141,7 @@ export function SpoolsPage({ spools, printers, onRefresh, onToast }: SpoolsPageP
   // Modals
   const [createOpen, setCreateOpen] = useState(false);
   const [bindTarget, setBindTarget] = useState<{ printer: Printer; amsName: string; slot: AmsSlot } | null>(null);
+  const [selectedSkuKey, setSelectedSkuKey] = useState<string | null>(null);
   const [detailSpoolId, setDetailSpoolId] = useState<number | null>(null);
 
   // 现有库存页严格排除已物理用完的耗材（status === 'empty' 归档在独立「已用完」页）
@@ -72,9 +168,16 @@ export function SpoolsPage({ spools, printers, onRefresh, onToast }: SpoolsPageP
     });
   }, [activeSpools, statusFilter, materialFilter, search]);
 
-  // 两级分组：一级按大类（PLA / PETG / ABS 等），二级按细分系列（PLA Basic / PLA Matte / PETG HF 等）
+  // 同类型（品牌 + 大类 + 细分系列 + 颜色 + 线径）聚合为 SKU，多卷在主界面仅展示总量，点开查看每卷明细
+  const flatSkuGroups = useMemo(() => aggregateSpoolsToSkuGroups(filteredSpools), [filteredSpools]);
+
+  const selectedSkuGroup = useMemo(
+    () => (selectedSkuKey ? flatSkuGroups.find((g) => g.key === selectedSkuKey) ?? null : null),
+    [flatSkuGroups, selectedSkuKey],
+  );
+
+  // 两级分组：一级按大类（PLA / PETG / ABS 等），二级按细分系列（PLA Basic / PLA Matte / PETG HF 等），系列内按同类型 SKU 聚合
   const groupedSpools = useMemo(() => {
-    const statusOrder: Record<string, number> = { in_use: 0, opened: 1, unopened: 2 };
     const primaryMap = new Map<
       string,
       {
@@ -115,11 +218,7 @@ export function SpoolsPage({ spools, printers, onRefresh, onToast }: SpoolsPageP
           .sort((a, b) => a.secondary.localeCompare(b.secondary, 'zh-CN'))
           .map((sg) => ({
             ...sg,
-            spools: sg.spools.sort(
-              (a, b) =>
-                (statusOrder[a.status] ?? 9) - (statusOrder[b.status] ?? 9) ||
-                a.spool_code.localeCompare(b.spool_code),
-            ),
+            skuGroups: aggregateSpoolsToSkuGroups(sg.spools),
           })),
       }));
   }, [filteredSpools]);
@@ -514,13 +613,21 @@ export function SpoolsPage({ spools, printers, onRefresh, onToast }: SpoolsPageP
 
                           {!isSubCollapsed && (
                             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                              {sub.spools.map((sp) => (
-                                <SpoolInventoryCard
-                                  key={sp.id}
-                                  sp={sp}
-                                  onClick={() => setDetailSpoolId(sp.id)}
-                                />
-                              ))}
+                              {sub.skuGroups.map((sku) =>
+                                sku.spools.length === 1 ? (
+                                  <SpoolInventoryCard
+                                    key={sku.spools[0].id}
+                                    sp={sku.spools[0]}
+                                    onClick={() => setDetailSpoolId(sku.spools[0].id)}
+                                  />
+                                ) : (
+                                  <SpoolSkuSummaryCard
+                                    key={sku.key}
+                                    group={sku}
+                                    onClick={() => setSelectedSkuKey(sku.key)}
+                                  />
+                                ),
+                              )}
                             </div>
                           )}
                         </div>
@@ -534,11 +641,89 @@ export function SpoolsPage({ spools, printers, onRefresh, onToast }: SpoolsPageP
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          {filteredSpools.map((sp) => (
-            <SpoolInventoryCard key={sp.id} sp={sp} onClick={() => setDetailSpoolId(sp.id)} />
-          ))}
+          {flatSkuGroups.map((sku) =>
+            sku.spools.length === 1 ? (
+              <SpoolInventoryCard
+                key={sku.spools[0].id}
+                sp={sku.spools[0]}
+                onClick={() => setDetailSpoolId(sku.spools[0].id)}
+              />
+            ) : (
+              <SpoolSkuSummaryCard
+                key={sku.key}
+                group={sku}
+                onClick={() => setSelectedSkuKey(sku.key)}
+              />
+            ),
+          )}
         </div>
       )}
+
+      {/* 弹窗 0：同类型多卷耗材明细弹窗（主界面仅展示总量，点开查看并管理每一卷） */}
+      <Modal
+        open={selectedSkuGroup !== null}
+        title={
+          selectedSkuGroup
+            ? `${selectedSkuGroup.brand} ${selectedSkuGroup.secondary} · ${
+                selectedSkuGroup.colorName || `#${selectedSkuGroup.colorHex.slice(0, 6)}`
+              }（共 ${selectedSkuGroup.spools.length} 卷）`
+            : '同类型耗材明细'
+        }
+        onClose={() => setSelectedSkuKey(null)}
+        maxWidth="max-w-2xl"
+      >
+        {selectedSkuGroup && (
+          <div className="space-y-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 px-3.5 py-2.5">
+              <div className="flex items-center gap-2.5">
+                <SpoolSwatch
+                  colorHex={selectedSkuGroup.colorHex}
+                  percent={
+                    selectedSkuGroup.totalNominalG > 0
+                      ? (selectedSkuGroup.totalRemainingG / selectedSkuGroup.totalNominalG) * 100
+                      : 0
+                  }
+                  isNegative={selectedSkuGroup.totalRemainingG < 0}
+                  size="sm"
+                />
+                <div>
+                  <div className="font-semibold text-slate-900">
+                    总计余量 {formatWeightKgOrG(selectedSkuGroup.totalRemainingG)}
+                    <span className="ml-1 font-normal text-slate-400">
+                      / {formatWeightKgOrG(selectedSkuGroup.totalNominalG)}
+                    </span>
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-slate-500">
+                    {[
+                      selectedSkuGroup.inUseCount > 0 ? `${selectedSkuGroup.inUseCount} 卷使用中` : '',
+                      selectedSkuGroup.openedCount > 0 ? `${selectedSkuGroup.openedCount} 卷已拆封` : '',
+                      selectedSkuGroup.unopenedCount > 0
+                        ? `${selectedSkuGroup.unopenedCount} 卷未拆封`
+                        : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}{' '}
+                    · 点击下方任意一卷查看/校准详情
+                  </div>
+                </div>
+              </div>
+              <span className="rounded-lg bg-slate-900 px-2.5 py-1 font-mono font-bold text-white">
+                {selectedSkuGroup.spools.length} 卷
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              {selectedSkuGroup.spools.map((sp) => (
+                <SpoolInventoryCard
+                  key={sp.id}
+                  sp={sp}
+                  onClick={() => setDetailSpoolId(sp.id)}
+                />
+              ))}
+            </div>
+          </div>
+        )}
+      </Modal>
 
       {/* 弹窗 1：手工录入非拓竹耗材 */}
       <CreateSpoolModal
