@@ -126,6 +126,18 @@ export function SpoolDetailModal({
     }
   }
 
+  async function handleDismissRunout() {
+    if (!spool) return;
+    setBusy(true);
+    try {
+      await api.spools.update(spool.id, { dismiss_runout: true });
+      await reloadDetail();
+      await onMutated(`已忽略 ${spool.spool_code} 的断料标记，保留当前余量与历史台账`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleAlignAms() {
     if (!spool) return;
     setBusy(true);
@@ -213,6 +225,36 @@ export function SpoolDetailModal({
             </div>
             <StatusBadge status={spool.status} />
           </div>
+
+          {/* 方案 A：打印机报断料/用完后的待确认卡片（防卡料剪断误清零） */}
+          {spool.status !== 'empty' && spool.runout_confirmed === 1 && (
+            <div className="space-y-2 rounded-xl border border-rose-200 bg-rose-50/90 p-3.5 text-rose-900">
+              <div className="font-semibold">
+                打印机已于 {formatDateTime(spool.runout_confirmed_at)} 上报该卷断料/用完（待确认）
+              </div>
+              <p className="text-[11px] leading-relaxed text-rose-800/90">
+                系统已照常记录本截实际消耗，尚未自动清零。若整卷确实物理用尽，请点确认归零并回溯初始容量；若仅为卡料剪断，点「剪断误报」或重新理顺装回 AMS 将自动清除此标记，台账不受影响。
+              </p>
+              <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={handleReconcileEmpty}
+                  className="rounded-lg bg-rose-600 px-3 py-1.5 font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
+                >
+                  确认物理用完（归零并回溯纠偏）
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={handleDismissRunout}
+                  className="rounded-lg border border-rose-200 bg-white px-3 py-1.5 font-medium text-rose-700 hover:bg-rose-100/60 disabled:opacity-50"
+                >
+                  卡料剪断 / 非用完（忽略）
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* 称重校准与 AMS 对齐 */}
           <div className="space-y-2.5 rounded-xl border border-slate-200 p-3.5">

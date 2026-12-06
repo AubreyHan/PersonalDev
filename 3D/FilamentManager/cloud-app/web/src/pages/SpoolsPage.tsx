@@ -51,6 +51,7 @@ interface SpoolSkuGroup {
   hasDriftWarning: boolean;
   hasVerifyWarning: boolean;
   hasNegative: boolean;
+  hasPendingRunout: boolean;
   spools: Spool[];
 }
 
@@ -92,6 +93,7 @@ function aggregateSpoolsToSkuGroups(spools: Spool[]): SpoolSkuGroup[] {
         hasDriftWarning: false,
         hasVerifyWarning: false,
         hasNegative: false,
+        hasPendingRunout: false,
         spools: [],
       };
       map.set(key, group);
@@ -111,6 +113,7 @@ function aggregateSpoolsToSkuGroups(spools: Spool[]): SpoolSkuGroup[] {
     if (sp.weight_drift_warning) group.hasDriftWarning = true;
     if (sp.weight_needs_verify === 1) group.hasVerifyWarning = true;
     if (sp.remaining_weight_g < 0) group.hasNegative = true;
+    if (sp.runout_confirmed === 1) group.hasPendingRunout = true;
     group.spools.push(sp);
   }
 
@@ -145,9 +148,49 @@ export function SpoolsPage({ spools, printers, onRefresh, onToast }: SpoolsPageP
   const [bindTarget, setBindTarget] = useState<{ printer: Printer; amsName: string; slot: AmsSlot } | null>(null);
   const [selectedSkuKey, setSelectedSkuKey] = useState<string | null>(null);
   const [detailSpoolId, setDetailSpoolId] = useState<number | null>(null);
+  const [runoutActionId, setRunoutActionId] = useState<number | null>(null);
 
   // 现有库存页严格排除已物理用完的耗材（status === 'empty' 归档在独立「已用完」页）
   const activeSpools = useMemo(() => spools.filter((s) => s.status !== 'empty'), [spools]);
+  const pendingRunoutSpools = useMemo(
+    () => activeSpools.filter((s) => s.runout_confirmed === 1),
+    [activeSpools],
+  );
+
+  async function handleQuickConfirmRunout(sp: Spool) {
+    if (
+      !window.confirm(
+        `确认 ${sp.spool_code}（${sp.brand} ${sp.sub_brand || sp.material}）已物理用完？\n系统将把余量置零、移入「已用完」页面，并将初始容量回溯为累计消耗总量。`,
+      )
+    ) {
+      return;
+    }
+    setRunoutActionId(sp.id);
+    try {
+      const res = await api.spools.reconcileEmpty(sp.id);
+      await onRefresh();
+      onToast(
+        `已确认 ${sp.spool_code} 用完并回溯纠偏：初始容量 ${res.old_initial_weight_g}g → ${res.new_initial_weight_g}g`,
+      );
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '归零纠偏失败');
+    } finally {
+      setRunoutActionId(null);
+    }
+  }
+
+  async function handleQuickDismissRunout(sp: Spool) {
+    setRunoutActionId(sp.id);
+    try {
+      await api.spools.update(sp.id, { dismiss_runout: true });
+      await onRefresh();
+      onToast(`已忽略 ${sp.spool_code} 的断料标记（卡料剪断/误报）`);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '操作失败');
+    } finally {
+      setRunoutActionId(null);
+    }
+  }
 
   const materials = useMemo(() => {
     const set = new Set<string>();
@@ -455,6 +498,59 @@ export function SpoolsPage({ spools, printers, onRefresh, onToast }: SpoolsPageP
           </div>
         )}
       </div>
+
+      {/* 待确认用完提醒条（方案 A：打印机报断料不自动清零，防止卡料剪断误报） */}
+      {pendingRunoutSpools.length > 0 && (
+        <div className="space-y-2 rounded-2xl border border-rose-200 bg-rose-50/90 p-3.5 shadow-xs">
+          <div className="flex items-center gap-1.5 text-xs font-bold text-rose-800">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            打印机已报以下 {pendingRunoutSpools.length} 卷耗材断料/用完，请确认是否物理耗尽（卡料剪断重装回 AMS 会自动清除）
+          </div>
+          <div className="space-y-2">
+            {pendingRunoutSpools.map((sp) => (
+              <div
+                key={sp.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white px-3 py-2 text-xs ring-1 ring-rose-100"
+              >
+                <button
+                  type="button"
+                  onClick={() => setDetailSpoolId(sp.id)}
+                  className="flex min-w-0 items-center gap-2 text-left"
+                >
+                  <SpoolSwatch colorHex={sp.color_hex} percent={100} size="sm" />
+                  <div className="min-w-0">
+                    <div className="truncate font-semibold text-slate-900">
+                      {sp.spool_code} · {sp.brand} {sp.sub_brand || sp.material}
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      当前账面余量 {Math.round(sp.remaining_weight_g)}g · 断料上报于{' '}
+                      {formatDateTime(sp.runout_confirmed_at)}
+                    </div>
+                  </div>
+                </button>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={runoutActionId === sp.id}
+                    onClick={() => void handleQuickConfirmRunout(sp)}
+                    className="rounded-lg bg-rose-600 px-2.5 py-1 font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
+                  >
+                    确认用完并纠偏
+                  </button>
+                  <button
+                    type="button"
+                    disabled={runoutActionId === sp.id}
+                    onClick={() => void handleQuickDismissRunout(sp)}
+                    className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+                  >
+                    剪断误报
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* 筛选栏 + 录入按钮 */}
       <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
@@ -1224,7 +1320,12 @@ function SpoolInventoryCard({ sp, onClick }: { sp: Spool; onClick: () => void })
         </div>
       </div>
 
-      {(sp.weight_drift_warning || sp.weight_needs_verify === 1) && (
+      {sp.runout_confirmed === 1 && sp.status !== 'empty' ? (
+        <div className="mt-2.5 flex items-center gap-1.5 rounded-lg bg-rose-50 px-2.5 py-1 text-[11px] font-medium text-rose-700 ring-1 ring-rose-200/70">
+          <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+          打印机已报断料：点此确认物理用完归零，或标记剪断误报
+        </div>
+      ) : (sp.weight_drift_warning || sp.weight_needs_verify === 1) && (
         <div className="mt-2.5 flex items-center gap-1.5 rounded-lg bg-amber-50 px-2.5 py-1 text-[11px] text-amber-800">
           <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
           {sp.weight_drift_warning
@@ -1340,7 +1441,12 @@ function SpoolSkuSummaryCard({
         </div>
       </div>
 
-      {(group.hasDriftWarning || group.hasVerifyWarning || group.hasNegative) && (
+      {group.hasPendingRunout ? (
+        <div className="mt-2.5 flex items-center gap-1.5 rounded-lg bg-rose-50 px-2.5 py-1 text-[11px] font-medium text-rose-700 ring-1 ring-rose-200/70">
+          <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+          含打印机已报断料/待确认线轴，点击展开处理
+        </div>
+      ) : (group.hasDriftWarning || group.hasVerifyWarning || group.hasNegative) && (
         <div className="mt-2.5 flex items-center gap-1.5 rounded-lg bg-amber-50 px-2.5 py-1 text-[11px] text-amber-800">
           <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
           {group.hasDriftWarning

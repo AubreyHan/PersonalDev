@@ -47,6 +47,7 @@ const patchSpoolSchema = z.object({
   remaining_weight_g: z.number().optional(),
   align_with_ams: z.boolean().optional(),
   confirm_weight: z.boolean().optional(),
+  dismiss_runout: z.boolean().optional(),
   status: z.enum(['unopened', 'opened', 'empty']).optional(),
   nozzle_temp_min: z.number().int().min(0).max(500).nullable().optional(),
   nozzle_temp_max: z.number().int().min(0).max(500).nullable().optional(),
@@ -426,12 +427,16 @@ spoolsRoutes.patch('/:id', async (c) => {
           colorHex: nextColorHex,
         });
 
+  const nextRunoutConfirmed = data.dismiss_runout ? 0 : existing.runout_confirmed;
+  const nextRunoutConfirmedAt = data.dismiss_runout ? null : existing.runout_confirmed_at;
+
   const stmts: D1PreparedStatement[] = [
     c.env.DB.prepare(
       `UPDATE spools
        SET brand = ?, material = ?, sub_brand = ?, color_name = ?, color_hex = ?,
            diameter_mm = ?, spool_type = ?, tare_weight_g = ?,
            initial_weight_g = ?, weight_needs_verify = ?,
+           runout_confirmed = ?, runout_confirmed_at = ?,
            status = ?, loc_printer_id = ?, loc_ams_id = ?, loc_printer = ?, loc_ams = ?, loc_slot = ?,
            nozzle_temp_min = ?, nozzle_temp_max = ?, bed_temp = ?, drying_temp = ?, drying_time_h = ?,
            price = ?, purchased_at = ?, notes = ?,
@@ -448,6 +453,8 @@ spoolsRoutes.patch('/:id', async (c) => {
       data.tare_weight_g !== undefined ? data.tare_weight_g : existing.tare_weight_g,
       nextInitial,
       nextWeightNeedsVerify,
+      nextRunoutConfirmed,
+      nextRunoutConfirmedAt,
       nextStatus,
       nextLocPrinterId,
       nextLocAmsId,
