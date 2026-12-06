@@ -752,6 +752,8 @@ export async function syncAmsSnapshot(db: D1Database, payload: AmsSnapshotPayloa
                        drying_temp = COALESCE(drying_temp, ?),
                        drying_time_h = COALESCE(drying_time_h, ?),
                        status = 'in_use',
+                       runout_confirmed = CASE WHEN loc_printer_id IS NULL THEN 0 ELSE runout_confirmed END,
+                       runout_confirmed_at = CASE WHEN loc_printer_id IS NULL THEN NULL ELSE runout_confirmed_at END,
                        loc_printer_id = ?, loc_ams_id = ?,
                        loc_printer = ?, loc_ams = ?, loc_slot = ?,
                        ams_remain_pct = COALESCE(?, ams_remain_pct),
@@ -791,6 +793,8 @@ export async function syncAmsSnapshot(db: D1Database, payload: AmsSnapshotPayloa
                 .prepare(
                   `UPDATE spools
                    SET status = 'in_use',
+                       runout_confirmed = CASE WHEN loc_printer_id IS NULL THEN 0 ELSE runout_confirmed END,
+                       runout_confirmed_at = CASE WHEN loc_printer_id IS NULL THEN NULL ELSE runout_confirmed_at END,
                        loc_printer_id = ?, loc_ams_id = ?,
                        loc_printer = ?, loc_ams = ?, loc_slot = ?,
                        ams_remain_pct = COALESCE(?, ams_remain_pct),

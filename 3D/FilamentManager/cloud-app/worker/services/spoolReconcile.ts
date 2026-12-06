@@ -263,10 +263,13 @@ export async function reconcileSpoolRunout(
 
 /**
  * 处理打印机上报的真实断料/用完事件（唯一可置 runout_confirmed = 1 的权威入口）：
- * 1) 先标记 spools.runout_confirmed = 1；
- * 2) 若附带了换盘当下由 G-code 精确算出的半盘消耗 consumed_g_before_runout（> 0），
- *    先幂等写入 spool_weight_logs(reason='print_job')，使累计消耗 a 当场完整；
- * 3) 立刻执行终盘归零纠偏（initial_weight_g = a，remaining_weight_g = 0，status = 'empty'）。
+ * 【方案 A · 防卡料剪断误清零】：
+ * 1) 标记 spools.runout_confirmed = 1（进入「打印机已报用完 · 待人工确认」状态），绝不自动清零或改写历史初始容量；
+ * 2) 若附带了换盘当下由 G-code 精确算出的本截消耗 consumed_g_before_runout（> 0），
+ *    照常幂等扣除写入 spool_weight_logs(reason='print_job')，保证实际打印用量准确记账；
+ * 3) 用户确认物理用尽后在前端一键调用 /reconcile-empty 完成归零与回溯纠偏；
+ *    若仅为卡料剪断，重新装回 AMS 或点击「非用完/忽略」即自动清除断料标记，历史台账毫发无损。
+ *    （特例：若该卷已被人工确认标为 empty 后又滞后到达预结算克数，则自动同步二次回溯保持 0g 一致）
  */
 export async function handleFilamentRunoutEvent(
   db: D1Database,
@@ -312,6 +315,27 @@ export async function handleFilamentRunoutEvent(
     };
   }
 
+  const spoolRow = await db
+    .prepare(
+      `SELECT id, spool_code, initial_weight_g, remaining_weight_g, status
+       FROM spools WHERE id = ?`,
+    )
+    .bind(spoolId)
+    .first<{
+      id: number;
+      spool_code: string;
+      initial_weight_g: number;
+      remaining_weight_g: number;
+      status: string;
+    }>();
+
+  if (!spoolRow) {
+    return {
+      status: 200 as const,
+      body: { ok: true, matched: false, message: 'Spool not found' },
+    };
+  }
+
   const now = new Date().toISOString();
   const preStmts: D1PreparedStatement[] = [
     db
@@ -325,13 +349,14 @@ export async function handleFilamentRunoutEvent(
       .bind(now, now, spoolId),
   ];
 
-  // 若边缘端在换盘当下已按 G-code 逐层算出本半盘精确克数，先幂等入账再纠偏
+  // 若边缘端在断料当下已按 G-code 逐层算出本截精确克数，照常幂等入账扣减
   const consumedBefore =
     typeof payload.consumed_g_before_runout === 'number' && payload.consumed_g_before_runout > 0
       ? round2(payload.consumed_g_before_runout)
       : 0;
   const dedupKey = payload.runout_dedup_key?.trim() || null;
   let preSettledInserted = false;
+  let nextRemaining = spoolRow.remaining_weight_g;
 
   if (consumedBefore > 0) {
     let alreadyLogged = false;
@@ -343,21 +368,17 @@ export async function handleFilamentRunoutEvent(
       alreadyLogged = Boolean(existingLog);
     }
     if (!alreadyLogged) {
-      const spoolRow = await db
-        .prepare('SELECT remaining_weight_g FROM spools WHERE id = ?')
-        .bind(spoolId)
-        .first<{ remaining_weight_g: number }>();
-      const afterWeight = round2((spoolRow?.remaining_weight_g ?? 0) - consumedBefore);
+      nextRemaining = round2(spoolRow.remaining_weight_g - consumedBefore);
       preStmts.push(
         db
           .prepare('UPDATE spools SET remaining_weight_g = ?, updated_at = ? WHERE id = ?')
-          .bind(afterWeight, now, spoolId),
+          .bind(nextRemaining, now, spoolId),
         db
           .prepare(
             `INSERT INTO spool_weight_logs (spool_id, delta_g, after_weight_g, reason, runout_dedup_key, created_at)
              VALUES (?, ?, ?, 'print_job', ?, ?)`,
           )
-          .bind(spoolId, -consumedBefore, afterWeight, dedupKey, now),
+          .bind(spoolId, -consumedBefore, nextRemaining, dedupKey, now),
       );
       preSettledInserted = true;
     }
@@ -365,13 +386,35 @@ export async function handleFilamentRunoutEvent(
 
   await db.batch(preStmts);
 
-  const res = await reconcileSpoolRunout(db, spoolId, {
-    markEmpty: true,
-    force: preSettledInserted,
-    requireRunoutConfirmed: true,
-  });
+  // 若此前已被人工确认归档为 empty，且新补记了预结算消耗，自动同步二次回溯保持 0g 一致
+  if (spoolRow.status === 'empty' && preSettledInserted) {
+    const res = await reconcileSpoolRunout(db, spoolId, {
+      markEmpty: true,
+      force: true,
+      requireRunoutConfirmed: true,
+    });
+    return {
+      status: res.status,
+      body: {
+        matched: true,
+        pending_confirmation: false,
+        pre_settled_g: consumedBefore,
+        ...res.body,
+      },
+    };
+  }
+
   return {
-    status: res.status,
-    body: { matched: true, pre_settled_g: preSettledInserted ? consumedBefore : 0, ...res.body },
+    status: 200 as const,
+    body: {
+      ok: true,
+      matched: true,
+      pending_confirmation: spoolRow.status !== 'empty',
+      runout_confirmed: 1,
+      spool_id: spoolRow.id,
+      spool_code: spoolRow.spool_code,
+      pre_settled_g: preSettledInserted ? consumedBefore : 0,
+      remaining_weight_g: nextRemaining,
+    },
   };
 }

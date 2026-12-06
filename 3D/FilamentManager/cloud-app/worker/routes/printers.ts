@@ -335,6 +335,8 @@ printersRoutes.post('/:id/slots/:amsId/:slotId/bind', async (c) => {
     c.env.DB.prepare(
       `UPDATE spools
        SET status = 'in_use',
+           runout_confirmed = 0,
+           runout_confirmed_at = NULL,
            loc_printer_id = ?, loc_ams_id = ?,
            loc_printer = ?, loc_ams = ?, loc_slot = ?,
            opened_at = ?, updated_at = ?
