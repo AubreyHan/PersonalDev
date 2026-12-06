@@ -10,6 +10,7 @@ interface ProjectRow {
   id: number;
   name: string;
   cover_thumbnail: string | null;
+  is_organized: number;
   deleted_at: string | null;
   created_at: string;
   updated_at: string;
@@ -233,6 +234,7 @@ export async function listProjects(db: D1Database, options?: { trashed?: boolean
       id: proj.id,
       name: proj.name,
       cover_thumbnail: proj.cover_thumbnail,
+      is_organized: proj.is_organized === 1,
       job_count: jobs.length,
       finished_count: finishedCount,
       failed_count: failedCount,
@@ -340,6 +342,7 @@ export async function getProjectDetail(db: D1Database, projectId: number) {
     id: proj.id,
     name: proj.name,
     cover_thumbnail: proj.cover_thumbnail,
+    is_organized: proj.is_organized === 1,
     job_count: jobs.length,
     finished_count: finishedCount,
     failed_count: jobs.length - finishedCount,
@@ -462,7 +465,7 @@ export async function mergeProjects(db: D1Database, projectIds: number[], target
 
   const stmts: D1PreparedStatement[] = [
     db
-      .prepare('UPDATE print_projects SET name = ?, updated_at = ? WHERE id = ?')
+      .prepare('UPDATE print_projects SET name = ?, is_organized = 1, updated_at = ? WHERE id = ?')
       .bind(targetName, now, targetProjectId),
   ];
 
@@ -529,10 +532,12 @@ export async function detachJob(
       return { status: 404 as const, body: { error: 'Target project not found' } };
     }
     newProjectId = options.targetProjectId;
-    await db
-      .prepare('UPDATE print_jobs SET project_id = ? WHERE id = ?')
-      .bind(newProjectId, jobId)
-      .run();
+    await db.batch([
+      db.prepare('UPDATE print_jobs SET project_id = ? WHERE id = ?').bind(newProjectId, jobId),
+      db
+        .prepare('UPDATE print_projects SET is_organized = 1, updated_at = ? WHERE id = ?')
+        .bind(now, newProjectId),
+    ]);
   } else {
     if (siblingCount <= 1) {
       return {
@@ -540,14 +545,15 @@ export async function detachJob(
         body: { error: 'Cannot detach the only job of a project into a new project' },
       };
     }
-    const projName =
-      options.newProjectName?.trim() || cleanProjectName(job.plate_name, job.gcode_file);
+    const customName = options.newProjectName?.trim();
+    const projName = customName || cleanProjectName(job.plate_name, job.gcode_file);
+    const isOrganized = customName ? 1 : 0;
     const createdProj = await db
       .prepare(
-        `INSERT INTO print_projects (name, cover_thumbnail, created_at, updated_at)
-         VALUES (?, ?, ?, ?)`,
+        `INSERT INTO print_projects (name, cover_thumbnail, is_organized, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?)`,
       )
-      .bind(projName, job.thumbnail ?? null, now, now)
+      .bind(projName, job.thumbnail ?? null, isOrganized, now, now)
       .run();
     newProjectId = Number(createdProj.meta.last_row_id);
     await db

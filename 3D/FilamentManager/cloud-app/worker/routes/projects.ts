@@ -99,11 +99,13 @@ projectsRoutes.patch('/:id', async (c) => {
   }
 
   const now = new Date().toISOString();
-  await c.env.DB.prepare('UPDATE print_projects SET name = ?, updated_at = ? WHERE id = ?')
+  await c.env.DB.prepare(
+    'UPDATE print_projects SET name = ?, is_organized = 1, updated_at = ? WHERE id = ?',
+  )
     .bind(parsed.data.name, now, id)
     .run();
 
-  return c.json({ ok: true, id, name: parsed.data.name });
+  return c.json({ ok: true, id, name: parsed.data.name, is_organized: true });
 });
 
 projectsRoutes.delete('/:id', async (c) => {
