@@ -109,7 +109,7 @@ describe('Spool Negative Weight & Back-Propagation Reconcile Engine', () => {
       .first<{ id: number; initial_weight_g: number; remaining_weight_g: number }>();
     expect(before?.remaining_weight_g).toBe(30);
 
-    // Printer reports filament runout via /api/ingest/filament-runout
+    // Printer reports filament runout -> Option A: marks runout_confirmed=1 (pending confirmation), NEVER auto-zeros!
     const runoutRes = await postIngest('/filament-runout', {
       printer_serial: PRINTER_SERIAL,
       tray_uuid: UUID_A,
@@ -121,13 +121,41 @@ describe('Spool Negative Weight & Back-Propagation Reconcile Engine', () => {
     expect(runoutRes.status).toBe(200);
     const runoutBody = (await runoutRes.json()) as {
       ok: boolean;
+      pending_confirmation: boolean;
+      runout_confirmed: number;
+      remaining_weight_g: number;
+    };
+    expect(runoutBody.pending_confirmation).toBe(true);
+    expect(runoutBody.runout_confirmed).toBe(1);
+    expect(runoutBody.remaining_weight_g).toBe(30);
+
+    // Spool MUST still be in_use / 30g until user confirms physical runout
+    const pendingState = await env.DB
+      .prepare('SELECT status, initial_weight_g, remaining_weight_g, runout_confirmed FROM spools WHERE id = ?')
+      .bind(before!.id)
+      .first<Record<string, unknown>>();
+    expect(pendingState).toEqual({
+      status: 'in_use',
+      initial_weight_g: 250,
+      remaining_weight_g: 30,
+      runout_confirmed: 1,
+    });
+
+    // User confirms physical runout in PWA -> now zeros to 0g and back-propagates initial_weight_g = a = 220g!
+    const confirmRes = await SELF.fetch(`https://example.com/api/spools/${before!.id}/reconcile-empty`, {
+      method: 'POST',
+      headers: { cookie },
+    });
+    expect(confirmRes.status).toBe(200);
+    const confirmBody = (await confirmRes.json()) as {
+      ok: boolean;
       new_initial_weight_g: number;
       new_remaining_weight_g: number;
       reconcile_delta_g: number;
     };
-    expect(runoutBody.new_initial_weight_g).toBe(220);
-    expect(runoutBody.new_remaining_weight_g).toBe(0);
-    expect(runoutBody.reconcile_delta_g).toBe(-30);
+    expect(confirmBody.new_initial_weight_g).toBe(220);
+    expect(confirmBody.new_remaining_weight_g).toBe(0);
+    expect(confirmBody.reconcile_delta_g).toBe(-30);
 
     // Spool is now empty, 0g, initial_weight_g corrected to 220g
     const after = await env.DB
@@ -154,10 +182,10 @@ describe('Spool Negative Weight & Back-Propagation Reconcile Engine', () => {
       { reason: 'reconcile_empty', delta_g: -30, after_weight_g: 0 },
     ]);
 
-    // Repeat runout call is strictly idempotent
-    const repeatRes = await postIngest('/filament-runout', {
-      printer_serial: PRINTER_SERIAL,
-      tray_uuid: UUID_A,
+    // Repeat reconcile-empty call is strictly idempotent
+    const repeatRes = await SELF.fetch(`https://example.com/api/spools/${before!.id}/reconcile-empty`, {
+      method: 'POST',
+      headers: { cookie },
     });
     const repeatBody = (await repeatRes.json()) as { already_reconciled: boolean };
     expect(repeatBody.already_reconciled).toBe(true);
@@ -231,13 +259,20 @@ describe('Spool Negative Weight & Back-Propagation Reconcile Engine', () => {
     });
     expect(blockedPatch.status).toBe(400);
 
-    // Printer reports real runout -> sets runout_confirmed = 1 and reconciles initial_weight_g = a = 1030g
-    const recRes = await postIngest('/filament-runout', {
+    // Printer reports real runout -> unlocks runout_confirmed = 1 (pending confirmation)
+    const runoutEvt = await postIngest('/filament-runout', {
       printer_serial: PRINTER_SERIAL,
       tray_uuid: UUID_B,
       ams_id: 'AMS-33',
       slot_id: '2',
       hms_code: '07008011',
+    });
+    expect(runoutEvt.status).toBe(200);
+
+    // User confirms physical runout -> reconciles initial_weight_g = a = 1030g
+    const recRes = await SELF.fetch(`https://example.com/api/spools/${sp!.id}/reconcile-empty`, {
+      method: 'POST',
+      headers: { cookie },
     });
     expect(recRes.status).toBe(200);
     const recBody = (await recRes.json()) as {
@@ -353,7 +388,7 @@ describe('Spool Negative Weight & Back-Propagation Reconcile Engine', () => {
       });
     }
 
-    // 5. Rule 4: Physical runout -> penetrates through ams_init_sync and reconciles initial_weight_g to 30+200+260 = 490g!
+    // 5. Rule 4: Printer reports runout -> user confirms -> penetrates through ams_init_sync and reconciles initial_weight_g to 30+200+260 = 490g!
     const runoutRes = await postIngest('/filament-runout', {
       printer_serial: PRINTER_SERIAL,
       tray_uuid: UUID_A,
@@ -362,6 +397,11 @@ describe('Spool Negative Weight & Back-Propagation Reconcile Engine', () => {
       hms_code: '07008011',
     });
     expect(runoutRes.status).toBe(200);
+    const confirmMidRes = await SELF.fetch(`https://example.com/api/spools/${spMid!.id}/reconcile-empty`, {
+      method: 'POST',
+      headers: { cookie },
+    });
+    expect(confirmMidRes.status).toBe(200);
 
     const spEnd = await env.DB
       .prepare('SELECT status, nominal_weight_g, initial_weight_g, remaining_weight_g FROM spools WHERE id = ?')
@@ -421,13 +461,21 @@ describe('Spool Negative Weight & Back-Propagation Reconcile Engine', () => {
       usages: [{ ams_id: 'AMS-33', slot_id: '1', tray_uuid: UUID_A, material: 'PLA Matte', color_hex: '0078BFFF', planned_g: 1.63 }],
     });
 
-    // 2. Spool runs out mid-print during a 130g print BEFORE print-job finishes
+    // 2. Spool runs out mid-print during a 130g print and user confirms empty BEFORE print-job finishes
     await postIngest('/filament-runout', {
       printer_serial: PRINTER_SERIAL,
       tray_uuid: UUID_A,
       ams_id: 'AMS-33',
       slot_id: '1',
       hms_code: '07008011',
+    });
+    const spBeforeConfirm = await env.DB
+      .prepare('SELECT id FROM spools WHERE tray_uuid = ?')
+      .bind(UUID_A)
+      .first<{ id: number }>();
+    await SELF.fetch(`https://example.com/api/spools/${spBeforeConfirm!.id}/reconcile-empty`, {
+      method: 'POST',
+      headers: { cookie },
     });
 
     const spMidRunout = await env.DB
@@ -540,6 +588,7 @@ describe('Spool Negative Weight & Back-Propagation Reconcile Engine', () => {
     });
 
     // Mid-print runout arrives IMMEDIATELY with G-code exact consumed_g_before_runout = 130.42g
+    // Option A: deducts 130.42g immediately and marks runout_confirmed=1 (pending), without auto-zeroing!
     const runoutKey = `${PRINTER_SERIAL}:big-subtask:runout:${UUID_A}`;
     const runoutRes = await postIngest('/filament-runout', {
       printer_serial: PRINTER_SERIAL,
@@ -552,15 +601,16 @@ describe('Spool Negative Weight & Back-Propagation Reconcile Engine', () => {
     });
     expect(runoutRes.status).toBe(200);
     const runoutBody = (await runoutRes.json()) as {
-      new_initial_weight_g: number;
-      new_remaining_weight_g: number;
+      pending_confirmation: boolean;
       pre_settled_g: number;
+      remaining_weight_g: number;
+      spool_id: number;
     };
+    expect(runoutBody.pending_confirmation).toBe(true);
     expect(runoutBody.pre_settled_g).toBe(130.42);
-    expect(runoutBody.new_initial_weight_g).toBe(132.05);
-    expect(runoutBody.new_remaining_weight_g).toBe(0);
+    expect(runoutBody.remaining_weight_g).toBe(867.95); // 1000 - 1.63 - 130.42
 
-    // Duplicate runout delivery with same runout_dedup_key MUST remain idempotent (still 132.05g)
+    // Duplicate runout delivery with same runout_dedup_key MUST remain idempotent (still 867.95g)
     const dupRunout = await postIngest('/filament-runout', {
       printer_serial: PRINTER_SERIAL,
       tray_uuid: UUID_A,
@@ -571,6 +621,13 @@ describe('Spool Negative Weight & Back-Propagation Reconcile Engine', () => {
       runout_dedup_key: runoutKey,
     });
     expect(dupRunout.status).toBe(200);
+
+    // User confirms physical runout in PWA -> immediately reconciles initial_weight_g = 1.63 + 130.42 = 132.05g!
+    const confirmS5 = await SELF.fetch(`https://example.com/api/spools/${runoutBody.spool_id}/reconcile-empty`, {
+      method: 'POST',
+      headers: { cookie },
+    });
+    expect(confirmS5.status).toBe(200);
 
     const spAImmediate = await env.DB
       .prepare('SELECT id, status, runout_confirmed, initial_weight_g, remaining_weight_g FROM spools WHERE tray_uuid = ?')
@@ -645,5 +702,132 @@ describe('Spool Negative Weight & Back-Propagation Reconcile Engine', () => {
     });
     const projBody = (await projRes.json()) as { project: { total_used_g: number } };
     expect(projBody.project.total_used_g).toBe(200);
+  });
+
+  it('Scenario 6: cut/jammed filament tail runout does NOT auto-zero, preserves ledger, and auto-clears runout flag when untangled spool is reloaded into AMS (or manually dismissed)', async () => {
+    // 1. Brand-new 1000g spool prints 100g -> 900g remaining
+    await postIngest('/ams-snapshot', {
+      printer_serial: PRINTER_SERIAL,
+      printer_name: 'P3C',
+      ams_units: [{ ams_id: 'AMS-33', slot_count: 7 }],
+      slots: [
+        {
+          ams_id: 'AMS-33',
+          slot_id: '1',
+          is_empty: false,
+          tray_uuid: UUID_A,
+          material: 'PLA',
+          sub_brand: 'PLA Matte',
+          color_hex: '0078BFFF',
+          tray_weight_g: 1000,
+          remain_pct: 100,
+        },
+      ],
+    });
+    const sp = await env.DB
+      .prepare('SELECT id FROM spools WHERE tray_uuid = ?')
+      .bind(UUID_A)
+      .first<{ id: number }>();
+    await SELF.fetch(`https://example.com/api/spools/${sp!.id}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ confirm_weight: true }),
+    });
+    await postIngest('/print-job', {
+      printer_serial: PRINTER_SERIAL,
+      dedup_key: 'cut-job-1',
+      plate_name: 'Before_Jam',
+      status: 'finished',
+      progress_pct: 100,
+      duration_sec: 1200,
+      usage_source: '3mf',
+      finished_at: '2026-12-06T01:00:00Z',
+      usages: [{ ams_id: 'AMS-33', slot_id: '1', tray_uuid: UUID_A, material: 'PLA Matte', color_hex: '0078BFFF', planned_g: 100 }],
+    });
+
+    // 2. Filament jams, user cuts it; 20g cut tail runs out -> printer sends filament-runout
+    await postIngest('/filament-runout', {
+      printer_serial: PRINTER_SERIAL,
+      tray_uuid: UUID_A,
+      ams_id: 'AMS-33',
+      slot_id: '1',
+      reason: 'nozzle_unbound_runout',
+      consumed_g_before_runout: 20,
+      runout_dedup_key: 'cut-tail-20g',
+    });
+
+    // Slot 1 empties -> spool becomes opened (off-printer), keeps 880g remaining & 1000g initial (NOT zeroed!), runout_confirmed=1
+    await postIngest('/ams-snapshot', {
+      printer_serial: PRINTER_SERIAL,
+      printer_name: 'P3C',
+      ams_units: [{ ams_id: 'AMS-33', slot_count: 7 }],
+      slots: [{ ams_id: 'AMS-33', slot_id: '1', is_empty: true }],
+    });
+
+    const afterCut = await env.DB
+      .prepare('SELECT status, initial_weight_g, remaining_weight_g, runout_confirmed FROM spools WHERE id = ?')
+      .bind(sp!.id)
+      .first<Record<string, unknown>>();
+    expect(afterCut).toEqual({
+      status: 'opened',
+      initial_weight_g: 1000,
+      remaining_weight_g: 880,
+      runout_confirmed: 1,
+    });
+
+    // 3. User untangles the 880g spool and reloads it back into AMS Slot 1 -> runout_confirmed AUTO-CLEARS to 0!
+    await postIngest('/ams-snapshot', {
+      printer_serial: PRINTER_SERIAL,
+      printer_name: 'P3C',
+      ams_units: [{ ams_id: 'AMS-33', slot_count: 7 }],
+      slots: [
+        {
+          ams_id: 'AMS-33',
+          slot_id: '1',
+          is_empty: false,
+          tray_uuid: UUID_A,
+          material: 'PLA',
+          sub_brand: 'PLA Matte',
+          color_hex: '0078BFFF',
+          tray_weight_g: 1000,
+          remain_pct: 88,
+        },
+      ],
+    });
+
+    const afterReload = await env.DB
+      .prepare('SELECT status, initial_weight_g, remaining_weight_g, runout_confirmed, loc_slot FROM spools WHERE id = ?')
+      .bind(sp!.id)
+      .first<Record<string, unknown>>();
+    expect(afterReload).toEqual({
+      status: 'in_use',
+      initial_weight_g: 1000,
+      remaining_weight_g: 880,
+      runout_confirmed: 0,
+      loc_slot: '1',
+    });
+
+    // 4. Also verify manual dismiss_runout clears flag without touching weights
+    await postIngest('/filament-runout', {
+      printer_serial: PRINTER_SERIAL,
+      tray_uuid: UUID_A,
+      ams_id: 'AMS-33',
+      slot_id: '1',
+    });
+    const dismissRes = await SELF.fetch(`https://example.com/api/spools/${sp!.id}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ dismiss_runout: true }),
+    });
+    expect(dismissRes.status).toBe(200);
+    const afterDismiss = await env.DB
+      .prepare('SELECT runout_confirmed, remaining_weight_g, initial_weight_g FROM spools WHERE id = ?')
+      .bind(sp!.id)
+      .first<Record<string, unknown>>();
+    expect(afterDismiss).toEqual({
+      runout_confirmed: 0,
+      remaining_weight_g: 880,
+      initial_weight_g: 1000,
+    });
   });
 });

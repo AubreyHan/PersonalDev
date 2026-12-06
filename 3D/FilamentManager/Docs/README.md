@@ -1,6 +1,6 @@
 # FilamentManager — 拓竹 3D 打印耗材与打印项目管理系统
 
-> **当前状态**：全栈已上线运行（Docs v1.8，P3C Swaptek 喷嘴端 `device.nozzle.info` `snow` 交叉校验过滤 AMS 3P 缓存残留 + 喷嘴解绑断料检测）。  
+> **当前状态**：全栈已上线运行（Docs v1.9，两级材质分组 + 同类型总量合并展示 + 方案 A 断料待确认防卡料剪断误清零）。  
 > **默认适配机型**：拓竹 Bambu Lab P3C + AMS 3P（7 槽位），动态兼容多台拓竹打印机、多台 AMS 及外挂料架。
 
 ---
@@ -40,6 +40,9 @@ FilamentManager 是一套面向个人 3D 打印玩家的**两段式云边解耦*
 
 ## 变更日志 (Changelog)
 
+- **2026-12-06 (v1.9)**：
+  1. **防卡料剪断误清零（方案 A）**：打印机上报 `/api/ingest/filament-runout` 改为「照常扣除本截 G-code 精确消耗 + 置 `runout_confirmed = 1` 进入待确认态」，不再自动清零或篡改初始容量；耗材库顶部与详情页提供一键「确认物理用完并纠偏」与「卡料剪断/误报（`dismiss_runout`）」按钮；若理顺后重新装回 AMS（离线归位后再上机或手绑），自动清除断料标记，历史台账毫发无损。
+  2. **耗材库两级分组与同类型合并总量展示**：支持按大类（`PLA`/`PETG`）→ 细分系列（`PLA Basic`/`PLA Matte`）两级折叠分组，同品牌/系列/颜色/线径多卷耗材在主界面合并展示总量与总卷数，点击展开查看每卷明细。
 - **2026-12-04 (v1.8)**：针对拓竹 P3C + AMS 3P 无微动开关导致空槽保留旧 RFID 缓存的硬件特性，在 `edge-agent/src/mqtt_worker.py` 新增 **Swaptek 喷嘴端 `device.nozzle.info`（`snow`/`rfid`/`stat`）交叉校验**：自动识别 `snow=65023, rfid=0, stat=0` 已解绑通道并即时清除对应 AMS 3P 槽位缓存残留；同时新增打印中喷嘴解绑断料检测（`nozzle_unbound_runout`），补齐无 HMS 码静默换料/用完场景的即时结算。
 - **2026-12-03 (v1.7)**：重构精准计量与终盘纠偏闭环（D1 迁移 `0004`）：
   1. 边缘端 `ftps_parser.py` 新增 `.3mf` 内 `plate_X.gcode` 逐层挤出长度积分解析（兼容相对/绝对挤出、`M620`/`T<n>` 多色换料），按 `slice_info.config` 总克数归一化；
