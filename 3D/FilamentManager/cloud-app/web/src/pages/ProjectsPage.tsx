@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
+  FolderInput,
   FolderOpen,
   Layers,
   Merge,
@@ -72,6 +73,8 @@ export function ProjectsPage({ projects, trashCount, onRefresh, onToast }: Proje
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [mergeDialogOpen, setMergeDialogOpen] = useState(false);
   const [mergeName, setMergeName] = useState('');
+  const [mergeIntoSourceIds, setMergeIntoSourceIds] = useState<number[] | null>(null);
+  const [mergeIntoTargetId, setMergeIntoTargetId] = useState<number | null>(null);
   const [detailProjectId, setDetailProjectId] = useState<number | null>(null);
   const [renameTarget, setRenameTarget] = useState<{ id: number; name: string } | null>(null);
 
@@ -116,21 +119,71 @@ export function ProjectsPage({ projects, trashCount, onRefresh, onToast }: Proje
   }
 
   function openMergeDialog() {
-    const first = projects.find((p) => p.id === selectedIds[0]);
-    setMergeName(first?.name ?? '合并打印项目');
+    const selectedProjects = selectedIds
+      .map((id) => projects.find((p) => p.id === id))
+      .filter((p): p is ProjectSummary => Boolean(p));
+    // 若所选包含已完成项目，优先沿用其名称
+    const preferred = selectedProjects.find((p) => p.is_organized) ?? selectedProjects[0];
+    setMergeName(preferred?.name ?? '合并打印项目');
     setMergeDialogOpen(true);
+  }
+
+  function openMergeIntoDialog(sourceIds: number[]) {
+    const validSources = Array.from(new Set(sourceIds));
+    if (validSources.length === 0) return;
+    const candidateTargets = organizedProjects.filter((p) => !validSources.includes(p.id));
+    if (candidateTargets.length === 0) {
+      onToast('请先重命名或合并至少一个「已完成项目」，再执行并入');
+      return;
+    }
+    setMergeIntoSourceIds(validSources);
+    setMergeIntoTargetId(candidateTargets[0].id);
+  }
+
+  async function confirmMergeInto(e: React.FormEvent) {
+    e.preventDefault();
+    if (!mergeIntoSourceIds || mergeIntoSourceIds.length === 0 || !mergeIntoTargetId) return;
+    const target = organizedProjects.find((p) => p.id === mergeIntoTargetId);
+    if (!target) return;
+    const sources = mergeIntoSourceIds.filter((id) => id !== target.id);
+    if (sources.length === 0) return;
+
+    setSubmitting(true);
+    try {
+      await api.projects.merge([target.id, ...sources], target.name);
+      if (detailProjectId && sources.includes(detailProjectId)) {
+        setDetailProjectId(null);
+      }
+      setMergeIntoSourceIds(null);
+      setMergeIntoTargetId(null);
+      setMergeMode(false);
+      setSelectedIds([]);
+      await onRefresh();
+      onToast(`已将 ${sources.length} 个项目并入「${target.name}」`);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '并入项目失败');
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   async function confirmMerge(e: React.FormEvent) {
     e.preventDefault();
     if (selectedIds.length < 2 || !mergeName.trim()) return;
+    // 若所选含已完成项目，将其 ID 放首位保留其主键
+    const organizedSelected = selectedIds.find(
+      (id) => projects.find((p) => p.id === id)?.is_organized,
+    );
+    const orderedIds = organizedSelected
+      ? [organizedSelected, ...selectedIds.filter((id) => id !== organizedSelected)]
+      : selectedIds;
     try {
-      await api.projects.merge(selectedIds, mergeName.trim());
+      await api.projects.merge(orderedIds, mergeName.trim());
       setMergeDialogOpen(false);
       setMergeMode(false);
       setSelectedIds([]);
       await onRefresh();
-      onToast(`已将 ${selectedIds.length} 个项目合并为「${mergeName.trim()}」并归入「已完成项目」`);
+      onToast(`已将 ${orderedIds.length} 个项目合并为「${mergeName.trim()}」并归入「已完成项目」`);
     } catch (err) {
       onToast(err instanceof Error ? err.message : '合并失败');
     }
@@ -431,6 +484,11 @@ export function ProjectsPage({ projects, trashCount, onRefresh, onToast }: Proje
                               if (mergeMode) toggleSelect(proj.id);
                               else setDetailProjectId(proj.id);
                             }}
+                            onMergeInto={
+                              organizedProjects.length > 0
+                                ? () => openMergeIntoDialog([proj.id])
+                                : undefined
+                            }
                             onRename={() => setRenameTarget({ id: proj.id, name: proj.name })}
                             onDelete={() => setDeleteTarget({ id: proj.id, name: proj.name })}
                           />
@@ -541,18 +599,127 @@ export function ProjectsPage({ projects, trashCount, onRefresh, onToast }: Proje
 
       {/* 底部多选合并浮动条 */}
       {viewMode === 'active' && mergeMode && (
-        <div className="fixed bottom-20 left-4 right-4 z-40 mx-auto flex max-w-xl items-center justify-between rounded-2xl bg-slate-900 px-4 py-3 text-white shadow-xl sm:bottom-6">
-          <span className="text-xs">已选择 {selectedIds.length} 个项目（至少选 2 个）</span>
-          <button
-            type="button"
-            disabled={selectedIds.length < 2}
-            onClick={openMergeDialog}
-            className="rounded-xl bg-emerald-500 px-4 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-400 disabled:opacity-40"
-          >
-            合并所选项目
-          </button>
+        <div className="fixed bottom-20 left-4 right-4 z-40 mx-auto flex max-w-xl flex-wrap items-center justify-between gap-2 rounded-2xl bg-slate-900 px-4 py-3 text-white shadow-xl sm:bottom-6">
+          <span className="text-xs">已选择 {selectedIds.length} 个项目</span>
+          <div className="flex items-center gap-2">
+            {organizedProjects.length > 0 && (
+              <button
+                type="button"
+                disabled={
+                  selectedIds.length < 1 ||
+                  organizedProjects.every((p) => selectedIds.includes(p.id))
+                }
+                onClick={() => openMergeIntoDialog(selectedIds)}
+                className="inline-flex items-center gap-1 rounded-xl bg-sky-500 px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-sky-400 disabled:opacity-40"
+              >
+                <FolderInput className="h-3.5 w-3.5" />
+                并入已有项目
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={selectedIds.length < 2}
+              onClick={openMergeDialog}
+              className="rounded-xl bg-emerald-500 px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-400 disabled:opacity-40"
+            >
+              合并为新项目
+            </button>
+          </div>
         </div>
       )}
+
+      {/* 并入已有已完成项目弹窗 */}
+      <Modal
+        open={Boolean(mergeIntoSourceIds)}
+        title="并入已完成项目"
+        onClose={() => {
+          setMergeIntoSourceIds(null);
+          setMergeIntoTargetId(null);
+        }}
+      >
+        {mergeIntoSourceIds && (
+          <form onSubmit={confirmMergeInto} className="space-y-4 text-xs">
+            <p className="text-slate-600">
+              将选中的{' '}
+              <strong className="text-slate-900">{mergeIntoSourceIds.length}</strong>{' '}
+              个项目下的分盘打印记录并入下方所选「已完成项目」，耗材克数与耗时将自动累加到目标项目。
+            </p>
+            <div className="max-h-72 space-y-2 overflow-y-auto pr-0.5">
+              {organizedProjects
+                .filter((p) => !mergeIntoSourceIds.includes(p.id))
+                .map((target) => {
+                  const selected = mergeIntoTargetId === target.id;
+                  return (
+                    <button
+                      key={target.id}
+                      type="button"
+                      onClick={() => setMergeIntoTargetId(target.id)}
+                      className={`flex w-full items-center justify-between gap-3 rounded-xl border p-2.5 text-left transition ${
+                        selected
+                          ? 'border-emerald-500 bg-emerald-50/70 ring-1 ring-emerald-200'
+                          : 'border-slate-200 bg-white hover:border-slate-300'
+                      }`}
+                    >
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <div className="h-10 w-10 shrink-0 overflow-hidden rounded-lg bg-slate-100 ring-1 ring-slate-200/70">
+                          {target.cover_thumbnail ? (
+                            <img
+                              src={target.cover_thumbnail}
+                              alt={target.name}
+                              className="h-full w-full object-cover"
+                            />
+                          ) : (
+                            <div
+                              className="flex h-full w-full items-center justify-center text-white/90"
+                              style={{
+                                backgroundColor: rgbaHexToCss(target.material_summary[0]?.color_hex),
+                              }}
+                            >
+                              <Layers className="h-4 w-4 opacity-80" />
+                            </div>
+                          )}
+                        </div>
+                        <div className="min-w-0">
+                          <div className="truncate font-semibold text-slate-900">{target.name}</div>
+                          <div className="text-[11px] text-slate-500">
+                            当前 {target.job_count} 盘 · 共 {target.total_used_g}g
+                          </div>
+                        </div>
+                      </div>
+                      <span
+                        className={`h-4 w-4 shrink-0 rounded-full border ${
+                          selected
+                            ? 'border-emerald-600 bg-emerald-600 ring-4 ring-emerald-100'
+                            : 'border-slate-300 bg-white'
+                        }`}
+                      />
+                    </button>
+                  );
+                })}
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => {
+                  setMergeIntoSourceIds(null);
+                  setMergeIntoTargetId(null);
+                }}
+                className="rounded-xl border border-slate-200 px-4 py-2 text-slate-600"
+              >
+                取消
+              </button>
+              <button
+                type="submit"
+                disabled={submitting || !mergeIntoTargetId}
+                className="rounded-xl bg-emerald-600 px-4 py-2 font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+              >
+                {submitting ? '并入中...' : '确认并入'}
+              </button>
+            </div>
+          </form>
+        )}
+      </Modal>
 
       {/* 合并确认弹窗 */}
       <Modal open={mergeDialogOpen} title="合并打印项目" onClose={() => setMergeDialogOpen(false)}>
@@ -726,7 +893,9 @@ export function ProjectsPage({ projects, trashCount, onRefresh, onToast }: Proje
       {/* 项目详情抽屉 */}
       <ProjectDetailModal
         projectId={detailProjectId}
+        hasOrganizedProjects={organizedProjects.length > 0}
         onClose={() => setDetailProjectId(null)}
+        onRequestMergeInto={(projId) => openMergeIntoDialog([projId])}
         onRequestDeleteProject={(proj) => setDeleteTarget(proj)}
         onRequestRestoreProject={(proj) => void handleRestore(proj)}
         onRequestPermanentDeleteProject={(proj) => setPermanentDeleteTarget(proj)}
@@ -741,14 +910,18 @@ export function ProjectsPage({ projects, trashCount, onRefresh, onToast }: Proje
 
 function ProjectDetailModal({
   projectId,
+  hasOrganizedProjects,
   onClose,
+  onRequestMergeInto,
   onRequestDeleteProject,
   onRequestRestoreProject,
   onRequestPermanentDeleteProject,
   onMutated,
 }: {
   projectId: number | null;
+  hasOrganizedProjects: boolean;
   onClose: () => void;
+  onRequestMergeInto: (projectId: number) => void;
   onRequestDeleteProject: (proj: { id: number; name: string }) => void;
   onRequestRestoreProject: (proj: { id: number; name: string }) => void;
   onRequestPermanentDeleteProject: (proj: { id: number; name: string }) => void;
@@ -1071,9 +1244,21 @@ function ProjectDetailModal({
               </div>
             </div>
 
-            {/* 底部删除整项按钮 */}
+            {/* 底部操作按钮：原始项目支持一键并入已完成项目 + 删除整项 */}
             {!isTrashed && (
-              <div className="flex items-center justify-end border-t border-slate-100 pt-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
+                <div>
+                  {!detail.is_organized && hasOrganizedProjects && (
+                    <button
+                      type="button"
+                      onClick={() => onRequestMergeInto(detail.id)}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-100"
+                    >
+                      <FolderInput className="h-3.5 w-3.5" />
+                      并入已完成项目
+                    </button>
+                  )}
+                </div>
                 <button
                   type="button"
                   onClick={() => onRequestDeleteProject({ id: detail.id, name: detail.name })}
@@ -1135,6 +1320,7 @@ function ActiveProjectCard({
   mergeMode,
   checked,
   onClick,
+  onMergeInto,
   onRename,
   onDelete,
 }: {
@@ -1142,6 +1328,7 @@ function ActiveProjectCard({
   mergeMode: boolean;
   checked: boolean;
   onClick: () => void;
+  onMergeInto?: () => void;
   onRename: () => void;
   onDelete: () => void;
 }) {
@@ -1186,6 +1373,19 @@ function ActiveProjectCard({
             <h3 className="line-clamp-2 text-sm font-semibold text-slate-900">{proj.name}</h3>
             {!mergeMode && (
               <div className="flex shrink-0 items-center gap-0.5">
+                {onMergeInto && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onMergeInto();
+                    }}
+                    className="rounded-lg p-1 text-emerald-600 hover:bg-emerald-50 hover:text-emerald-700"
+                    title="并入已有已完成项目"
+                  >
+                    <FolderInput className="h-3.5 w-3.5" />
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={(e) => {
