@@ -141,6 +141,7 @@ export interface ProjectSummary {
   id: number;
   name: string;
   cover_thumbnail: string | null;
+  is_organized: boolean;
   job_count: number;
   finished_count: number;
   failed_count: number;
@@ -190,6 +191,7 @@ export interface ProjectDetail {
   id: number;
   name: string;
   cover_thumbnail: string | null;
+  is_organized: boolean;
   job_count: number;
   finished_count: number;
   failed_count: number;
