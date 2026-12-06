@@ -1233,3 +1233,121 @@ function SpoolInventoryCard({ sp, onClick }: { sp: Spool; onClick: () => void })
     </button>
   );
 }
+
+function SpoolSkuSummaryCard({
+  group,
+  onClick,
+}: {
+  group: SpoolSkuGroup;
+  onClick: () => void;
+}) {
+  const pct =
+    group.totalNominalG > 0
+      ? Math.min(100, Math.max(0, Math.round((group.totalRemainingG / group.totalNominalG) * 100)))
+      : 0;
+
+  const inPrinterSummary = group.spools
+    .filter((s) => s.loc_printer !== '无')
+    .map((s) => `${s.loc_ams} 槽位${s.loc_slot}`)
+    .join('、');
+
+  const statusChips = [
+    group.inUseCount > 0 ? `${group.inUseCount} 使用中` : null,
+    group.openedCount > 0 ? `${group.openedCount} 已拆封` : null,
+    group.unopenedCount > 0 ? `${group.unopenedCount} 未拆封` : null,
+  ].filter(Boolean);
+
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="flex flex-col rounded-2xl border border-slate-200/90 bg-white p-4 text-left shadow-xs transition hover:border-emerald-400 hover:shadow-md"
+    >
+      <div className="flex w-full items-start justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-3">
+          <SpoolSwatch
+            colorHex={group.colorHex}
+            percent={pct}
+            isNegative={group.totalRemainingG < 0}
+            size="md"
+          />
+          <div className="min-w-0">
+            <div className="truncate text-sm font-semibold text-slate-900">
+              {group.brand} {group.secondary}
+            </div>
+            <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
+              <span>{group.colorName || `#${group.colorHex.slice(0, 6)}`}</span>
+              <span>·</span>
+              <span>{group.diameterMm}mm</span>
+              {group.isOfficial === 1 ? (
+                <span className="rounded bg-emerald-50 px-1 text-[10px] text-emerald-700">
+                  拓竹 RFID
+                </span>
+              ) : (
+                <span className="rounded bg-slate-100 px-1 text-[10px] text-slate-600">
+                  手动录入
+                </span>
+              )}
+            </div>
+          </div>
+        </div>
+
+        <span className="shrink-0 rounded-xl bg-slate-900 px-2.5 py-1 text-white">
+          <span className="font-mono text-sm font-bold leading-none">{group.spools.length}</span>
+          <span className="ml-0.5 text-[11px] font-medium text-slate-300">卷</span>
+        </span>
+      </div>
+
+      {/* 状态分布与在机位置汇总 */}
+      <div className="mt-3 flex w-full flex-wrap items-center justify-between gap-1.5 text-[11px] text-slate-500">
+        <span className="truncate font-medium text-slate-600">
+          {inPrinterSummary ? `在机：${inPrinterSummary}` : '当前均未在机'}
+        </span>
+        <span className="shrink-0 text-slate-400">{statusChips.join(' · ')}</span>
+      </div>
+
+      {/* 合并总余量进度条 */}
+      <div className="mt-3 w-full">
+        <div className="mb-1 flex items-center justify-between gap-2 text-xs">
+          <span
+            className={`font-semibold ${
+              group.totalRemainingG < 0 ? 'text-rose-600' : 'text-slate-900'
+            }`}
+          >
+            总计 {formatWeightKgOrG(group.totalRemainingG)}
+            <span className="ml-1 font-normal text-slate-400">
+              / {formatWeightKgOrG(group.totalNominalG)}
+            </span>
+          </span>
+          <span className="inline-flex items-center gap-1 font-medium text-slate-500">
+            {pct}%
+            <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
+          </span>
+        </div>
+        <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100">
+          <div
+            className={`h-full rounded-full transition-all ${
+              group.totalRemainingG < 0 || pct <= 15
+                ? 'bg-rose-500'
+                : pct <= 35
+                  ? 'bg-amber-500'
+                  : 'bg-emerald-500'
+            }`}
+            style={{ width: `${pct}%` }}
+          />
+        </div>
+      </div>
+
+      {(group.hasDriftWarning || group.hasVerifyWarning || group.hasNegative) && (
+        <div className="mt-2.5 flex items-center gap-1.5 rounded-lg bg-amber-50 px-2.5 py-1 text-[11px] text-amber-800">
+          <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+          {group.hasDriftWarning
+            ? '含余量偏差 >15% 的线轴，点击展开查看每卷'
+            : group.hasNegative
+              ? '含超额使用线轴，点击展开查看每卷'
+              : '含待核实新识别卷，点击展开查看每卷'}
+        </div>
+      )}
+    </button>
+  );
+}
