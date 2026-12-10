@@ -766,3 +766,457 @@ G1 X40 Y40 E50.0
     )
     assert worker._latest_slots[2]["is_empty"] is True
     cloud.close()
+
+
+def test_p3c_multiframe_nozzle_unbind_triggers_runout_and_idle_unbind_is_ignored():
+    posted: list[tuple[str, dict[str, Any]]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        import json
+
+        posted.append((request.url.path, json.loads(request.content.decode("utf-8"))))
+        return httpx.Response(200, json={"ok": True})
+
+    def make_3mf_for_slot4() -> bytes:
+        xml = """<?xml version="1.0" encoding="UTF-8"?>
+<config>
+  <plate>
+    <metadata key="index" value="1"/>
+    <metadata key="name" value="Slot4_Test_Plate"/>
+    <filament id="1" type="PETG-HF" color="#BC0900" used_m="60.0" used_g="200.0"/>
+  </plate>
+</config>"""
+        gcode = """M83
+M620 S0A
+; layer num/total_layer_count: 1/4
+G1 X10 Y10 E50.0
+; layer num/total_layer_count: 2/4
+G1 X20 Y20 E50.0
+; layer num/total_layer_count: 3/4
+G1 X30 Y30 E50.0
+; layer num/total_layer_count: 4/4
+G1 X40 Y40 E50.0
+"""
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("Metadata/slice_info.config", xml.encode("utf-8"))
+            zf.writestr("Metadata/plate_1.gcode", gcode.encode("utf-8"))
+        return buf.getvalue()
+
+    uuid_sp032 = "3920FEAB20DB4663A6D86191F7A8C986"
+    ams_with_1_and_4 = {
+        "tray_now": "3",
+        "ams": [
+            {
+                "id": "33",
+                "tray": [
+                    {
+                        "id": "0",
+                        "tray_uuid": UUID_WHITE,
+                        "tray_type": "PLA",
+                        "tray_sub_brands": "PLA Matte",
+                        "tray_color": "FFFFFFFF",
+                        "tray_weight": "1000",
+                        "remain": 80,
+                    },
+                    {"id": "1"},
+                    {"id": "2"},
+                    {
+                        "id": "3",
+                        "tray_uuid": uuid_sp032,
+                        "tray_type": "PETG",
+                        "tray_sub_brands": "PETG HF",
+                        "tray_color": "BC0900FF",
+                        "tray_weight": "1000",
+                        "remain": 5,
+                    },
+                    {"id": "4"},
+                    {"id": "5"},
+                    {"id": "6"},
+                ],
+            }
+        ],
+    }
+
+    http_client = httpx.Client(base_url="https://example.workers.dev", transport=httpx.MockTransport(handler))
+    cloud = CloudClient(CloudConfig(base_url="https://example.workers.dev", api_token="tok"), http_client=http_client)
+    worker = PrinterMqttWorker(
+        printer=_make_printer(),
+        cloud=cloud,
+        ftps_loader=lambda ip, code, gfile, port: make_3mf_for_slot4(),
+    )
+
+    # 1. IDLE 阶段：T0(Slot1) 与 T3(Slot4) 均已绑定；随后 IDLE 下手工取出 Slot1 (T0 解绑) 不得报断料
+    worker.handle_report_payload(
+        {
+            "print": {
+                "gcode_state": "IDLE",
+                "ams": ams_with_1_and_4,
+                "device": {
+                    "nozzle": {
+                        "info": [
+                            {"id": 0, "snow": 8448, "rfid": 6, "stat": 160},
+                            {"id": 3, "snow": 8451, "rfid": 6, "stat": 160},
+                        ]
+                    }
+                },
+            }
+        }
+    )
+    worker.handle_report_payload(
+        {
+            "print": {
+                "gcode_state": "IDLE",
+                "device": {
+                    "nozzle": {
+                        "info": [
+                            {"id": 0, "snow": 65023, "rfid": 0, "stat": 0},
+                        ]
+                    }
+                },
+            }
+        }
+    )
+    assert [b for p, b in posted if p == "/api/ingest/filament-runout"] == []
+    assert worker._latest_slots[0]["is_empty"] is True
+    assert worker._latest_slots[3]["is_empty"] is False
+
+    # 2. 开始用 Slot4 打印（此时 T0 已是未绑定态，也不得因进入 RUNNING 而误判 T0 断料）
+    worker.handle_report_payload(
+        {
+            "print": {
+                "gcode_state": "RUNNING",
+                "subtask_id": "snow-2frame-1",
+                "subtask_name": "Slot4_Test_Plate",
+                "gcode_file": "/data/Metadata/plate_1.gcode",
+                "ams_mapping": [3],
+                "mc_percent": 25,
+                "layer_num": 1,
+                "total_layer_num": 4,
+                "ams": {"tray_now": "3", "ams": ams_with_1_and_4["ams"]},
+            }
+        }
+    )
+    assert [b for p, b in posted if p == "/api/ingest/filament-runout"] == []
+
+    # 3. 分包第 1 帧：仅推 T3 snow=65023 与 stat=160（仍在退料中，is_nozzle_unbound=False）
+    worker.handle_report_payload(
+        {
+            "print": {
+                "gcode_state": "RUNNING",
+                "mc_percent": 50,
+                "layer_num": 2,
+                "device": {
+                    "nozzle": {
+                        "info": [
+                            {"id": 3, "snow": 65023, "stat": 160},
+                        ]
+                    }
+                },
+            }
+        }
+    )
+    assert [b for p, b in posted if p == "/api/ingest/filament-runout"] == []
+    assert worker._latest_slots[3]["is_empty"] is False
+
+    # 4. 分包第 2 帧：增量报文只推 rfid=0, stat=0（省略了 snow！）-> 必须合并保留 snow=65023，清槽并触发断料！
+    worker.handle_report_payload(
+        {
+            "print": {
+                "gcode_state": "RUNNING",
+                "mc_percent": 50,
+                "layer_num": 2,
+                "device": {
+                    "nozzle": {
+                        "info": [
+                            {"id": 3, "rfid": 0, "stat": 0},
+                        ]
+                    }
+                },
+            }
+        }
+    )
+    assert worker._latest_slots[3]["is_empty"] is True
+    runouts = [b for p, b in posted if p == "/api/ingest/filament-runout"]
+    assert len(runouts) == 1
+    assert runouts[0]["tray_uuid"] == uuid_sp032
+    assert runouts[0]["ams_id"] == "AMS-33"
+    assert runouts[0]["slot_id"] == "4"
+    assert runouts[0]["reason"] == "nozzle_unbound_runout"
+    assert runouts[0]["consumed_g_before_runout"] == 100.0
+    cloud.close()
+
+
+def test_worker_cross_color_manual_resume_with_ams_mapping_remap_splits_usage_without_double_charge():
+    posted: list[tuple[str, dict[str, Any]]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        import json
+
+        posted.append((request.url.path, json.loads(request.content.decode("utf-8"))))
+        return httpx.Response(200, json={"ok": True})
+
+    def make_3mf_bytes() -> bytes:
+        xml = """<?xml version="1.0" encoding="UTF-8"?>
+<config>
+  <plate>
+    <metadata key="index" value="1"/>
+    <metadata key="name" value="02_lid_6x6_petg_hf"/>
+    <filament id="1" type="PETG-HF" color="#002E96" used_m="60.0" used_g="200.0"/>
+  </plate>
+</config>"""
+        gcode = """M83
+M620 S0A
+; layer num/total_layer_count: 1/4
+G1 X10 Y10 E50.0
+; layer num/total_layer_count: 2/4
+G1 X20 Y20 E50.0
+; layer num/total_layer_count: 3/4
+G1 X30 Y30 E50.0
+; layer num/total_layer_count: 4/4
+G1 X40 Y40 E50.0
+"""
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("Metadata/slice_info.config", xml.encode("utf-8"))
+            zf.writestr("Metadata/plate_1.gcode", gcode.encode("utf-8"))
+        return buf.getvalue()
+
+    uuid_sp005_blue = "C00B8979EE514378B314A1ECAF9B9DA7"
+    uuid_sp032_red = "3920FEAB20DB4663A6D86191F7A8C986"
+
+    slot3_blue = {
+        "id": "2",
+        "tray_uuid": uuid_sp005_blue,
+        "tray_type": "PETG",
+        "tray_sub_brands": "PETG HF",
+        "tray_color": "002E96FF",
+        "tray_weight": "1000",
+        "remain": 78,
+    }
+    slot4_red = {
+        "id": "3",
+        "tray_uuid": uuid_sp032_red,
+        "tray_type": "PETG",
+        "tray_sub_brands": "PETG HF",
+        "tray_color": "BC0900FF",
+        "tray_weight": "1000",
+        "remain": 100,
+    }
+
+    http_client = httpx.Client(base_url="https://example.workers.dev", transport=httpx.MockTransport(handler))
+    cloud = CloudClient(CloudConfig(base_url="https://example.workers.dev", api_token="tok"), http_client=http_client)
+    worker = PrinterMqttWorker(
+        printer=_make_printer(),
+        cloud=cloud,
+        ftps_loader=lambda ip, code, gfile, port: make_3mf_bytes(),
+    )
+
+    # 1. 初盘用 Slot3 蓝色 SP-005 起打 (ams_mapping=[2])
+    worker.handle_report_payload(
+        {
+            "print": {
+                "gcode_state": "RUNNING",
+                "subtask_id": "cross-color-job",
+                "subtask_name": "02_lid_6x6_petg_hf",
+                "gcode_file": "/data/Metadata/plate_1.gcode",
+                "ams_mapping": [2],
+                "mc_percent": 15,
+                "layer_num": 1,
+                "total_layer_num": 4,
+                "ams": {
+                    "tray_now": "2",
+                    "ams": [{"id": "33", "tray": [{"id": "0"}, {"id": "1"}, slot3_blue, {"id": "3"}, {"id": "4"}, {"id": "5"}, {"id": "6"}]}],
+                },
+            }
+        }
+    )
+
+    # 2. 打到第 2 层时 SP-005 用光并暂停报错 07008011，此时 tray_now 已变 255、Slot3 变空
+    worker.handle_report_payload(
+        {
+            "print": {
+                "gcode_state": "PAUSE",
+                "subtask_id": "cross-color-job",
+                "print_error": 0x07008011,
+                "mc_percent": 50,
+                "layer_num": 2,
+                "ams": {
+                    "tray_now": "255",
+                    "ams": [{"id": "33", "tray": [{"id": "0"}, {"id": "1"}, {"id": "2"}, {"id": "3"}, {"id": "4"}, {"id": "5"}, {"id": "6"}]}],
+                },
+            }
+        }
+    )
+    runouts = [b for p, b in posted if p == "/api/ingest/filament-runout"]
+    assert len(runouts) == 1
+    assert runouts[0]["tray_uuid"] == uuid_sp005_blue
+    assert runouts[0]["consumed_g_before_runout"] == 100.0
+
+    # 3. 人工在 Slot4 放入红色 SP-032 并指定由 Slot4 续打 -> 固件把 ams_mapping 改写为 [3]！
+    worker.handle_report_payload(
+        {
+            "print": {
+                "gcode_state": "RUNNING",
+                "subtask_id": "cross-color-job",
+                "ams_mapping": [3],
+                "mc_percent": 75,
+                "layer_num": 3,
+                "ams": {
+                    "tray_now": "3",
+                    "ams": [{"id": "33", "tray": [{"id": "0"}, {"id": "1"}, {"id": "2"}, slot4_red, {"id": "4"}, {"id": "5"}, {"id": "6"}]}],
+                },
+            }
+        }
+    )
+
+    # 4. 整盘结束 -> 必须拆分为 SP-005 (100g, already_deducted=True) + SP-032 (100g)，严禁把 200g 全部扣在 SP-032 头上！
+    worker.handle_report_payload(
+        {
+            "print": {
+                "gcode_state": "FINISH",
+                "subtask_id": "cross-color-job",
+                "ams_mapping": [3],
+                "mc_percent": 100,
+                "layer_num": 4,
+                "ams": {
+                    "tray_now": "3",
+                    "ams": [{"id": "33", "tray": [{"id": "0"}, {"id": "1"}, {"id": "2"}, slot4_red, {"id": "4"}, {"id": "5"}, {"id": "6"}]}],
+                },
+            }
+        }
+    )
+    jobs = [b for p, b in posted if p == "/api/ingest/print-job"]
+    assert len(jobs) == 1
+    usages = jobs[0]["usages"]
+    assert len(usages) == 2
+    assert usages[0]["tray_uuid"] == uuid_sp005_blue
+    assert usages[0]["used_g"] == 100.0
+    assert usages[0]["already_deducted"] is True
+    assert usages[0]["runout_dedup_key"] == runouts[0]["runout_dedup_key"]
+    assert usages[1]["tray_uuid"] == uuid_sp032_red
+    assert usages[1]["used_g"] == 100.0
+    assert usages[1].get("already_deducted") is None
+    cloud.close()
+
+
+def test_worker_print_error_with_tray_now_255_and_paused_active_slot_emptied():
+    uuid_sp032_red = "3920FEAB20DB4663A6D86191F7A8C986"
+    slot4_red = {
+        "id": "3",
+        "tray_uuid": uuid_sp032_red,
+        "tray_type": "PETG",
+        "tray_sub_brands": "PETG HF",
+        "tray_color": "BC0900FF",
+        "tray_weight": "1000",
+        "remain": 5,
+    }
+
+    # Case 1: print_error=07002000 且 tray_now=255（槽位缓存仍在）
+    posted_1: list[tuple[str, dict[str, Any]]] = []
+
+    def handler_1(request: httpx.Request) -> httpx.Response:
+        import json
+
+        posted_1.append((request.url.path, json.loads(request.content.decode("utf-8"))))
+        return httpx.Response(200, json={"ok": True})
+
+    cloud_1 = CloudClient(
+        CloudConfig(base_url="https://example.workers.dev", api_token="tok"),
+        http_client=httpx.Client(base_url="https://example.workers.dev", transport=httpx.MockTransport(handler_1)),
+    )
+    worker_1 = PrinterMqttWorker(
+        printer=_make_printer(),
+        cloud=cloud_1,
+        ftps_loader=lambda ip, code, gfile, port: _make_3mf_bytes(160.0, 0.0),
+    )
+    worker_1.handle_report_payload(
+        {
+            "print": {
+                "gcode_state": "RUNNING",
+                "subtask_id": "err-255-job",
+                "gcode_file": "/cache/a.3mf",
+                "ams_mapping": [3],
+                "mc_percent": 40,
+                "ams": {
+                    "tray_now": "3",
+                    "ams": [{"id": "33", "tray": [{"id": "0"}, {"id": "1"}, {"id": "2"}, slot4_red, {"id": "4"}, {"id": "5"}, {"id": "6"}]}],
+                },
+            }
+        }
+    )
+    worker_1.handle_report_payload(
+        {
+            "print": {
+                "gcode_state": "PAUSE",
+                "subtask_id": "err-255-job",
+                "print_error": 0x07002000,
+                "mc_percent": 40,
+                "ams": {
+                    "tray_now": "255",
+                    "ams": [{"id": "33", "tray": [{"id": "0"}, {"id": "1"}, {"id": "2"}, slot4_red, {"id": "4"}, {"id": "5"}, {"id": "6"}]}],
+                },
+            }
+        }
+    )
+    runouts_1 = [b for p, b in posted_1 if p == "/api/ingest/filament-runout"]
+    assert len(runouts_1) == 1
+    assert runouts_1[0]["tray_uuid"] == uuid_sp032_red
+    assert runouts_1[0]["slot_id"] == "4"
+    assert runouts_1[0]["hms_code"] == "07002000"
+    assert runouts_1[0]["reason"] == "print_error_runout"
+    cloud_1.close()
+
+    # Case 2: PAUSE 状态无 HMS/print_error/nozzle 报文，仅活跃槽位变空 -> 兜底识别 paused_slot_emptied_runout
+    posted_2: list[tuple[str, dict[str, Any]]] = []
+
+    def handler_2(request: httpx.Request) -> httpx.Response:
+        import json
+
+        posted_2.append((request.url.path, json.loads(request.content.decode("utf-8"))))
+        return httpx.Response(200, json={"ok": True})
+
+    cloud_2 = CloudClient(
+        CloudConfig(base_url="https://example.workers.dev", api_token="tok"),
+        http_client=httpx.Client(base_url="https://example.workers.dev", transport=httpx.MockTransport(handler_2)),
+    )
+    worker_2 = PrinterMqttWorker(
+        printer=_make_printer(),
+        cloud=cloud_2,
+        ftps_loader=lambda ip, code, gfile, port: _make_3mf_bytes(160.0, 0.0),
+    )
+    worker_2.handle_report_payload(
+        {
+            "print": {
+                "gcode_state": "RUNNING",
+                "subtask_id": "pause-empty-job",
+                "gcode_file": "/cache/a.3mf",
+                "ams_mapping": [3],
+                "mc_percent": 50,
+                "ams": {
+                    "tray_now": "3",
+                    "ams": [{"id": "33", "tray": [{"id": "0"}, {"id": "1"}, {"id": "2"}, slot4_red, {"id": "4"}, {"id": "5"}, {"id": "6"}]}],
+                },
+            }
+        }
+    )
+    worker_2.handle_report_payload(
+        {
+            "print": {
+                "gcode_state": "PAUSE",
+                "subtask_id": "pause-empty-job",
+                "mc_percent": 50,
+                "ams": {
+                    "tray_now": "255",
+                    "ams": [{"id": "33", "tray": [{"id": "0"}, {"id": "1"}, {"id": "2"}, {"id": "3"}, {"id": "4"}, {"id": "5"}, {"id": "6"}]}],
+                },
+            }
+        }
+    )
+    runouts_2 = [b for p, b in posted_2 if p == "/api/ingest/filament-runout"]
+    assert len(runouts_2) == 1
+    assert runouts_2[0]["tray_uuid"] == uuid_sp032_red
+    assert runouts_2[0]["slot_id"] == "4"
+    assert runouts_2[0]["reason"] == "paused_slot_emptied_runout"
+    assert runouts_2[0]["consumed_g_before_runout"] == 80.0
+    cloud_2.close()
