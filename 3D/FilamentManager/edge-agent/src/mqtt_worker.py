@@ -19,7 +19,9 @@ from ftps_parser import Parsed3mfResult, download_3mf_via_ftps, parse_3mf_bytes
 logger = logging.getLogger("edge.mqtt")
 
 ZERO_UUID = "00000000000000000000000000000000"
-NOZZLE_UNBOUND_MIN = 0xFD00  # 65023 (0xFDFF) / 65279 (0xFEFF) / 65535 (0xFFFF) 均为喷嘴未绑定哨兵值
+ZERO_TAG_UID = "0000000000000000"
+ZERO_COLOR = "00000000"
+NOZZLE_UNBOUND_MIN = 0xF800  # 64511 (0xFBFF) / 64767 (0xFCFF) / 65023 (0xFDFF) / 65279 (0xFEFF) / 65535 (0xFFFF) 等喷嘴未绑定哨兵值
 
 
 def extract_nozzle_info(print_data: dict[str, Any]) -> dict[int, dict[str, Any]]:
@@ -43,11 +45,14 @@ def extract_nozzle_info(print_data: dict[str, Any]) -> dict[int, dict[str, Any]]
     for idx, item in enumerate(raw_list):
         if not isinstance(item, dict):
             continue
-        nozzle_id = _to_int(item.get("id"))
-        if nozzle_id is None:
-            nozzle_id = idx
-        result[nozzle_id] = {
-            "id": nozzle_id,
+        channel_id = _to_int(item.get("addr_id"))
+        if channel_id is None:
+            channel_id = _to_int(item.get("id"))
+        if channel_id is None:
+            channel_id = idx
+        result[channel_id] = {
+            "id": channel_id,
+            "raw_id": _to_int(item.get("id")),
             "snow": _to_int(item.get("snow")),
             "rfid": _to_int(item.get("rfid")),
             "stat": _to_int(item.get("stat")),
@@ -57,13 +62,13 @@ def extract_nozzle_info(print_data: dict[str, Any]) -> dict[int, dict[str, Any]]
 
 def decode_nozzle_snow(snow: int | None) -> tuple[int, int] | None:
     """将喷嘴 snow 编码解码为 (ams_unit_id, 0-based tray_idx)；未绑定哨兵值返回 None。"""
-    if snow is None or snow < 0 or snow >= NOZZLE_UNBOUND_MIN:
+    if snow is None or snow < 0 or snow >= NOZZLE_UNBOUND_MIN or (snow & 0xFF) == 0xFF:
         return None
     return (snow >> 8, snow & 0xFF)
 
 
 def is_nozzle_unbound(entry: dict[str, Any] | None) -> bool:
-    """判断 P3C Swaptek 喷嘴通道是否明确处于未绑定/空通道状态（snow>=0xFD00 且 stat=0 且 rfid=0）。"""
+    """判断 P3C Swaptek 喷嘴通道是否明确处于未绑定/空通道状态（如 snow=0xFBFF/0xFCFF/0xFDFF 且 stat=0, rfid=0）。"""
     if not entry:
         return False
     snow = entry.get("snow")
@@ -71,7 +76,7 @@ def is_nozzle_unbound(entry: dict[str, Any] | None) -> bool:
     rfid = entry.get("rfid")
     return (
         snow is not None
-        and (snow >= NOZZLE_UNBOUND_MIN or snow < 0)
+        and (snow < 0 or snow >= NOZZLE_UNBOUND_MIN or (snow & 0xFF) == 0xFF)
         and stat in (None, 0)
         and rfid in (None, 0)
     )
@@ -181,26 +186,43 @@ def extract_ams_payload(
     def parse_single_tray(ams_id: str, raw: dict[str, Any], fallback_idx: int) -> dict[str, Any]:
         slot_num = _to_int(raw.get("id"))
         slot_id = str(slot_num + 1) if slot_num is not None else str(fallback_idx + 1)
-        tray_uuid = str(raw.get("tray_uuid") or "").strip().upper()
+        raw_uuid = str(raw.get("tray_uuid") or "").strip().upper()
+        has_valid_rfid = bool(raw_uuid) and raw_uuid != ZERO_UUID
+        tray_uuid = raw_uuid if has_valid_rfid else None
+
+        raw_tag = str(raw.get("tag_uid") or "").strip().upper()
+        tag_uid = raw_tag if (raw_tag and raw_tag != ZERO_TAG_UID) else None
+
         material = str(raw.get("tray_type") or "").strip()
         sub_brand = str(raw.get("tray_sub_brands") or "").strip()
-        color_hex = str(raw.get("tray_color") or "").strip().upper()
-        has_valid_rfid = bool(tray_uuid) and tray_uuid != ZERO_UUID
+
+        raw_color = str(raw.get("tray_color") or "").strip().upper()
+        color_hex = raw_color if (raw_color and raw_color != ZERO_COLOR) else None
+
         is_empty = not has_valid_rfid and not material and not color_hex
+
+        raw_diam = _to_float(raw.get("tray_diameter"))
+        diameter_mm = raw_diam if (raw_diam is not None and raw_diam > 0) else 1.75
+
+        raw_weight = _to_float(raw.get("tray_weight"))
+        tray_weight_g = raw_weight if (raw_weight is not None and raw_weight >= 0) else None
+
+        raw_remain = _to_int(raw.get("remain"))
+        remain_pct = raw_remain if (raw_remain is not None and 0 <= raw_remain <= 100) else None
 
         return {
             "ams_id": ams_id,
             "slot_id": slot_id,
             "is_empty": is_empty,
-            "tray_uuid": tray_uuid or None,
-            "tag_uid": str(raw.get("tag_uid") or "").strip().upper() or None,
+            "tray_uuid": tray_uuid,
+            "tag_uid": tag_uid,
             "material": material or None,
             "sub_brand": sub_brand or None,
             "tray_info_idx": str(raw.get("tray_info_idx") or "").strip() or None,
-            "color_hex": color_hex or None,
-            "diameter_mm": _to_float(raw.get("tray_diameter")) or 1.75,
-            "tray_weight_g": _to_float(raw.get("tray_weight")),
-            "remain_pct": _to_int(raw.get("remain")),
+            "color_hex": color_hex,
+            "diameter_mm": diameter_mm,
+            "tray_weight_g": tray_weight_g,
+            "remain_pct": remain_pct,
             "nozzle_temp_min": _to_int(raw.get("nozzle_temp_min")),
             "nozzle_temp_max": _to_int(raw.get("nozzle_temp_max")),
             "bed_temp": _to_int(raw.get("bed_temp")),
@@ -216,13 +238,35 @@ def extract_ams_payload(
             unit_id = str(unit.get("id", idx))
             ams_id = f"AMS-{unit_id}"
             raw_trays = unit.get("tray") if isinstance(unit.get("tray"), list) else []
+
+            # P3C / AMS 3P 将温湿度与烘干时长放在 unit.zone_info[0] 内
+            zone_list = unit.get("zone_info")
+            zone0 = zone_list[0] if isinstance(zone_list, list) and zone_list and isinstance(zone_list[0], dict) else {}
+
+            temp = _to_float(unit.get("temp"))
+            if temp is None:
+                temp = _to_float(zone0.get("temp"))
+
+            humidity = _to_int(unit.get("humidity_raw"))
+            if humidity is None:
+                humidity = _to_int(unit.get("humidity"))
+            if humidity is None:
+                humidity = _to_int(zone0.get("humidity_raw"))
+            if humidity is None:
+                humidity = _to_int(zone0.get("humidity"))
+
+            dry_time = _to_int(unit.get("dry_time"))
+            if dry_time is None:
+                dry_time = _to_int(zone0.get("dry_time"))
+            dry_time = max(0, dry_time) if dry_time is not None else 0
+
             ams_units.append(
                 {
                     "ams_id": ams_id,
                     "slot_count": max(1, len(raw_trays)) if raw_trays else 4,
-                    "temp": _to_float(unit.get("temp")),
-                    "humidity": _to_int(unit.get("humidity_raw")) or _to_int(unit.get("humidity")),
-                    "dry_time": _to_int(unit.get("dry_time")) or 0,
+                    "temp": temp,
+                    "humidity": humidity,
+                    "dry_time": dry_time,
                 }
             )
             for t_idx, raw_tray in enumerate(raw_trays):
@@ -236,10 +280,16 @@ def extract_ams_payload(
 
     vir_slot = print_data.get("vir_slot")
     if isinstance(vir_slot, list) and vir_slot:
-        ams_units.append({"ams_id": "external", "slot_count": len(vir_slot)})
-        for v_idx, raw_v in enumerate(vir_slot):
-            if isinstance(raw_v, dict):
-                slots.append(parse_single_tray("external", raw_v, v_idx))
+        parsed_vir = [
+            parse_single_tray("external", raw_v, v_idx)
+            for v_idx, raw_v in enumerate(vir_slot)
+            if isinstance(raw_v, dict)
+        ]
+        # 仅当外挂虚拟槽位实际装有耗材时才上报 external 单元，避免 P3C 默认 7 个空虚拟槽位(249..255)刷屏
+        occupied_vir = [s for s in parsed_vir if not s["is_empty"]]
+        if occupied_vir:
+            ams_units.append({"ams_id": "external", "slot_count": len(occupied_vir)})
+            slots.extend(occupied_vir)
 
     if not slots:
         return None
@@ -345,7 +395,13 @@ class PrinterMqttWorker:
         *lookups: dict[int, dict[str, Any]],
     ) -> int | None:
         """兼容标准化 tray_now：过滤 255/-1/未绑定哨兵值，保留 254 外挂，并将 snow 编码 (>=256) 解码回全局槽位索引。"""
-        if raw_tray is None or raw_tray in (-1, 255) or raw_tray >= NOZZLE_UNBOUND_MIN or raw_tray < 0:
+        if (
+            raw_tray is None
+            or raw_tray in (-1, 255)
+            or raw_tray >= NOZZLE_UNBOUND_MIN
+            or raw_tray < 0
+            or (raw_tray >= 256 and (raw_tray & 0xFF) == 0xFF)
+        ):
             return None
         if raw_tray == 254:
             return 254
@@ -457,10 +513,10 @@ class PrinterMqttWorker:
                 merged = dict(
                     self._latest_nozzle_info.get(
                         nid,
-                        {"id": nid, "snow": None, "rfid": None, "stat": None},
+                        {"id": nid, "raw_id": None, "snow": None, "rfid": None, "stat": None},
                     )
                 )
-                for field_key in ("snow", "rfid", "stat"):
+                for field_key in ("raw_id", "snow", "rfid", "stat"):
                     if inc.get(field_key) is not None:
                         merged[field_key] = inc[field_key]
                 self._latest_nozzle_info[nid] = merged
@@ -1041,16 +1097,31 @@ class PrinterMqttWorker:
         layer_num = _to_int(print_data.get("layer_num"))
         total_layer_num = _to_int(print_data.get("total_layer_num"))
         raw_mapping = print_data.get("ams_mapping")
-        mapping = [int(x) for x in raw_mapping if _to_int(x) is not None] if isinstance(raw_mapping, list) else []
+        if not isinstance(raw_mapping, list) or not raw_mapping:
+            raw_mapping = print_data.get("mapping")
+        curr_lookup_for_tray = self._slot_index_lookup()
+        known_lookup_for_tray = self._active_session.known_slots_by_idx if self._active_session else {}
+        mapping: list[int] = []
+        if isinstance(raw_mapping, list):
+            for x in raw_mapping:
+                xi = _to_int(x)
+                if xi is None:
+                    continue
+                if xi < 0 or xi == 255 or xi >= NOZZLE_UNBOUND_MIN or (xi >= 256 and (xi & 0xFF) == 0xFF):
+                    mapping.append(-1)
+                elif xi >= 256:
+                    norm_idx = self._normalize_tray_index(xi, curr_lookup_for_tray, known_lookup_for_tray)
+                    mapping.append(norm_idx if norm_idx is not None else -1)
+                else:
+                    mapping.append(xi)
 
         # 记录当前活跃槽位（兼容自动续料 Auto-Refill 及 P3C snow 编码）
         ams_block = print_data.get("ams")
         raw_tray_now = _to_int(ams_block.get("tray_now")) if isinstance(ams_block, dict) else None
-        curr_lookup_for_tray = self._slot_index_lookup()
         tray_now = self._normalize_tray_index(
             raw_tray_now,
             curr_lookup_for_tray,
-            self._active_session.known_slots_by_idx if self._active_session else {},
+            known_lookup_for_tray,
         )
 
         if curr_state == "RUNNING":

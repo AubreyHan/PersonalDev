@@ -9,6 +9,7 @@ import socket
 import ssl
 import xml.etree.ElementTree as ET
 import zipfile
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 from typing import Any
@@ -102,7 +103,7 @@ _RE_G92_E = re.compile(r"^G92\b.*\bE([+-]?\d+(?:\.\d+)?)", re.IGNORECASE)
 
 
 def parse_gcode_layer_extrusions(
-    gcode_text: str,
+    gcode_text: str | Iterable[str],
     default_filament_index: int = 1,
 ) -> tuple[dict[int, dict[int, float]], int]:
     """
@@ -131,7 +132,8 @@ def parse_gcode_layer_extrusions(
             # 单调非减，抵消回抽瞬间负值波动
             by_ly[layer_no] = round(max(prev_val, val), 5)
 
-    for raw_line in gcode_text.splitlines():
+    line_iter: Iterable[str] = io.StringIO(gcode_text) if isinstance(gcode_text, str) else gcode_text
+    for raw_line in line_iter:
         line = raw_line.strip()
         if not line:
             continue
@@ -406,32 +408,34 @@ def parse_3mf_bytes(
 
         thumb_url = compress_thumbnail_to_webp_data_url(thumb_bytes) if thumb_bytes else None
 
-        # 解析对应 plate 的 G-code 逐层挤出长度（用于中途换盘/多色失败的精确克数拆分）
+        # 解析对应 plate 的 G-code 逐层挤出长度（使用流式解压读取，避免整段解压放大内存突破 128m 上限）
         gcode_candidates = [
             f"Metadata/plate_{chosen_plate_idx}.gcode",
             f"Metadata/plate_{target_plate_idx}.gcode",
             "Metadata/plate_1.gcode",
         ]
-        gcode_bytes: bytes | None = None
+        gcode_name: str | None = None
         for cand in gcode_candidates:
             if cand in names:
-                gcode_bytes = zf.read(cand)
+                gcode_name = cand
                 break
-        if gcode_bytes is None:
+        if gcode_name is None:
             for n in sorted(names):
                 if re.match(r"Metadata/plate_\d+\.gcode$", n, re.IGNORECASE):
-                    gcode_bytes = zf.read(n)
+                    gcode_name = n
                     break
 
         layer_extrusions: dict[int, dict[int, float]] = {}
         total_layers = 0
-        if gcode_bytes:
+        if gcode_name:
             default_fil = usages[0].filament_index if usages else 1
             try:
-                layer_extrusions, total_layers = parse_gcode_layer_extrusions(
-                    gcode_bytes.decode("utf-8", errors="ignore"),
-                    default_filament_index=default_fil,
-                )
+                with zf.open(gcode_name, "r") as raw_gcode_stream:
+                    text_stream = io.TextIOWrapper(raw_gcode_stream, encoding="utf-8", errors="ignore")
+                    layer_extrusions, total_layers = parse_gcode_layer_extrusions(
+                        text_stream,
+                        default_filament_index=default_fil,
+                    )
             except Exception as exc:
                 logger.warning("解析 .3mf 内 G-code 逐层挤出量失败，将回退进度估算: %s", exc)
 
@@ -501,11 +505,17 @@ def download_3mf_via_ftps(
             buf = io.BytesIO()
             try:
                 ftp.retrbinary(f"RETR {remote_path}", buf.write)
-                raw = buf.getvalue()
-                if raw and zipfile.is_zipfile(io.BytesIO(raw)):
-                    return raw
+                if buf.tell() > 0:
+                    buf.seek(0)
+                    if zipfile.is_zipfile(buf):
+                        raw = buf.getvalue()
+                        buf.close()
+                        return raw
             except Exception as exc:
                 last_err = exc
+            finally:
+                if not buf.closed:
+                    buf.close()
             return None
 
         for remote_path in candidates:

@@ -18,4 +18,4 @@ services:
       BAMBU_ACCESS_CODE: ${BAMBU_ACCESS_CODE:-}
     # 在 ESXi Linux VM 上访问局域网 192.168.1.x 打印机最稳定方式
     network_mode: host
-    mem_limit: 128m
+    mem_limit: 512m

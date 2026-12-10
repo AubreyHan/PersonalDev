@@ -11,6 +11,7 @@ from ftps_parser import (
     build_3mf_candidate_paths,
     compress_thumbnail_to_webp_data_url,
     parse_3mf_bytes,
+    parse_gcode_layer_extrusions,
 )
 
 
@@ -143,3 +144,48 @@ M620 S255
     assert res.grams_for_layer_range(1, 2, None, fallback_start_pct=50, fallback_end_pct=100) == 20.0
     assert res.grams_for_layer_range(2, 0, 2, fallback_start_pct=0, fallback_end_pct=50) == 0.0
     assert res.grams_for_layer_range(2, 2, None, fallback_start_pct=50, fallback_end_pct=100) == 40.0
+
+
+def test_parse_gcode_streaming_equals_string_and_streams_from_3mf():
+    sample_gcode = "\n".join(
+        [
+            "; HEADER_BLOCK",
+            "; layer num/total_layer_count: 1/3",
+            "M83",
+            "M620 S0",
+            "G1 X10 Y10 E10.0",
+            "; layer num/total_layer_count: 2/3",
+            "G1 X20 Y20 E30.0",
+            "; layer num/total_layer_count: 3/3",
+            "G1 X30 Y30 E60.0",
+        ]
+    )
+    cum_str, layers_str = parse_gcode_layer_extrusions(sample_gcode, default_filament_index=1)
+    cum_gen, layers_gen = parse_gcode_layer_extrusions(
+        (line + "\n" for line in sample_gcode.splitlines()),
+        default_filament_index=1,
+    )
+
+    assert layers_str == 3
+    assert layers_gen == 3
+    assert cum_gen == cum_str == {1: {1: 10.0, 2: 40.0, 3: 100.0}}
+
+    slice_xml = """<?xml version="1.0" encoding="UTF-8"?>
+<config>
+  <plate>
+    <metadata key="index" value="1"/>
+    <metadata key="name" value="Stream_Plate"/>
+    <filament id="1" type="PETG" color="#FFFFFF" used_m="1.00" used_g="50.00"/>
+  </plate>
+</config>
+"""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("Metadata/slice_info.config", slice_xml.encode("utf-8"))
+        zf.writestr("Metadata/plate_1.gcode", sample_gcode.encode("utf-8"))
+
+    parsed = parse_3mf_bytes(buf.getvalue(), gcode_file="/Stream_Plate.gcode.3mf")
+    assert parsed.has_gcode_layers is True
+    assert parsed.total_layers == 3
+    assert parsed.grams_for_layer_range(1, start_layer_exclusive=0, end_layer_inclusive=2) == 20.0
+    assert parsed.grams_for_layer_range(1, start_layer_exclusive=2, end_layer_inclusive=3) == 30.0

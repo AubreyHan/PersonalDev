@@ -1220,3 +1220,374 @@ def test_worker_print_error_with_tray_now_255_and_paused_active_slot_emptied():
     assert runouts_2[0]["reason"] == "paused_slot_emptied_runout"
     assert runouts_2[0]["consumed_g_before_runout"] == 80.0
     cloud_2.close()
+
+
+def test_extract_real_p3c_firmware_payload_and_composite_mapping():
+    """回归测试：拓竹 P3C + AMS 3P 真机报文（id=33、zone_info、tray_weight=-1、00000000 空槽、mapping=8448）。"""
+    printer = _make_printer()
+    real_print: dict[str, Any] = {
+        "gcode_state": "RUNNING",
+        "mapping": [8448],
+        "ams": {
+            "ams": [
+                {
+                    "id": "33",
+                    "zone_info": [
+                        {"temp": "32.9", "humidity": "4", "humidity_raw": "19", "dry_time": 0, "zone_slots": [0, 1, 2, 3, 4, 5, 6]}
+                    ],
+                    "tray": [
+                        {
+                            "id": "0",
+                            "tray_uuid": "338111B03DD0415689D5DACCC42E334A",
+                            "tag_uid": "06F27DEA00000100",
+                            "tray_type": "PLA",
+                            "tray_sub_brands": "PLA Matte",
+                            "tray_info_idx": "GFA01",
+                            "tray_color": "0078BFFF",
+                            "tray_diameter": "1.75",
+                            "tray_weight": "1000",
+                            "remain": 25,
+                            "nozzle_temp_min": "190",
+                            "nozzle_temp_max": "230",
+                            "bed_temp": "0",
+                            "drying_temp": "55",
+                            "drying_time": "8",
+                        },
+                        *[
+                            {
+                                "id": str(i),
+                                "tray_uuid": ZERO_UUID,
+                                "tag_uid": "0000000000000000",
+                                "tray_type": "",
+                                "tray_sub_brands": "",
+                                "tray_color": "00000000",
+                                "tray_diameter": "1.75",
+                                "tray_weight": "-1",
+                                "remain": -1,
+                            }
+                            for i in range(1, 7)
+                        ],
+                    ],
+                }
+            ]
+        },
+        "vir_slot": [
+            {
+                "id": str(i),
+                "tray_uuid": ZERO_UUID,
+                "tag_uid": "0000000000000000",
+                "tray_type": "",
+                "tray_color": "00000000",
+                "tray_diameter": "1.75",
+                "tray_weight": "-1",
+                "remain": -1,
+            }
+            for i in range(249, 256)
+        ],
+    }
+
+    snap = extract_ams_payload(printer, real_print)
+    assert snap is not None
+    assert len(snap["ams_units"]) == 1
+    unit = snap["ams_units"][0]
+    assert unit["ams_id"] == "AMS-33"
+    assert unit["slot_count"] == 7
+    assert unit["temp"] == 32.9
+    assert unit["humidity"] == 19
+    assert unit["dry_time"] == 0
+
+    assert len(snap["slots"]) == 7
+    assert snap["slots"][0]["is_empty"] is False
+    assert snap["slots"][0]["tray_uuid"] == "338111B03DD0415689D5DACCC42E334A"
+    assert snap["slots"][0]["tray_weight_g"] == 1000.0
+    assert snap["slots"][0]["remain_pct"] == 25
+
+    for empty_slot in snap["slots"][1:]:
+        assert empty_slot["is_empty"] is True
+        assert empty_slot["tray_uuid"] is None
+        assert empty_slot["tag_uid"] is None
+        assert empty_slot["color_hex"] is None
+        assert empty_slot["tray_weight_g"] is None
+        assert empty_slot["remain_pct"] is None
+
+    http_client = httpx.Client(
+        base_url="https://example.workers.dev",
+        transport=httpx.MockTransport(lambda req: httpx.Response(200, json={"ok": True})),
+    )
+    cloud = CloudClient(CloudConfig(base_url="https://example.workers.dev", api_token="tok"), http_client=http_client)
+    worker = PrinterMqttWorker(printer=printer, cloud=cloud)
+    worker.handle_report_payload({"print": real_print})
+    lookup = worker._slot_index_lookup()
+    norm_idx = worker._normalize_tray_index(8448, lookup)
+    assert norm_idx == 0
+    assert worker._active_session is not None
+    assert worker._active_session.initial_ams_mapping == [0]
+    assert lookup[norm_idx]["tray_uuid"] == "338111B03DD0415689D5DACCC42E334A"
+    assert lookup[0]["tray_uuid"] == "338111B03DD0415689D5DACCC42E334A"
+
+
+def test_p3c_swaptek_nozzle_addr_id_clears_stale_slot3_and_detects_unbound_runout():
+    """回归测试：P3C Swaptek device.nozzle.info 按 addr_id 对齐，清除 Slot 3 残留缓存并识别 nozzle_unbound_runout。"""
+    import json
+
+    printer = _make_printer()
+
+    def build_real_p3c_msg(slot5_snow: int = 8452, slot5_rfid: int = 3, slot5_stat: int = 176) -> dict[str, Any]:
+        return {
+            "print": {
+                "gcode_state": "RUNNING",
+                "subtask_id": "3001",
+                "mc_percent": 65,
+                "layer_num": 42,
+                "mapping": [8448, 8452],
+                "device": {
+                    "nozzle": {
+                        "info": [
+                            {"id": 16, "addr_id": 0, "snow": 8448, "rfid": 3, "stat": 160},
+                            {"id": 17, "addr_id": 1, "snow": 65279, "rfid": 0, "stat": 1},
+                            {"id": 18, "addr_id": 2, "snow": 65023, "rfid": 0, "stat": 0},
+                            {"id": 19, "addr_id": 3, "snow": 64767, "rfid": 0, "stat": 1},
+                            {"id": 0, "addr_id": 4, "snow": slot5_snow, "rfid": slot5_rfid, "stat": slot5_stat},
+                        ]
+                    }
+                },
+                "ams": {
+                    "tray_now": "4",
+                    "ams": [
+                        {
+                            "id": "33",
+                            "zone_info": [
+                                {
+                                    "temp": "33.1",
+                                    "humidity": "4",
+                                    "humidity_raw": "20",
+                                    "dry_time": 0,
+                                    "zone_slots": [0, 1, 2, 3, 4, 5, 6],
+                                }
+                            ],
+                            "tray": [
+                                {
+                                    "id": "0",
+                                    "tray_uuid": "AC92678AC49A41E296CCAE95B0D104B0",
+                                    "tray_type": "PLA",
+                                    "tray_sub_brands": "PLA Matte",
+                                    "tray_color": "F99963FF",
+                                    "tray_weight": "1000",
+                                    "remain": 90,
+                                },
+                                {
+                                    "id": "1",
+                                    "tray_uuid": ZERO_UUID,
+                                    "tag_uid": "0000000000000000",
+                                    "tray_type": "",
+                                    "tray_color": "00000000",
+                                    "tray_weight": "-1",
+                                    "remain": -1,
+                                },
+                                {
+                                    "id": "2",
+                                    "tray_uuid": "338111B03DD0415689D5DACCC42E334A",
+                                    "tag_uid": "06F27DEA00000100",
+                                    "tray_type": "PLA",
+                                    "tray_sub_brands": "PLA Matte",
+                                    "tray_color": "0078BFFF",
+                                    "tray_weight": "1000",
+                                    "remain": 6,
+                                },
+                                {
+                                    "id": "3",
+                                    "tray_uuid": ZERO_UUID,
+                                    "tag_uid": "0000000000000000",
+                                    "tray_type": "",
+                                    "tray_color": "00000000",
+                                    "tray_weight": "-1",
+                                    "remain": -1,
+                                },
+                                {
+                                    "id": "4",
+                                    "tray_uuid": "4CCF3E041F2C4B8282FB5415E692961D",
+                                    "tray_type": "PLA",
+                                    "tray_sub_brands": "PLA Metal",
+                                    "tray_color": "AA6443FF",
+                                    "tray_weight": "1000",
+                                    "remain": 99,
+                                },
+                                {
+                                    "id": "5",
+                                    "tray_uuid": ZERO_UUID,
+                                    "tag_uid": "0000000000000000",
+                                    "tray_type": "",
+                                    "tray_color": "00000000",
+                                    "tray_weight": "-1",
+                                    "remain": -1,
+                                },
+                                {
+                                    "id": "6",
+                                    "tray_uuid": ZERO_UUID,
+                                    "tag_uid": "0000000000000000",
+                                    "tray_type": "",
+                                    "tray_color": "00000000",
+                                    "tray_weight": "-1",
+                                    "remain": -1,
+                                },
+                            ],
+                        }
+                    ],
+                },
+            }
+        }
+
+    msg1 = build_real_p3c_msg()
+    snap = extract_ams_payload(printer, msg1["print"])
+    assert snap is not None
+    slot1, slot2, slot3, slot4, slot5 = snap["slots"][:5]
+    assert slot1["is_empty"] is False
+    assert slot1["color_hex"] == "F99963FF"
+    assert slot2["is_empty"] is True
+    assert slot3["is_empty"] is True
+    assert slot3["tray_uuid"] is None
+    assert slot3["material"] is None
+    assert slot3["color_hex"] is None
+    assert slot3["remain_pct"] is None
+    assert slot4["is_empty"] is True
+    assert slot5["is_empty"] is False
+    assert slot5["color_hex"] == "AA6443FF"
+
+    posted: list[tuple[str, dict[str, Any]]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        posted.append((request.url.path, json.loads(request.content.decode("utf-8"))))
+        return httpx.Response(200, json={"ok": True})
+
+    http_client = httpx.Client(base_url="https://example.workers.dev", transport=httpx.MockTransport(handler))
+    cloud = CloudClient(CloudConfig(base_url="https://example.workers.dev", api_token="tok"), http_client=http_client)
+    worker = PrinterMqttWorker(printer=printer, cloud=cloud)
+
+    worker.handle_report_payload(build_real_p3c_msg(slot5_snow=8452, slot5_rfid=3, slot5_stat=176))
+    worker.handle_report_payload(build_real_p3c_msg(slot5_snow=65023, slot5_rfid=0, slot5_stat=0))
+
+    runouts = [body for path, body in posted if path == "/api/ingest/filament-runout"]
+    assert len(runouts) == 1
+    assert runouts[0]["reason"] == "nozzle_unbound_runout"
+    assert runouts[0]["ams_id"] == "AMS-33"
+    assert runouts[0]["slot_id"] == "5"
+    assert runouts[0]["tray_uuid"] == "4CCF3E041F2C4B8282FB5415E692961D"
+
+
+def test_p3c_multi_frame_nozzle_unbound_runout_and_idle_unload_no_false_positive():
+    """回归测试：P3C 跨帧先改 snow (stat=1) 后归零 stat=0 的断料检测，及 FINISH 手动卸料不误报。"""
+    import json
+
+    printer = _make_printer()
+    uuid_orange = "AC92678AC49A41E296CCAE95B0D104B0"
+
+    def make_msg(
+        gcode_state: str,
+        subtask_id: str,
+        slot5_occupied: bool,
+        nozzle4_snow: int,
+        nozzle4_rfid: int,
+        nozzle4_stat: int,
+    ) -> dict[str, Any]:
+        slot5_tray = (
+            {
+                "id": "4",
+                "tray_uuid": uuid_orange,
+                "tag_uid": "3D49B74100000100",
+                "tray_type": "PLA",
+                "tray_sub_brands": "PLA Matte",
+                "tray_color": "F99963FF",
+                "tray_weight": "1000",
+                "remain": 7,
+            }
+            if slot5_occupied
+            else {
+                "id": "4",
+                "tray_uuid": ZERO_UUID,
+                "tag_uid": "0000000000000000",
+                "tray_type": "",
+                "tray_color": "00000000",
+                "tray_weight": "-1",
+                "remain": -1,
+            }
+        )
+        return {
+            "print": {
+                "gcode_state": gcode_state,
+                "subtask_id": subtask_id,
+                "mc_percent": 75,
+                "layer_num": 50,
+                "mapping": [8452],
+                "device": {
+                    "nozzle": {
+                        "info": [
+                            {"id": 20, "addr_id": 4, "snow": nozzle4_snow, "rfid": nozzle4_rfid, "stat": nozzle4_stat},
+                        ]
+                    }
+                },
+                "ams": {
+                    "tray_now": "4" if slot5_occupied else "255",
+                    "ams": [
+                        {
+                            "id": "33",
+                            "tray": [
+                                {"id": str(i), "tray_uuid": ZERO_UUID, "tray_type": "", "tray_color": "00000000", "tray_weight": "-1", "remain": -1}
+                                for i in range(4)
+                            ]
+                            + [slot5_tray]
+                            + [
+                                {"id": str(i), "tray_uuid": ZERO_UUID, "tray_type": "", "tray_color": "00000000", "tray_weight": "-1", "remain": -1}
+                                for i in range(5, 7)
+                            ],
+                        }
+                    ],
+                },
+            }
+        }
+
+    posted_a: list[tuple[str, dict[str, Any]]] = []
+    http_a = httpx.Client(
+        base_url="https://example.workers.dev",
+        transport=httpx.MockTransport(
+            lambda req: (
+                posted_a.append((req.url.path, json.loads(req.content.decode("utf-8"))))
+                or httpx.Response(200, json={"ok": True})
+            )
+        ),
+    )
+    cloud_a = CloudClient(CloudConfig(base_url="https://example.workers.dev", api_token="tok"), http_client=http_a)
+    worker_a = PrinterMqttWorker(printer=printer, cloud=cloud_a)
+
+    worker_a.handle_report_payload(make_msg("RUNNING", "3901", True, 8452, 6, 161))
+    worker_a.handle_report_payload(make_msg("RUNNING", "3901", False, 64511, 0, 1))
+    assert [p for p, _ in posted_a if p == "/api/ingest/filament-runout"] == []
+
+    worker_a.handle_report_payload(make_msg("RUNNING", "3901", False, 64511, 0, 0))
+    worker_a.handle_report_payload(make_msg("RUNNING", "3901", False, 64511, 0, 0))
+
+    runouts_a = [b for p, b in posted_a if p == "/api/ingest/filament-runout"]
+    assert len(runouts_a) == 1
+    assert runouts_a[0]["reason"] == "nozzle_unbound_runout"
+    assert runouts_a[0]["ams_id"] == "AMS-33"
+    assert runouts_a[0]["slot_id"] == "5"
+    assert runouts_a[0]["tray_uuid"] == uuid_orange
+
+    posted_b: list[tuple[str, dict[str, Any]]] = []
+    http_b = httpx.Client(
+        base_url="https://example.workers.dev",
+        transport=httpx.MockTransport(
+            lambda req: (
+                posted_b.append((req.url.path, json.loads(req.content.decode("utf-8"))))
+                or httpx.Response(200, json={"ok": True})
+            )
+        ),
+    )
+    cloud_b = CloudClient(CloudConfig(base_url="https://example.workers.dev", api_token="tok"), http_client=http_b)
+    worker_b = PrinterMqttWorker(printer=printer, cloud=cloud_b)
+
+    worker_b.handle_report_payload(make_msg("FINISH", "3999", True, 8452, 6, 161))
+    worker_b.handle_report_payload(make_msg("FINISH", "3999", False, 64511, 0, 0))
+    assert [p for p, _ in posted_b if p == "/api/ingest/filament-runout"] == []
+
+    worker_b.handle_report_payload(make_msg("RUNNING", "4001", False, 64511, 0, 0))
+    assert [p for p, _ in posted_b if p == "/api/ingest/filament-runout"] == []
