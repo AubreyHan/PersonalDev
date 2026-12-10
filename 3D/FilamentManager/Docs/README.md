@@ -40,6 +40,11 @@ FilamentManager 是一套面向个人 3D 打印玩家的**两段式云边解耦*
 
 ## 变更日志 (Changelog)
 
+- **2026-12-10 (edge v1.9)**：修复 `edge-agent/src/mqtt_worker.py` 断料事件漏判与跨色续打重复计费问题（生成 [ESXI_EDGE_AGENT_UPDATE_v1.9.md](./ESXI_EDGE_AGENT_UPDATE_v1.9.md)）：
+  1. 维护 `_nozzle_last_bound` 跨帧记忆与增量 `device.nozzle.info` 逐字段合并，消除 `snow` 先变 `65023`、后续帧 `stat`/`rfid` 才归零的 2 帧分包漏判（待机解绑人工取料不误判）；
+  2. 拓宽 `print_error`/`hms` 断料告警码（`07xx2000`、`12xx8001`、`12xx8011`、`03008003`、`03008007`），兼容 `tray_now=255` 及 `snow` 编码回退定位；
+  3. 纳入 `PREPARE` 状态，新增 `cross_color_handover_exhausted`（跨色续打）与 `paused_slot_emptied_runout`（暂停期活跃槽位变空）识别及诊断日志；
+  4. 保存 `initial_ams_mapping` 并在 `ams_mapping` 重映射时即时绑定接替槽位，按换盘节点分段结算，防止前卷已扣克数被重复扣在接替卷头上。
 - **2026-12-06 (v1.9)**：
   1. **防卡料剪断误清零（方案 A）**：打印机上报 `/api/ingest/filament-runout` 改为「照常扣除本截 G-code 精确消耗 + 置 `runout_confirmed = 1` 进入待确认态」，不再自动清零或篡改初始容量；耗材库顶部与详情页提供一键「确认物理用完并纠偏」与「卡料剪断/误报（`dismiss_runout`）」按钮；若理顺后重新装回 AMS（离线归位后再上机或手绑），自动清除断料标记，历史台账毫发无损。
   2. **耗材库两级分组与同类型合并总量展示**：支持按大类（`PLA`/`PETG`）→ 细分系列（`PLA Basic`/`PLA Matte`）两级折叠分组，同品牌/系列/颜色/线径多卷耗材在主界面合并展示总量与总卷数，点击展开查看每卷明细。
