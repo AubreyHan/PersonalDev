@@ -264,10 +264,11 @@ export const api = {
         method: 'PATCH',
         body: JSON.stringify(payload),
       }),
-    reconcileEmpty: (id: number) =>
+    reconcileEmpty: (id: number, options?: { forceManualRunout?: boolean }) =>
       request<{
         ok: boolean;
         already_reconciled: boolean;
+        manual_override?: boolean;
         old_initial_weight_g: number;
         new_initial_weight_g: number;
         old_remaining_weight_g: number;
@@ -275,6 +276,9 @@ export const api = {
         updated_logs_count: number;
       }>(`/api/spools/${id}/reconcile-empty`, {
         method: 'POST',
+        ...(options?.forceManualRunout
+          ? { body: JSON.stringify({ force_manual_runout: true }) }
+          : {}),
       }),
     delete: (id: number) => request<{ ok: boolean }>(`/api/spools/${id}`, { method: 'DELETE' }),
   },

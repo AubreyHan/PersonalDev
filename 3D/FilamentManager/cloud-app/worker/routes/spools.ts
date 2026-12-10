@@ -59,6 +59,10 @@ const patchSpoolSchema = z.object({
   notes: z.string().max(1000).optional(),
 });
 
+const reconcileEmptySchema = z.object({
+  force_manual_runout: z.boolean().optional().default(false),
+});
+
 interface JoinedSpoolRow {
   id: number;
   spool_code: string;
@@ -506,6 +510,50 @@ spoolsRoutes.post('/:id/reconcile-empty', async (c) => {
   const id = Number(c.req.param('id'));
   if (!Number.isInteger(id) || id <= 0) {
     return c.json({ error: 'Invalid spool id' }, 400);
+  }
+
+  const rawBody = await c.req.text();
+  let parsedBody: unknown = {};
+  if (rawBody.trim().length > 0) {
+    try {
+      parsedBody = JSON.parse(rawBody);
+    } catch {
+      return c.json({ error: 'Invalid JSON body' }, 400);
+    }
+  }
+  const parsed = reconcileEmptySchema.safeParse(parsedBody);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid request body', details: parsed.error.flatten() }, 400);
+  }
+
+  if (parsed.data.force_manual_runout) {
+    const existing = await c.env.DB
+      .prepare('SELECT id, runout_confirmed FROM spools WHERE id = ?')
+      .bind(id)
+      .first<{ id: number; runout_confirmed: number }>();
+    if (!existing) {
+      return c.json({ error: 'Spool not found' }, 404);
+    }
+
+    if (existing.runout_confirmed !== 1) {
+      const now = new Date().toISOString();
+      await c.env.DB
+        .prepare(
+          `UPDATE spools
+           SET runout_confirmed = 1,
+               runout_confirmed_at = COALESCE(runout_confirmed_at, ?),
+               updated_at = ?
+           WHERE id = ?`,
+        )
+        .bind(now, now, id)
+        .run();
+    }
+
+    const result = await reconcileSpoolRunout(c.env.DB, id, {
+      markEmpty: true,
+      requireRunoutConfirmed: false,
+    });
+    return c.json({ ...result.body, manual_override: true }, result.status);
   }
 
   const result = await reconcileSpoolRunout(c.env.DB, id, { markEmpty: true });

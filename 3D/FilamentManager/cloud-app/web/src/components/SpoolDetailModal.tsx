@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { RotateCcw, Scale, Trash2 } from 'lucide-react';
+import { AlertTriangle, RotateCcw, Scale, Trash2 } from 'lucide-react';
 import { api, type Spool, type SpoolRecentJob, type WeightLog } from '../api/client';
 import { Modal, SpoolSwatch, StatusBadge } from './SpoolSwatch';
 import { formatDateTime, WEIGHT_REASON_LABEL } from '../constants/presets';
@@ -24,8 +24,12 @@ export function SpoolDetailModal({
   const [colorName, setColorName] = useState('');
   const [notes, setNotes] = useState('');
   const [busy, setBusy] = useState(false);
+  const [confirmManualEmpty, setConfirmManualEmpty] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   useEffect(() => {
+    setConfirmManualEmpty(false);
+    setActionError(null);
     if (!spoolId) {
       setSpool(null);
       return;
@@ -50,6 +54,8 @@ export function SpoolDetailModal({
 
   async function reloadDetail() {
     if (!spoolId) return;
+    setConfirmManualEmpty(false);
+    setActionError(null);
     const res = await api.spools.get(spoolId);
     setSpool(res.spool);
     setLogs(res.weight_logs);
@@ -133,6 +139,26 @@ export function SpoolDetailModal({
       await api.spools.update(spool.id, { dismiss_runout: true });
       await reloadDetail();
       await onMutated(`已忽略 ${spool.spool_code} 的断料标记，保留当前余量与历史台账`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleForceManualEmpty() {
+    if (!spool) return;
+    setBusy(true);
+    setActionError(null);
+    try {
+      const res = await api.spools.reconcileEmpty(spool.id, { forceManualRunout: true });
+      setConfirmManualEmpty(false);
+      await reloadDetail();
+      await onMutated(
+        res.already_reconciled
+          ? `${spool.spool_code} 已完成过终盘纠偏`
+          : `已手动强制归零移入「已用完」并回溯纠偏：初始容量 ${res.old_initial_weight_g}g → ${res.new_initial_weight_g}g`,
+      );
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : '强制归零纠偏失败');
     } finally {
       setBusy(false);
     }
@@ -395,12 +421,19 @@ export function SpoolDetailModal({
                     物理用完（归零并回溯纠偏）
                   </button>
                 ) : (
-                  <span
-                    className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] text-slate-400"
-                    title="为防止误操作，需等待打印机上报该卷耗材用完信号后，系统才会自动归零并回溯纠偏"
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      setActionError(null);
+                      setConfirmManualEmpty((prev) => !prev);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg border border-amber-200 bg-amber-50/70 px-2.5 py-1.5 font-medium text-amber-800 hover:bg-amber-100 disabled:opacity-50"
+                    title="尚未收到打印机自动用完信号；如已手动剪断尾料、打印完成恰好用尽或漏报断料信号，可二次确认后强制归零并回溯纠偏"
                   >
-                    等待打印机用完信号后方可纠偏
-                  </span>
+                    <AlertTriangle className="h-3.5 w-3.5" />
+                    手动确认用完（强制归零纠偏）
+                  </button>
                 )}
                 <button
                   type="button"
@@ -421,6 +454,46 @@ export function SpoolDetailModal({
                 保存修改
               </button>
             </div>
+
+            {spool.status !== 'empty' && spool.runout_confirmed !== 1 && confirmManualEmpty && (
+              <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950">
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                  <div className="space-y-1">
+                    <div className="font-semibold">
+                      二次确认：尚未收到打印机用完信号，确定将 {spool.spool_code} 强制归零？
+                    </div>
+                    <p className="text-[11px] leading-relaxed text-amber-900/90">
+                      适用于手动剪断尾料、打印完成恰好耗尽或漏报断料信号的场景。确认后将把余量置为 0g、移入「已用完」页面，并按历史累计打印消耗反向回溯重算初始容量与历史余量（不会因空盘留在 AMS 而复活）。
+                    </p>
+                  </div>
+                </div>
+                <div className="mt-2.5 flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => setConfirmManualEmpty(false)}
+                    className="rounded-lg border border-amber-300 bg-white px-2.5 py-1 font-medium text-amber-900 hover:bg-amber-100/60 disabled:opacity-50"
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={handleForceManualEmpty}
+                    className="rounded-lg bg-amber-600 px-3 py-1 font-semibold text-white hover:bg-amber-700 disabled:opacity-50"
+                  >
+                    确认强制归零并移入「已用完」
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {actionError && (
+              <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                {actionError}
+              </div>
+            )}
           </div>
 
           {/* 工艺参数 */}

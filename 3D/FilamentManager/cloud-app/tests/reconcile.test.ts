@@ -830,4 +830,149 @@ describe('Spool Negative Weight & Back-Propagation Reconcile Engine', () => {
       initial_weight_g: 1000,
     });
   });
+
+  it('Scenario 7: manual force_manual_runout override allows zeroing & back-reconciling when runout_confirmed=0 while preserving default 400 gate', async () => {
+    // 1. Seed a full 1000g spool in AMS (runout_confirmed defaults to 0)
+    await postIngest('/ams-snapshot', {
+      printer_serial: PRINTER_SERIAL,
+      printer_name: 'P3C',
+      ams_units: [{ ams_id: 'AMS-33', slot_count: 7 }],
+      slots: [
+        {
+          ams_id: 'AMS-33',
+          slot_id: '5',
+          is_empty: false,
+          tray_uuid: UUID_A,
+          material: 'PLA',
+          sub_brand: 'PLA Matte',
+          color_hex: 'F99963FF',
+          tray_weight_g: 1000,
+          remain_pct: 100,
+        },
+      ],
+    });
+
+    const sp = await env.DB
+      .prepare('SELECT id FROM spools WHERE tray_uuid = ?')
+      .bind(UUID_A)
+      .first<{ id: number }>();
+    expect(sp).not.toBeNull();
+    const spoolId = sp!.id;
+
+    // 2. Consume 260.5g via print-job -> remaining_weight_g = 739.5, runout_confirmed still 0
+    await postIngest('/print-job', {
+      printer_serial: PRINTER_SERIAL,
+      dedup_key: 'job-manual-force-1',
+      plate_name: 'Manual_Tail_Cut',
+      status: 'finished',
+      progress_pct: 100,
+      duration_sec: 1800,
+      usage_source: '3mf',
+      finished_at: '2026-12-05T10:00:00Z',
+      usages: [
+        {
+          ams_id: 'AMS-33',
+          slot_id: '5',
+          tray_uuid: UUID_A,
+          material: 'PLA Matte',
+          color_hex: 'F99963FF',
+          planned_g: 260.5,
+        },
+      ],
+    });
+
+    // 3. Default gate MUST still reject bare calls, force_manual_runout: false, and invalid JSON with 400
+    const bareRes = await SELF.fetch(`https://example.com/api/spools/${spoolId}/reconcile-empty`, {
+      method: 'POST',
+      headers: { cookie },
+    });
+    expect(bareRes.status).toBe(400);
+    expect((await bareRes.json()) as { code?: string }).toMatchObject({ code: 'RUNOUT_NOT_CONFIRMED' });
+
+    const falseRes = await SELF.fetch(`https://example.com/api/spools/${spoolId}/reconcile-empty`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ force_manual_runout: false }),
+    });
+    expect(falseRes.status).toBe(400);
+    expect((await falseRes.json()) as { code?: string }).toMatchObject({ code: 'RUNOUT_NOT_CONFIRMED' });
+
+    const invalidJsonRes = await SELF.fetch(`https://example.com/api/spools/${spoolId}/reconcile-empty`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: '{invalid-json',
+    });
+    expect(invalidJsonRes.status).toBe(400);
+
+    // 4. Explicit force_manual_runout: true overrides gate, marks runout_confirmed=1, zeroes & back-reconciles
+    const forceRes = await SELF.fetch(`https://example.com/api/spools/${spoolId}/reconcile-empty`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ force_manual_runout: true }),
+    });
+    expect(forceRes.status).toBe(200);
+    const forceBody = (await forceRes.json()) as {
+      ok: boolean;
+      already_reconciled: boolean;
+      manual_override?: boolean;
+      old_initial_weight_g: number;
+      new_initial_weight_g: number;
+      old_remaining_weight_g: number;
+      new_remaining_weight_g: number;
+    };
+    expect(forceBody).toMatchObject({
+      ok: true,
+      already_reconciled: false,
+      manual_override: true,
+      old_initial_weight_g: 1000,
+      new_initial_weight_g: 260.5,
+      old_remaining_weight_g: 739.5,
+      new_remaining_weight_g: 0,
+    });
+
+    // 5. Verify D1 spool fields & cleared location
+    const spoolRow = await env.DB
+      .prepare(
+        `SELECT status, runout_confirmed, runout_confirmed_at, initial_weight_g, remaining_weight_g,
+                loc_printer, loc_ams, loc_slot
+         FROM spools WHERE id = ?`,
+      )
+      .bind(spoolId)
+      .first<Record<string, unknown>>();
+    expect(spoolRow).toMatchObject({
+      status: 'empty',
+      runout_confirmed: 1,
+      initial_weight_g: 260.5,
+      remaining_weight_g: 0,
+      loc_printer: '无',
+      loc_ams: '无',
+      loc_slot: '无',
+    });
+    expect(spoolRow?.runout_confirmed_at).not.toBeNull();
+
+    // 6. Verify back-reconciled weight logs (init & print_job recalculated, reconcile_empty appended)
+    const logs = await env.DB
+      .prepare('SELECT reason, delta_g, after_weight_g FROM spool_weight_logs WHERE spool_id = ? ORDER BY id ASC')
+      .bind(spoolId)
+      .all<{ reason: string; delta_g: number; after_weight_g: number }>();
+    expect(logs.results).toEqual([
+      { reason: 'init', delta_g: 260.5, after_weight_g: 260.5 },
+      { reason: 'print_job', delta_g: -260.5, after_weight_g: 0 },
+      { reason: 'reconcile_empty', delta_g: -739.5, after_weight_g: 0 },
+    ]);
+
+    // 7. Second force call stays idempotent
+    const secondForceRes = await SELF.fetch(`https://example.com/api/spools/${spoolId}/reconcile-empty`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ force_manual_runout: true }),
+    });
+    expect(secondForceRes.status).toBe(200);
+    expect((await secondForceRes.json()) as { already_reconciled: boolean; manual_override?: boolean }).toMatchObject({
+      already_reconciled: true,
+      manual_override: true,
+      new_initial_weight_g: 260.5,
+      new_remaining_weight_g: 0,
+    });
+  });
 });
