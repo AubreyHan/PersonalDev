@@ -559,6 +559,7 @@ String filamentToJson(const FilamentInfo& info) {
     doc["detail"] = info.detailedType;
     doc["material_id"] = info.materialId;
     doc["variant_id"] = info.variantId;
+    doc["color_name"] = info.colorName;
     doc["color_count"] = info.colorCount;
     doc["color1"] = formatRgbHex(info.colorRGBA1);
     doc["color_hex"] = formatRgbaHex(info.colorRGBA1);

@@ -16,6 +16,7 @@ struct FilamentInfo {
     String detailedType;     // e.g. "PLA Basic", "PETG HF"
     String materialId;       // Block 1 [8..15], e.g. "GFA00"
     String variantId;        // Block 1 [0..7]
+    String colorName;        // Resolved official Chinese color name
     uint8_t colorCount = 1;  // 1 or 2
     uint32_t colorRGBA1 = 0x00AE42FF;
     uint32_t colorRGBA2 = 0x00000000;
