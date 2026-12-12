@@ -110,7 +110,7 @@ void CloudSync::taskLoop() {
             int httpCode = 0;
             String assignedCode;
             String errMsg;
-            bool ok = uploadOnePending(httpCode, assignedCode, errMsg);
+            bool ok = uploadOnePending(payload, httpCode, assignedCode, errMsg);
             busy_ = false;
 
             if (ok) {
@@ -228,16 +228,13 @@ void CloudSync::syncUuids() {
     http.end();
 }
 
-bool CloudSync::uploadOnePending(int& outHttpCode, String& outAssignedCode, String& outErr) {
+bool CloudSync::uploadOnePending(const String& jsonBody,
+                                 int& outHttpCode,
+                                 String& outAssignedCode,
+                                 String& outErr) {
     outHttpCode = 0;
     outAssignedCode = "";
     outErr = "";
-
-    String uuid;
-    String jsonBody;
-    if (!store_.peekNextPending(uuid, jsonBody)) {
-        return false;
-    }
 
     String url = String(CLOUD_BASE_URL) + "/api/ingest/rfid-scan";
 

@@ -28,7 +28,7 @@ private:
 
     void syncCatalog();
     void syncUuids();
-    bool uploadOnePending(int& outHttpCode, String& outAssignedCode, String& outErr);
+    bool uploadOnePending(const String& jsonBody, int& outHttpCode, String& outAssignedCode, String& outErr);
 
     LocalStore& store_;
     TaskHandle_t taskHandle_ = nullptr;
