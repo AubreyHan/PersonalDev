@@ -6,9 +6,6 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 
-class HTTPClient;
-class WiFiClientSecure;
-
 /**
  * @brief Async Wi-Fi + FilamentManager HTTPS sync task running on Core 0.
  */
@@ -30,11 +27,8 @@ private:
     static void taskEntry(void* arg);
     void taskLoop();
 
-    bool syncCatalog(WiFiClientSecure& client, HTTPClient& http);
-    bool syncUuids(WiFiClientSecure& client, HTTPClient& http);
-    bool uploadOnePending(WiFiClientSecure& client,
-                          HTTPClient& http,
-                          const String& jsonBody,
+    bool syncBundle();
+    bool uploadOnePending(const String& jsonBody,
                           int& outHttpCode,
                           String& outAssignedCode,
                           String& outErr);
