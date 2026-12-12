@@ -1,5 +1,7 @@
 #pragma once
 
+#include "pn532_transport.h"
+
 #include <Arduino.h>
 #include <functional>
 #include <stdint.h>
@@ -26,7 +28,7 @@ struct BtDeviceItem {
     bool likelyReader = false;
 };
 
-class BtTransport {
+class BtTransport : public IPn532Transport {
 public:
     using StatusCb = std::function<void(const char*)>;
     using LogCb = std::function<void(const char*)>;
@@ -54,16 +56,16 @@ public:
     bool connectSaved(StatusCb statusCb = nullptr);
     void disconnect();
 
-    bool isConnected();
+    bool isConnected() override;
     BtMode connectedMode() const { return activeMode_; }
     String connectedName() const { return activeName_; }
     String connectedAddress() const { return activeAddress_; }
     String activeServiceSummary() const { return serviceSummary_; }
 
-    size_t writeBytes(const uint8_t* data, size_t len);
-    int available();
-    int readByte();
-    void flushRx();
+    size_t writeBytes(const uint8_t* data, size_t len) override;
+    int available() override;
+    int readByte() override;
+    void flushRx() override;
 
     // Called from BLE notification callback on BTC thread
     void pushRxBytes(const uint8_t* data, size_t len);

@@ -1,7 +1,7 @@
 #pragma once
 
 #include "bambu_rfid.h"
-#include "bt_transport.h"
+#include "pn532_transport.h"
 
 #include <Arduino.h>
 #include <functional>
@@ -19,7 +19,7 @@ public:
     using StatusCb = std::function<void(const char*)>;
     using LogCb = std::function<void(const char*)>;
 
-    explicit Pn532Hsu(BtTransport& bt) : bt_(bt) {}
+    explicit Pn532Hsu(IPn532Transport& transport) : transport_(transport) {}
 
     void setLogCallback(LogCb cb) { logCb_ = cb; }
 
@@ -79,7 +79,7 @@ private:
                       size_t maxOutLen,
                       uint32_t deadlineMs);
 
-    BtTransport& bt_;
+    IPn532Transport& transport_;
     bool ready_ = false;
     String firmwareVersion_;
     LogCb logCb_;
