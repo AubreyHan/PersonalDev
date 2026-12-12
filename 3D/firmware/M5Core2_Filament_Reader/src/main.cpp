@@ -7,7 +7,6 @@
 
 #include <Arduino.h>
 #include <M5Unified.h>
-#include <esp_bt.h>
 
 namespace {
 
@@ -65,7 +64,6 @@ void setup() {
     M5.Display.setRotation(1);
     M5.Display.setBrightness(100);
     setCpuFrequencyMhz(160);
-    btStop();
 
     Serial.begin(115200);
     delay(150);

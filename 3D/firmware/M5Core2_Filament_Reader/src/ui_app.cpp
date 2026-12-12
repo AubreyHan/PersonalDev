@@ -1,15 +1,13 @@
 #include "ui_app.h"
 
-#include <Adafruit_NeoPixel.h>
 #include <WiFi.h>
+#include <esp32-hal-rmt.h>
 #include <esp_sleep.h>
 #include <stdio.h>
 
 namespace {
 
 constexpr uint8_t kNeoPixelPin = 25;
-constexpr uint16_t kNeoPixelCount = 10;
-Adafruit_NeoPixel gStrip(kNeoPixelCount, kNeoPixelPin, NEO_GRB + NEO_KHZ800);
 
 constexpr uint32_t kAutoPowerOffMs = 300000UL;  // 5 minutes inactivity
 constexpr uint32_t kPollIntervalMs = 400;
@@ -65,10 +63,18 @@ void UiApp::touchActivity() {
 }
 
 void UiApp::turnOffNeoPixels() {
-    gStrip.begin();
-    gStrip.setBrightness(0);
-    gStrip.clear();
-    gStrip.show();
+    rmt_obj_t* rmt = rmtInit(kNeoPixelPin, RMT_TX_MODE, RMT_MEM_256);
+    if (!rmt) return;
+    rmtSetTick(rmt, 100.0f);  // 100ns tick -> WS2812 T0H=400ns, T0L=800ns
+    rmt_data_t zeroBits[240];
+    for (int i = 0; i < 240; ++i) {
+        zeroBits[i].level0 = 1;
+        zeroBits[i].duration0 = 4;
+        zeroBits[i].level1 = 0;
+        zeroBits[i].duration1 = 8;
+    }
+    rmtWriteBlocking(rmt, zeroBits, 240);
+    rmtDeinit(rmt);
 }
 
 void UiApp::showToast(const String& msg, uint32_t durationMs) {

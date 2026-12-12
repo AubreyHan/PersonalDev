@@ -24,7 +24,7 @@ struct UuidEntry {
 
 struct PendingItem {
     String trayUuid;
-    bool overwrite = false;
+    bool overwrite;
     String payloadJson;
 };
 
