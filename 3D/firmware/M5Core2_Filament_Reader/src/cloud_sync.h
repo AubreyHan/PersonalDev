@@ -16,6 +16,7 @@ public:
     void begin();
     void notifyNewPending();
     void triggerSyncNow();
+    void setRfReadingPaused(bool paused);
     void requestShutdown(uint32_t maxWaitMs = 4000);
 
     bool isWifiConnected() const;
@@ -34,6 +35,7 @@ private:
     TaskHandle_t taskHandle_ = nullptr;
     volatile bool shutdownRequested_ = false;
     volatile bool busy_ = false;
+    volatile bool rfPaused_ = false;
     volatile bool forceCatalogUuidSync_ = false;
     bool initialSyncedForLink_ = false;
     uint32_t nextInitialSyncRetryMs_ = 0;

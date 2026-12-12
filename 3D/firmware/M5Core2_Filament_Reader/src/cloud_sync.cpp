@@ -53,6 +53,13 @@ void CloudSync::triggerSyncNow() {
     }
 }
 
+void CloudSync::setRfReadingPaused(bool paused) {
+    rfPaused_ = paused;
+    if (!paused && taskHandle_) {
+        xTaskNotifyGive(taskHandle_);
+    }
+}
+
 void CloudSync::requestShutdown(uint32_t maxWaitMs) {
     shutdownRequested_ = true;
     if (taskHandle_) {
@@ -102,14 +109,20 @@ void CloudSync::taskLoop() {
                           WiFi.RSSI());
         }
 
+        if (rfPaused_) {
+            ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(100));
+            continue;
+        }
+
         uint32_t now = millis();
         if ((forceCatalogUuidSync_ ||
              (!initialSyncedForLink_ && static_cast<int32_t>(now - nextInitialSyncRetryMs_) >= 0)) &&
-            !shutdownRequested_) {
+            !shutdownRequested_ &&
+            !rfPaused_) {
             forceCatalogUuidSync_ = false;
             busy_ = true;
             bool catOk = syncCatalog();
-            bool uuidOk = (!shutdownRequested_) ? syncUuids() : false;
+            bool uuidOk = (!shutdownRequested_ && !rfPaused_) ? syncUuids() : false;
             busy_ = false;
             if (catOk && uuidOk) {
                 initialSyncedForLink_ = true;
@@ -119,6 +132,7 @@ void CloudSync::taskLoop() {
         }
 
         while (!shutdownRequested_ &&
+               !rfPaused_ &&
                WiFi.status() == WL_CONNECTED &&
                store_.pendingCount() > 0 &&
                static_cast<int32_t>(millis() - nextUploadTryMs_) >= 0) {

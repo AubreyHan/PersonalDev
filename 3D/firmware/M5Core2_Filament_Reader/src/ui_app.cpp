@@ -283,7 +283,9 @@ void UiApp::update() {
                     drawOverlay("正在读取耗材", uidHex.c_str());
 
                     FilamentInfo info;
+                    sync_.setRfReadingPaused(true);
                     ReadStatus st = pn532_.readSelectedTarget(uid, uidLen, atqa, sak, info, nullptr);
+                    sync_.setRfReadingPaused(false);
                     if (st == READ_OK && info.sourceType == "Bambu RFID" && info.coreBlocksComplete) {
                         store_.enrichFromCatalog(info);
                         isDuplicate_ = store_.findExistingUuid(info.trayUuid, dupSpoolCode_);
