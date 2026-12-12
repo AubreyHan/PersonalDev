@@ -1,6 +1,8 @@
 #include "ui_app.h"
 
 #include <Adafruit_NeoPixel.h>
+#include <WiFi.h>
+#include <esp_sleep.h>
 #include <stdio.h>
 
 namespace {
@@ -9,13 +11,20 @@ constexpr uint8_t kNeoPixelPin = 25;
 constexpr uint16_t kNeoPixelCount = 10;
 Adafruit_NeoPixel gStrip(kNeoPixelCount, kNeoPixelPin, NEO_GRB + NEO_KHZ800);
 
+constexpr uint32_t kAutoPowerOffMs = 300000UL;  // 5 minutes inactivity
+constexpr uint32_t kPollIntervalMs = 400;
+constexpr uint32_t kReprobeIntervalMs = 2000;
+
 constexpr uint16_t kColBg = 0x10A2;       // Dark slate
 constexpr uint16_t kColPanel = 0x18E3;    // Card background
 constexpr uint16_t kColBar = 0x0841;      // Top/bottom bar
 constexpr uint16_t kColAccent = 0x051D;   // Cyan-blue
-constexpr uint16_t kColGreen = 0x2668;
-constexpr uint16_t kColYellow = 0xFE60;
-constexpr uint16_t kColRed = 0xE1C6;
+constexpr uint16_t kColGreen = 0x1D47;    // Save green
+constexpr uint16_t kColYellow = 0xFD20;   // Overwrite amber
+constexpr uint16_t kColRed = 0xB8E4;      // Discard dark red
+constexpr uint16_t kColTextGreen = 0x3FE9;
+constexpr uint16_t kColTextYellow = 0xFE60;
+constexpr uint16_t kColTextRed = 0xF9C7;
 constexpr uint16_t kColMuted = 0x9CD3;
 
 uint16_t rgbaToRgb565(uint32_t rgba) {
@@ -23,10 +32,6 @@ uint16_t rgbaToRgb565(uint32_t rgba) {
     uint8_t g = (rgba >> 16) & 0xFF;
     uint8_t b = (rgba >> 8) & 0xFF;
     return M5.Display.color565(r, g, b);
-}
-
-bool hitRect(int x, int y, int rx, int ry, int rw, int rh) {
-    return x >= rx && x < (rx + rw) && y >= ry && y < (ry + rh);
 }
 
 struct PortCPinPair {
@@ -37,13 +42,11 @@ struct PortCPinPair {
 
 }  // namespace
 
-UiApp::UiApp(UartTransport& uart, Pn532Hsu& pn532)
-    : uart_(uart), pn532_(pn532), canvas_(&M5.Display) {}
+UiApp::UiApp(UartTransport& uart, Pn532Hsu& pn532, LocalStore& store, CloudSync& sync)
+    : uart_(uart), pn532_(pn532), store_(store), sync_(sync), canvas_(&M5.Display) {}
 
 void UiApp::begin() {
-    gStrip.begin();
-    gStrip.setBrightness(35);
-    setLedSolid(0, 20, 60);
+    lastActivityMs_ = millis();
 
     canvas_.setPsram(true);
     canvas_.setColorDepth(16);
@@ -53,103 +56,24 @@ void UiApp::begin() {
         hasCanvas_ = canvas_.createSprite(320, 240);
     }
 
-    appendLog("系统就绪 (纯 Port C 有线模式)");
     dirty_ = true;
     render();
 }
 
-void UiApp::appendLog(const String& msg) {
-    char ts[16];
-    snprintf(ts, sizeof(ts), "%05lu ", static_cast<unsigned long>(millis() / 1000));
-    String line = String(ts) + msg;
-    logs_.push_back(line);
-    if (logs_.size() > 14) {
-        logs_.erase(logs_.begin());
-    }
-    if (page_ == PAGE_LOG) {
-        dirty_ = true;
-    }
+void UiApp::touchActivity() {
+    lastActivityMs_ = millis();
 }
 
-void UiApp::setLedSolid(uint8_t r, uint8_t g, uint8_t b) {
-    for (uint16_t i = 0; i < kNeoPixelCount; ++i) {
-        gStrip.setPixelColor(i, gStrip.Color(r, g, b));
-    }
+void UiApp::turnOffNeoPixels() {
+    gStrip.begin();
+    gStrip.setBrightness(0);
+    gStrip.clear();
     gStrip.show();
 }
 
-void UiApp::setLedFilament(const FilamentInfo& info) {
-    uint8_t r1 = (info.colorRGBA1 >> 24) & 0xFF;
-    uint8_t g1 = (info.colorRGBA1 >> 16) & 0xFF;
-    uint8_t b1 = (info.colorRGBA1 >> 8) & 0xFF;
-    if (info.colorCount >= 2) {
-        uint8_t r2 = (info.colorRGBA2 >> 24) & 0xFF;
-        uint8_t g2 = (info.colorRGBA2 >> 16) & 0xFF;
-        uint8_t b2 = (info.colorRGBA2 >> 8) & 0xFF;
-        for (uint16_t i = 0; i < kNeoPixelCount; ++i) {
-            if (i < kNeoPixelCount / 2) {
-                gStrip.setPixelColor(i, gStrip.Color(r1, g1, b1));
-            } else {
-                gStrip.setPixelColor(i, gStrip.Color(r2, g2, b2));
-            }
-        }
-        gStrip.show();
-    } else {
-        setLedSolid(r1, g1, b1);
-    }
-    ledSuccessUntilMs_ = millis() + 8000;
-}
-
-void UiApp::updateLedIdleOrPulse() {
-    uint32_t now = millis();
-    if (now - lastLedTickMs_ < 120) return;
-    lastLedTickMs_ = now;
-
-    if (ledSuccessUntilMs_ != 0 && static_cast<int32_t>(now - ledSuccessUntilMs_) < 0) {
-        return;
-    }
-
-    if (hasFilament_) {
-        uint8_t r = ((currentFilament_.colorRGBA1 >> 24) & 0xFF) / 3;
-        uint8_t g = ((currentFilament_.colorRGBA1 >> 16) & 0xFF) / 3;
-        uint8_t b = ((currentFilament_.colorRGBA1 >> 8) & 0xFF) / 3;
-        setLedSolid(r, g, b);
-    } else if (uart_.isConnected() && pn532_.isReady()) {
-        uint8_t phase = static_cast<uint8_t>((now / 60) % 64);
-        uint8_t level = phase < 32 ? phase : (63 - phase);
-        setLedSolid(0, static_cast<uint8_t>(10 + level), static_cast<uint8_t>(25 + level * 2));
-    } else {
-        setLedSolid(40, 10, 10);
-    }
-}
-
-void UiApp::applyFilamentResult(const FilamentInfo& info, bool playSound) {
-    currentFilament_ = info;
-    hasFilament_ = true;
-    if (info.sourceType == "Bambu RFID" && info.trayUuid.isEmpty()) {
-        statusHint_ = "UUID(块9)未读全，可重读";
-    } else {
-        statusHint_ = "";
-    }
-
-    for (size_t i = 0; i < history_.size(); ++i) {
-        if (history_[i].uidHex == info.uidHex && history_[i].sourceType == info.sourceType) {
-            history_.erase(history_.begin() + i);
-            break;
-        }
-    }
-    history_.insert(history_.begin(), info);
-    if (history_.size() > 8) {
-        history_.resize(8);
-    }
-
-    setLedFilament(info);
-    if (playSound) {
-        M5.Speaker.tone(1800, 60);
-    }
-
-    Serial.print("[FILAMENT] ");
-    Serial.println(filamentToJson(info));
+void UiApp::showToast(const String& msg, uint32_t durationMs) {
+    toastMsg_ = msg;
+    toastUntilMs_ = millis() + durationMs;
     dirty_ = true;
 }
 
@@ -158,10 +82,11 @@ bool UiApp::probePortC(bool showOverlay) {
         M5.Power.setExtOutput(true);
         delay(180);
     }
+    turnOffNeoPixels();
 
     pn532_.invalidate();
     if (showOverlay) {
-        drawOverlay("连接 Port C 读卡器", "正在握手 PN532...");
+        drawOverlay("正在连接读卡器", "Port C 握手 PN532...");
     }
 
     static const PortCPinPair kCandidates[] = {
@@ -175,117 +100,73 @@ bool UiApp::probePortC(bool showOverlay) {
         if (pn532_.wakeupAndInit()) {
             Serial.printf("[PORTC] Ready: %s (RX=G%d, TX=G%d)\n",
                           pn532_.firmwareVersion().c_str(), c.rxPin, c.txPin);
-            appendLog(String("Port C 就绪: ") + pn532_.firmwareVersion() +
-                      " (RX=G" + String(c.rxPin) + ",TX=G" + String(c.txPin) + ")");
-            lastPolledUid_ = "";
-            emptyPollStreak_ = 0;
-            statusHint_ = "就绪，请将耗材贴近天线";
-            setLedSolid(0, 140, 40);
-            ledSuccessUntilMs_ = millis() + 1500;
-            if (showOverlay) {
-                M5.Speaker.tone(2000, 60);
-            }
             dirty_ = true;
-            render();
             return true;
         }
     }
 
     uart_.end();
     Serial.println("[PORTC] PN532 not detected on Port C (G13/G14)");
-    appendLog("未检测到 Port C 读卡器 (G13/G14)");
-    statusHint_ = "未检测到 Port C 读卡器";
-    setLedSolid(160, 0, 0);
-    if (showOverlay) {
-        M5.Speaker.tone(400, 120);
-    }
     dirty_ = true;
-    render();
     return false;
 }
 
-void UiApp::triggerDemoFilament() {
-    FilamentInfo demo;
-    if (buildDemoFilament(demoIndex_, demo)) {
-        demoIndex_ = (demoIndex_ + 1) % 3;
-        appendLog(String("模拟读取: ") + demo.detailedType + " (" + formatRgbHex(demo.colorRGBA1) + ")");
-        page_ = PAGE_MAIN;
-        applyFilamentResult(demo, true);
-        render();
-    }
-}
-
-void UiApp::triggerManualRead() {
-    if (!uart_.isConnected() || !pn532_.isReady()) {
-        if (!probePortC(true)) {
-            statusHint_ = "未连接 Port C 读卡器";
-            dirty_ = true;
-            render();
-            return;
-        }
-    }
-
-    drawOverlay("正在读取标签", "请保持耗材贴紧 PN532...");
-    FilamentInfo info;
-    ReadStatus st = pn532_.readFilament(info, nullptr);
-
-    if (st == READ_OK) {
-        lastPolledUid_ = info.uidHex;
-        emptyPollStreak_ = 0;
-        page_ = PAGE_MAIN;
-        applyFilamentResult(info, true);
-    } else if (st == READ_NO_CARD) {
-        lastPolledUid_ = "";
-        statusHint_ = "未检测到标签";
-        M5.Speaker.tone(600, 60);
-    } else if (st == READ_RF_ERROR) {
-        lastPolledUid_ = "";
-        statusHint_ = "信号弱/读取中断，请贴紧天线中心重读";
-        M5.Speaker.tone(500, 80);
-    } else {
-        pn532_.invalidate();
-        statusHint_ = "读取失败，请检查 Port C 接线";
-        setLedSolid(160, 0, 0);
-        M5.Speaker.tone(350, 120);
-    }
+void UiApp::enterReadingMode() {
+    state_ = STATE_WAITING_CARD;
+    waitRemoveUid_ = "";
+    emptyStreak_ = 0;
+    rfHint_ = "";
+    toastMsg_ = "";
+    probePortC(true);
+    lastProbeAttemptMs_ = millis();
     dirty_ = true;
     render();
 }
 
-void UiApp::printStatus() {
-    Serial.printf("[STATUS] Bat=%d%% (%d mV) | Heap=%u | PSRAM=%u | Ext5V=%s | PortC=%s (RX=G%d,TX=G%d) | PN532=%s\n",
-                  static_cast<int>(M5.Power.getBatteryLevel()),
-                  static_cast<int>(M5.Power.getBatteryVoltage()),
-                  ESP.getFreeHeap(),
-                  ESP.getFreePsram(),
-                  M5.Power.getExtOutput() ? "ON" : "OFF",
-                  uart_.isConnected() ? uart_.label() : "DISCONNECTED",
-                  uart_.rxPin(),
-                  uart_.txPin(),
-                  pn532_.isReady() ? pn532_.firmwareVersion().c_str() : "NOT_READY");
-}
-
-void UiApp::handleBtnA() {
-    if (page_ == PAGE_MAIN) {
-        probePortC(true);
-    } else {
-        page_ = PAGE_MAIN;
-        dirty_ = true;
+void UiApp::pressBtnA() {
+    touchActivity();
+    if (state_ == STATE_IDLE) {
+        enterReadingMode();
     }
 }
 
-void UiApp::handleBtnB() {
-    triggerManualRead();
+void UiApp::pressBtnB() {
+    touchActivity();
+    if (state_ != STATE_SHOW_RESULT) {
+        return;
+    }
+
+    bool overwrite = isDuplicate_;
+    if (store_.enqueueSave(currentFilament_, overwrite)) {
+        sync_.notifyNewPending();
+        Serial.printf("[QUEUE] Enqueued %s (%s)\n",
+                      currentFilament_.trayUuid.c_str(),
+                      overwrite ? "overwrite" : "register");
+        showToast(overwrite ? "已加入覆盖队列，后台同步中" : "已加入保存队列，后台同步中");
+    } else {
+        Serial.println("[QUEUE] Failed to enqueue item");
+        showToast("本地保存失败");
+    }
+
+    waitRemoveUid_ = currentFilament_.uidHex;
+    emptyStreak_ = 0;
+    rfHint_ = "";
+    state_ = STATE_WAITING_CARD;
+    dirty_ = true;
 }
 
-void UiApp::handleBtnC() {
-    if (page_ == PAGE_MAIN) {
-        page_ = PAGE_HISTORY;
-    } else if (page_ == PAGE_HISTORY) {
-        page_ = PAGE_LOG;
-    } else {
-        page_ = PAGE_MAIN;
+void UiApp::pressBtnC() {
+    touchActivity();
+    if (state_ != STATE_SHOW_RESULT) {
+        return;
     }
+
+    Serial.printf("[QUEUE] Discarded %s\n", currentFilament_.trayUuid.c_str());
+    waitRemoveUid_ = currentFilament_.uidHex;
+    emptyStreak_ = 0;
+    rfHint_ = "";
+    showToast("已放弃保存");
+    state_ = STATE_WAITING_CARD;
     dirty_ = true;
 }
 
@@ -295,56 +176,67 @@ void UiApp::handleTouch(int x, int y) {
         return;
     }
 
+    touchActivity();
+
     if (y >= 204) {
         if (x < 107) {
-            handleBtnA();
+            pressBtnA();
         } else if (x < 214) {
-            handleBtnB();
+            pressBtnB();
         } else {
-            handleBtnC();
+            pressBtnC();
         }
-        return;
     }
+}
 
-    if (page_ == PAGE_MAIN) {
-        if (hasFilament_) {
-            if (hitRect(x, y, 240, 176, 74, 25)) {
-                triggerManualRead();
-                return;
-            }
-        } else {
-            if (hitRect(x, y, 20, 90, 280, 38)) {
-                triggerManualRead();
-                return;
-            }
-            if (hitRect(x, y, 20, 138, 280, 38)) {
-                probePortC(true);
-                return;
-            }
-        }
-        return;
-    }
+void UiApp::performAutoPowerOff() {
+    Serial.println("[POWER] Idle 5min -> shutting down safely...");
+    drawOverlay("5 分钟无操作", "正在保存数据并关机...");
 
-    if (page_ == PAGE_HISTORY) {
-        if (y >= 32 && y < 200) {
-            int row = (y - 32) / 21;
-            if (row >= 0 && row < static_cast<int>(history_.size())) {
-                currentFilament_ = history_[row];
-                hasFilament_ = true;
-                setLedFilament(currentFilament_);
-                page_ = PAGE_MAIN;
-                dirty_ = true;
-            }
-        }
-    }
+    sync_.requestShutdown(4000);
+    store_.end();
+
+    WiFi.disconnect(true);
+    WiFi.mode(WIFI_OFF);
+
+    uart_.end();
+    M5.Power.setExtOutput(false);
+    M5.Display.setBrightness(0);
+    M5.Display.sleep();
+    delay(50);
+    M5.Power.powerOff();
+    delay(200);
+    esp_deep_sleep_start();
+}
+
+void UiApp::printStatus() {
+    const char* stStr = "IDLE";
+    if (state_ == STATE_WAITING_CARD) stStr = "WAITING_CARD";
+    else if (state_ == STATE_SHOW_RESULT) stStr = "SHOW_RESULT";
+
+    uint32_t idleSec = (millis() - lastActivityMs_) / 1000;
+    Serial.printf("[STATUS] State=%s | Idle=%lus | Bat=%d%% (%dmV) | Ext5V=%s | PN532=%s | WiFi=%s (%s) | Catalog=%u (ver=%s) | UuidCache=%u | Pending=%u | FreeHeap=%u\n",
+                  stStr,
+                  static_cast<unsigned long>(idleSec),
+                  static_cast<int>(M5.Power.getBatteryLevel()),
+                  static_cast<int>(M5.Power.getBatteryVoltage()),
+                  M5.Power.getExtOutput() ? "ON" : "OFF",
+                  pn532_.isReady() ? pn532_.firmwareVersion().c_str() : "OFF/NOT_READY",
+                  sync_.isWifiConnected() ? "CONNECTED" : "DISCONNECTED",
+                  sync_.wifiStatusText().c_str(),
+                  static_cast<unsigned>(store_.catalogCount()),
+                  store_.catalogVersion().length() ? store_.catalogVersion().c_str() : "builtin",
+                  static_cast<unsigned>(store_.uuidCacheCount()),
+                  static_cast<unsigned>(store_.pendingCount()),
+                  ESP.getFreeHeap());
 }
 
 void UiApp::update() {
     M5.update();
 
-    if (M5.BtnA.wasClicked()) handleBtnA();
-    if (M5.BtnB.wasClicked()) handleBtnB();
-    if (M5.BtnC.wasClicked()) handleBtnC();
+    if (M5.BtnA.wasClicked()) pressBtnA();
+    if (M5.BtnB.wasClicked()) pressBtnB();
+    if (M5.BtnC.wasClicked()) pressBtnC();
 
     auto t = M5.Touch.getDetail();
     if (t.wasClicked()) {
@@ -352,47 +244,86 @@ void UiApp::update() {
     }
 
     uint32_t now = millis();
+    if (now - lastActivityMs_ >= kAutoPowerOffMs) {
+        performAutoPowerOff();
+        return;
+    }
 
-    // Auto-poll Port C PN532 on main page when connected & ready
-    if (page_ == PAGE_MAIN && uart_.isConnected() && pn532_.isReady() &&
-        (now - lastPollMs_ >= 1000)) {
-        lastPollMs_ = now;
-        uint8_t uid[7] = {};
-        uint8_t uidLen = 0;
-        uint16_t atqa = 0;
-        uint8_t sak = 0;
-        if (pn532_.inListPassiveTarget(uid, uidLen, atqa, sak, 450)) {
-            emptyPollStreak_ = 0;
-            String uidHex = bytesToHexStr(uid, uidLen);
-            if (uidHex != lastPolledUid_) {
-                drawOverlay("正在读取耗材", uidHex.c_str());
-                FilamentInfo info;
-                ReadStatus st = pn532_.readSelectedTarget(uid, uidLen, atqa, sak, info, nullptr);
-                if (st == READ_OK) {
-                    lastPolledUid_ = uidHex;
-                    applyFilamentResult(info, true);
-                } else if (st == READ_RF_ERROR) {
-                    statusHint_ = "标签信号弱，请贴紧 PN532 天线中心";
-                    lastPolledUid_ = "";
+    if (toastMsg_.length() && static_cast<int32_t>(now - toastUntilMs_) >= 0) {
+        toastMsg_ = "";
+        dirty_ = true;
+    }
+
+    if (state_ == STATE_WAITING_CARD) {
+        if (!uart_.isConnected() || !pn532_.isReady()) {
+            if (now - lastProbeAttemptMs_ >= kReprobeIntervalMs) {
+                lastProbeAttemptMs_ = now;
+                probePortC(false);
+            }
+        } else if (now - lastPollMs_ >= kPollIntervalMs) {
+            lastPollMs_ = now;
+            uint8_t uid[7] = {};
+            uint8_t uidLen = 0;
+            uint16_t atqa = 0;
+            uint8_t sak = 0;
+
+            if (pn532_.inListPassiveTarget(uid, uidLen, atqa, sak, 450)) {
+                emptyStreak_ = 0;
+                String uidHex = bytesToHexStr(uid, uidLen);
+                if (uidHex != waitRemoveUid_) {
+                    waitRemoveUid_ = "";
+                    rfHint_ = "";
+                    toastMsg_ = "";
+                    drawOverlay("正在读取耗材", uidHex.c_str());
+
+                    FilamentInfo info;
+                    ReadStatus st = pn532_.readSelectedTarget(uid, uidLen, atqa, sak, info, nullptr);
+                    if (st == READ_OK && info.sourceType == "Bambu RFID" && !info.trayUuid.isEmpty()) {
+                        store_.enrichFromCatalog(info);
+                        isDuplicate_ = store_.findExistingUuid(info.trayUuid, dupSpoolCode_);
+                        currentFilament_ = info;
+                        touchActivity();
+
+                        Serial.printf("[FILAMENT] %s (dup=%d %s)\n",
+                                      filamentToJson(info).c_str(),
+                                      isDuplicate_ ? 1 : 0,
+                                      dupSpoolCode_.c_str());
+                        state_ = STATE_SHOW_RESULT;
+                        dirty_ = true;
+                    } else if (st == READ_RF_ERROR ||
+                               (st == READ_OK && info.sourceType == "Bambu RFID" && info.trayUuid.isEmpty())) {
+                        rfHint_ = "信号弱/未读全UUID，请贴紧天线中心";
+                        dirty_ = true;
+                    } else {
+                        rfHint_ = "非拓竹耗材标签";
+                        waitRemoveUid_ = uidHex;
+                        dirty_ = true;
+                    }
                 }
-                dirty_ = true;
-            }
-        } else {
-            if (emptyPollStreak_ < 255) {
-                ++emptyPollStreak_;
-            }
-            if (emptyPollStreak_ >= 2) {
-                lastPolledUid_ = "";
+            } else {
+                if (emptyStreak_ < 255) {
+                    ++emptyStreak_;
+                }
+                if (emptyStreak_ >= 2 && waitRemoveUid_.length()) {
+                    waitRemoveUid_ = "";
+                    dirty_ = true;
+                }
+                if (emptyStreak_ >= 4 && rfHint_.length()) {
+                    rfHint_ = "";
+                    dirty_ = true;
+                }
             }
         }
     }
 
-    if (now - lastUiRefreshMs_ >= 4000) {
+    size_t curPending = store_.pendingCount();
+    String curWifi = sync_.wifiStatusText();
+    if (curPending != lastTopPending_ || curWifi != lastTopWifi_ || (now - lastUiRefreshMs_ >= 4000)) {
+        lastTopPending_ = curPending;
+        lastTopWifi_ = curWifi;
         lastUiRefreshMs_ = now;
         dirty_ = true;
     }
-
-    updateLedIdleOrPulse();
 
     if (dirty_) {
         dirty_ = false;
@@ -407,26 +338,33 @@ void UiApp::drawTopBar(LovyanGFX& g) {
     g.setFont(&fonts::efontCN_16);
     g.setTextSize(1);
 
-    bool ready = uart_.isConnected() && pn532_.isReady();
-    uint16_t dotCol = ready ? kColGreen : kColRed;
+    bool wifiOk = sync_.isWifiConnected();
+    String wifiTxt = sync_.wifiStatusText();
+    uint16_t dotCol = wifiOk ? kColTextGreen : (wifiTxt == "连网中" ? kColTextYellow : kColMuted);
     g.fillCircle(12, 13, 5, dotCol);
 
-    g.setTextColor(TFT_WHITE, kColBar);
+    g.setTextColor(wifiOk ? TFT_WHITE : kColMuted, kColBar);
     g.setCursor(22, 5);
-    g.print(ready ? "Port C" : "未连接");
+    g.print(wifiTxt);
 
-    uint16_t badgeCol = ready ? kColGreen : kColRed;
-    g.fillRoundRect(92, 4, 114, 18, 4, badgeCol);
-    g.setTextColor(ready ? TFT_BLACK : TFT_WHITE, badgeCol);
-    g.setCursor(98, 5);
-    g.print(ready ? pn532_.firmwareVersion() : "PN532 未就绪");
+    size_t pending = store_.pendingCount();
+    if (pending > 0) {
+        char pBuf[24];
+        snprintf(pBuf, sizeof(pBuf), "待传:%u", static_cast<unsigned>(pending));
+        int pw = g.textWidth(pBuf) + 14;
+        int px = (320 - pw) / 2;
+        g.fillRoundRect(px, 4, pw, 18, 4, kColYellow);
+        g.setTextColor(TFT_BLACK, kColYellow);
+        g.setCursor(px + 7, 5);
+        g.print(pBuf);
+    }
 
     int32_t lvl = M5.Power.getBatteryLevel();
-    int32_t mv = M5.Power.getBatteryVoltage();
-    char batBuf[20];
-    snprintf(batBuf, sizeof(batBuf), "%ld%% %.1fV", static_cast<long>(lvl), mv / 1000.0f);
-    g.setTextColor(lvl > 20 ? kColGreen : kColRed, kColBar);
-    g.setCursor(234, 5);
+    char batBuf[16];
+    snprintf(batBuf, sizeof(batBuf), "%ld%%", static_cast<long>(lvl));
+    int bw = g.textWidth(batBuf);
+    g.setTextColor(lvl > 20 ? kColTextGreen : kColTextRed, kColBar);
+    g.setCursor(312 - bw, 5);
     g.print(batBuf);
 }
 
@@ -435,10 +373,6 @@ void UiApp::drawBottomBar(LovyanGFX& g) {
     g.drawFastHLine(0, 204, 320, 0x3186);
     g.setFont(&fonts::efontCN_16);
     g.setTextSize(1);
-
-    const char* lblA = (page_ == PAGE_MAIN) ? "重连读卡" : "返回主页";
-    const char* lblB = "立即读卡";
-    const char* lblC = (page_ == PAGE_HISTORY) ? "系统日志" : (page_ == PAGE_LOG ? "返回主页" : "历史记录");
 
     auto drawBtn = [&](int x, const char* txt, uint16_t bg) {
         g.fillRoundRect(x, 208, 100, 28, 6, bg);
@@ -449,239 +383,197 @@ void UiApp::drawBottomBar(LovyanGFX& g) {
         g.print(txt);
     };
 
-    drawBtn(4, lblA, page_ == PAGE_MAIN ? kColPanel : kColAccent);
-    drawBtn(110, lblB, (uart_.isConnected() && pn532_.isReady()) ? 0x1B6E : kColPanel);
-    drawBtn(216, lblC, (page_ == PAGE_HISTORY || page_ == PAGE_LOG) ? kColAccent : kColPanel);
+    if (state_ == STATE_IDLE) {
+        drawBtn(4, "读取耗材", kColAccent);
+    } else if (state_ == STATE_WAITING_CARD) {
+        const char* hint = "将耗材标签贴近读卡器";
+        g.setTextColor(kColMuted, kColBar);
+        int hw = g.textWidth(hint);
+        g.setCursor((320 - hw) / 2, 214);
+        g.print(hint);
+    } else if (state_ == STATE_SHOW_RESULT) {
+        if (isDuplicate_) {
+            drawBtn(110, "覆盖", kColYellow);
+        } else {
+            drawBtn(110, "保存", kColGreen);
+        }
+        drawBtn(216, "放弃", kColRed);
+    }
 }
 
-void UiApp::drawMainPage(LovyanGFX& g) {
-    if (!hasFilament_) {
-        g.setFont(&fonts::efontCN_16);
-        g.setTextColor(TFT_WHITE, kColBg);
-        g.setCursor(20, 36);
-        g.print("M5Core2 Port C 耗材读卡器");
+void UiApp::drawIdlePage(LovyanGFX& g) {
+    g.setFont(&fonts::efontCN_16);
+    g.setTextSize(2);
+    const char* title = "拓竹耗材读取器";
+    int tw = g.textWidth(title);
+    g.setTextColor(TFT_WHITE, kColBg);
+    g.setCursor((320 - tw) / 2, 76);
+    g.print(title);
 
-        bool ready = uart_.isConnected() && pn532_.isReady();
-        g.setTextColor(ready ? kColGreen : kColYellow, kColBg);
-        g.setCursor(20, 60);
-        if (ready) {
-            char statusLine[56];
-            snprintf(statusLine, sizeof(statusLine), "Port C (RX=G%d/TX=G%d) · %s 就绪",
-                     uart_.rxPin(), uart_.txPin(), pn532_.firmwareVersion().c_str());
-            g.print(statusLine);
-        } else {
-            g.print("未检测到 Port C PN532 (请检查蓝口接线)");
-        }
+    g.setTextSize(1);
+    const char* sub = "Powered by Han";
+    int sw = g.textWidth(sub);
+    g.setTextColor(kColMuted, kColBg);
+    g.setCursor((320 - sw) / 2, 126);
+    g.print(sub);
+}
 
-        auto drawAction = [&](int y, int h, const char* title, uint16_t bg) {
-            g.fillRoundRect(20, y, 280, h, 8, bg);
-            g.drawRoundRect(20, y, 280, h, 8, 0x7BEF);
-            g.setTextColor(TFT_WHITE, bg);
-            int tw = g.textWidth(title);
-            g.setCursor(20 + (280 - tw) / 2, y + (h - 16) / 2);
-            g.print(title);
-        };
+void UiApp::drawWaitingPage(LovyanGFX& g) {
+    g.setFont(&fonts::efontCN_16);
+    g.setTextSize(1);
 
-        drawAction(90, 38, "立即读卡", kColAccent);
-        drawAction(138, 38, "重新检测 Port C", kColPanel);
-
+    bool readerOk = uart_.isConnected() && pn532_.isReady();
+    if (!readerOk) {
+        const char* t1 = "未检测到 Port C 读卡器";
+        const char* t2 = "正在重新检测 (G13/G14)...";
+        g.setTextColor(kColTextRed, kColBg);
+        g.setCursor((320 - g.textWidth(t1)) / 2, 92);
+        g.print(t1);
         g.setTextColor(kColMuted, kColBg);
-        g.setCursor(20, 182);
-        g.print(statusHint_.length() ? statusHint_.c_str() : "提示: 将耗材 RFID 标签贴近读卡板");
+        g.setCursor((320 - g.textWidth(t2)) / 2, 118);
+        g.print(t2);
         return;
     }
 
-    // Left Color Swatch Box
+    const char* mainMsg = waitRemoveUid_.length() ? "请移开上一卷耗材" : "等待读取耗材";
+    const char* subMsg = waitRemoveUid_.length() ? "或贴近下一卷耗材读取" : "请将耗材 RFID 标签贴近天线";
+
+    g.setTextSize(1);
+    g.setTextColor(TFT_WHITE, kColBg);
+    g.setCursor((320 - g.textWidth(mainMsg)) / 2, 86);
+    g.print(mainMsg);
+
+    g.setTextColor(kColMuted, kColBg);
+    g.setCursor((320 - g.textWidth(subMsg)) / 2, 114);
+    g.print(subMsg);
+
+    if (rfHint_.length()) {
+        g.setTextColor(kColTextYellow, kColBg);
+        g.setCursor((320 - g.textWidth(rfHint_.c_str())) / 2, 152);
+        g.print(rfHint_);
+    } else if (toastMsg_.length()) {
+        g.setTextColor(kColTextGreen, kColBg);
+        g.setCursor((320 - g.textWidth(toastMsg_.c_str())) / 2, 152);
+        g.print(toastMsg_);
+    }
+}
+
+void UiApp::drawResultPage(LovyanGFX& g) {
+    g.setFont(&fonts::efontCN_16);
+    g.setTextSize(1);
+
+    int cardY = 32;
+    int cardH = 166;
+    if (isDuplicate_) {
+        g.fillRoundRect(8, 28, 304, 22, 4, kColYellow);
+        char dupBuf[64];
+        snprintf(dupBuf, sizeof(dupBuf), "已存在相同 UUID (%s)", dupSpoolCode_.c_str());
+        g.setTextColor(TFT_BLACK, kColYellow);
+        int dw = g.textWidth(dupBuf);
+        g.setCursor((320 - dw) / 2, 31);
+        g.print(dupBuf);
+        cardY = 54;
+        cardH = 146;
+    }
+
+    g.fillRoundRect(8, cardY, 304, cardH, 8, kColPanel);
+    g.drawRoundRect(8, cardY, 304, cardH, 8, isDuplicate_ ? kColYellow : 0x4A69);
+
+    // Left Color Swatch
+    int swH = cardH - 34;
     uint16_t c1 = rgbaToRgb565(currentFilament_.colorRGBA1);
-    g.fillRoundRect(8, 32, 92, 114, 8, kColPanel);
-    g.drawRoundRect(8, 32, 92, 114, 8, 0x5ACB);
     if (currentFilament_.colorCount >= 2) {
         uint16_t c2 = rgbaToRgb565(currentFilament_.colorRGBA2);
-        g.fillRect(14, 38, 40, 82, c1);
-        g.fillRect(54, 38, 40, 82, c2);
-        g.drawRect(14, 38, 80, 82, TFT_WHITE);
+        g.fillRect(16, cardY + 10, 40, swH, c1);
+        g.fillRect(56, cardY + 10, 40, swH, c2);
+        g.drawRect(16, cardY + 10, 80, swH, TFT_WHITE);
     } else {
-        g.fillRoundRect(14, 38, 80, 82, 5, c1);
-        g.drawRoundRect(14, 38, 80, 82, 5, TFT_WHITE);
+        g.fillRoundRect(16, cardY + 10, 80, swH, 6, c1);
+        g.drawRoundRect(16, cardY + 10, 80, swH, 6, TFT_WHITE);
     }
 
     g.setFont(&fonts::Font2);
     g.setTextColor(TFT_WHITE, kColPanel);
-    String hex1 = formatRgbHex(currentFilament_.colorRGBA1);
-    g.setCursor(22, 125);
-    g.print(hex1);
+    g.setCursor(26, cardY + cardH - 20);
+    g.print(formatRgbHex(currentFilament_.colorRGBA1));
 
-    // Source tag badge under swatch
-    g.fillRoundRect(8, 150, 92, 22, 5, kColPanel);
+    // Right Details
     g.setFont(&fonts::efontCN_16);
-    g.setTextColor(kColAccent, kColPanel);
-    String src = currentFilament_.sourceType;
-    if (src.length() > 11) src = src.substring(0, 11);
-    g.setCursor(14, 153);
-    g.print(src);
+    int rx = 106;
+    int ry = cardY + 10;
 
-    // Right Detail Panel
-    g.fillRoundRect(106, 32, 208, 140, 8, kColPanel);
-    g.drawRoundRect(106, 32, 208, 140, 8, 0x4A69);
-
-    g.setFont(&fonts::efontCN_16);
-    g.setTextColor(TFT_WHITE, kColPanel);
-    g.setCursor(114, 38);
-    g.print(currentFilament_.detailedType);
-
-    char line[64];
-    g.setTextColor(kColYellow, kColPanel);
-    if (currentFilament_.variantId.length()) {
-        snprintf(line, sizeof(line), "%s | %s %s",
-                 currentFilament_.filamentType.c_str(),
-                 currentFilament_.materialId.length() ? currentFilament_.materialId.c_str() : "--",
-                 currentFilament_.variantId.c_str());
+    char line[72];
+    if (currentFilament_.filamentType.length() &&
+        currentFilament_.detailedType != currentFilament_.filamentType) {
+        snprintf(line, sizeof(line), "%s (%s)",
+                 currentFilament_.detailedType.c_str(),
+                 currentFilament_.filamentType.c_str());
     } else {
-        snprintf(line, sizeof(line), "%s | %s",
-                 currentFilament_.filamentType.c_str(),
-                 currentFilament_.materialId.length() ? currentFilament_.materialId.c_str() : "--");
+        snprintf(line, sizeof(line), "%s",
+                 currentFilament_.detailedType.length()
+                     ? currentFilament_.detailedType.c_str()
+                     : currentFilament_.filamentType.c_str());
     }
-    g.setCursor(114, 58);
+    g.setTextColor(TFT_WHITE, kColPanel);
+    g.setCursor(rx, ry);
     g.print(line);
 
-    g.setTextColor(TFT_WHITE, kColPanel);
-    if (currentFilament_.spoolWeightG > 0 || currentFilament_.filamentLengthM > 0) {
-        snprintf(line, sizeof(line), "净重:%ug | 线长:%um",
-                 currentFilament_.spoolWeightG, currentFilament_.filamentLengthM);
+    ry += 24;
+    g.setTextColor(kColTextGreen, kColPanel);
+    if (currentFilament_.colorName.length()) {
+        snprintf(line, sizeof(line), "颜色: %s", currentFilament_.colorName.c_str());
     } else {
-        snprintf(line, sizeof(line), "UID: %s", currentFilament_.uidHex.c_str());
+        snprintf(line, sizeof(line), "颜色: %s", formatRgbHex(currentFilament_.colorRGBA1).c_str());
     }
-    g.setCursor(114, 78);
+    g.setCursor(rx, ry);
     g.print(line);
 
-    if (currentFilament_.minHotendC > 0 || currentFilament_.maxHotendC > 0) {
-        snprintf(line, sizeof(line), "喷嘴:%u-%u°C  热床:%u°C",
+    ry += 24;
+    g.setTextColor(TFT_WHITE, kColPanel);
+    snprintf(line, sizeof(line), "%s | %ug  %.2fmm",
+             currentFilament_.materialId.length() ? currentFilament_.materialId.c_str() : "--",
+             currentFilament_.spoolWeightG,
+             currentFilament_.filamentDiameterMm > 0.1f ? currentFilament_.filamentDiameterMm : 1.75f);
+    g.setCursor(rx, ry);
+    g.print(line);
+
+    ry += 24;
+    g.setTextColor(kColMuted, kColPanel);
+    if (currentFilament_.minHotendC > 0 || currentFilament_.dryingTempC > 0) {
+        snprintf(line, sizeof(line), "喷嘴:%u-%u°C  烘:%u°C/%uh",
                  currentFilament_.minHotendC,
                  currentFilament_.maxHotendC,
-                 currentFilament_.bedTempC);
-        g.setCursor(114, 98);
+                 currentFilament_.dryingTempC,
+                 currentFilament_.dryingTimeH);
+        g.setCursor(rx, ry);
         g.print(line);
-    } else if (currentFilament_.extraNote.length()) {
-        String note = currentFilament_.extraNote;
-        if (note.length() > 24) note = note.substring(0, 23) + "..";
-        g.setCursor(114, 98);
-        g.print(note);
+        ry += 24;
     }
 
-    if (currentFilament_.dryingTempC > 0 || currentFilament_.filamentDiameterMm > 0.1f) {
-        if (currentFilament_.dryingTempC > 0) {
-            snprintf(line, sizeof(line), "烘干:%u°C %uh | %.2fmm",
-                     currentFilament_.dryingTempC,
-                     currentFilament_.dryingTimeH,
-                     currentFilament_.filamentDiameterMm > 0.1f ? currentFilament_.filamentDiameterMm : 1.75f);
-        } else {
-            snprintf(line, sizeof(line), "线径: %.2fmm | UID:%s",
-                     currentFilament_.filamentDiameterMm,
-                     currentFilament_.uidHex.c_str());
-        }
-        g.setCursor(114, 118);
-        g.print(line);
-    }
-
-    g.setTextColor(kColMuted, kColPanel);
-    if (currentFilament_.trayUuid.length() >= 16) {
-        const String& u = currentFilament_.trayUuid;
-        snprintf(line, sizeof(line), "UUID:%s..%s",
+    const String& u = currentFilament_.trayUuid;
+    if (u.length() >= 16) {
+        snprintf(line, sizeof(line), "UUID: %s..%s",
                  u.substring(0, 8).c_str(),
                  u.substring(u.length() - 8).c_str());
-    } else if (currentFilament_.productionDate.length()) {
-        snprintf(line, sizeof(line), "%s | %s",
-                 currentFilament_.productionDate.substring(0, 10).c_str(),
-                 currentFilament_.uidHex.c_str());
     } else {
-        snprintf(line, sizeof(line), "UID: %s", currentFilament_.uidHex.c_str());
+        snprintf(line, sizeof(line), "UUID: %s", u.c_str());
     }
-    g.setCursor(114, 142);
+    g.setTextColor(kColMuted, kColPanel);
+    g.setCursor(rx, ry);
     g.print(line);
-
-    // Action / Poll bar (y=176..201)
-    g.setFont(&fonts::efontCN_16);
-    g.setTextColor(kColMuted, kColBg);
-    g.setCursor(10, 180);
-    if (statusHint_.length()) {
-        g.print(statusHint_);
-    } else if (uart_.isConnected() && pn532_.isReady()) {
-        g.print("自动轮询中，放上耗材即可读取");
-    } else {
-        g.print("Port C 未就绪，点左侧重连");
-    }
-
-    g.fillRoundRect(240, 176, 74, 24, 5, kColAccent);
-    g.setTextColor(TFT_WHITE, kColAccent);
-    g.setCursor(260, 180);
-    g.print("重读");
-}
-
-void UiApp::drawHistoryPage(LovyanGFX& g) {
-    g.setFont(&fonts::efontCN_16);
-    if (history_.empty()) {
-        g.setTextColor(kColMuted, kColBg);
-        g.setCursor(66, 108);
-        g.print("暂无刷卡历史记录");
-        return;
-    }
-
-    for (size_t i = 0; i < history_.size() && i < 8; ++i) {
-        int ry = 32 + static_cast<int>(i) * 21;
-        const FilamentInfo& item = history_[i];
-        g.fillRoundRect(8, ry, 304, 19, 4, kColPanel);
-        g.fillRoundRect(12, ry + 3, 14, 13, 3, rgbaToRgb565(item.colorRGBA1));
-        g.drawRoundRect(12, ry + 3, 14, 13, 3, TFT_WHITE);
-
-        g.setTextColor(TFT_WHITE, kColPanel);
-        String name = item.detailedType.length() ? item.detailedType : item.filamentType;
-        if (name.length() > 14) name = name.substring(0, 13) + "..";
-        g.setCursor(32, ry + 2);
-        g.print(name);
-
-        char meta[28];
-        if (item.spoolWeightG > 0) {
-            snprintf(meta, sizeof(meta), "%ug  %s", item.spoolWeightG, item.uidHex.c_str());
-        } else {
-            snprintf(meta, sizeof(meta), "%s", item.uidHex.c_str());
-        }
-        g.setTextColor(kColMuted, kColPanel);
-        g.setCursor(184, ry + 2);
-        g.print(meta);
-    }
-}
-
-void UiApp::drawLogPage(LovyanGFX& g) {
-    g.setFont(&fonts::efontCN_16);
-    g.setTextColor(kColAccent, kColBg);
-    g.setCursor(8, 28);
-    g.print("Port C 读卡调试日志:");
-
-    int start = 0;
-    if (logs_.size() > 10) {
-        start = static_cast<int>(logs_.size()) - 10;
-    }
-    int y = 46;
-    for (int i = start; i < static_cast<int>(logs_.size()); ++i) {
-        String s = logs_[i];
-        if (s.length() > 38) s = s.substring(0, 37) + "..";
-        g.setTextColor(TFT_WHITE, kColBg);
-        g.setCursor(8, y);
-        g.print(s);
-        y += 15;
-    }
 }
 
 void UiApp::drawOverlay(const char* title, const char* subtitle) {
-    M5.Display.fillRoundRect(24, 72, 272, 86, 10, 0x18E3);
+    M5.Display.fillRoundRect(24, 72, 272, 86, 10, kColPanel);
     M5.Display.drawRoundRect(24, 72, 272, 86, 10, kColAccent);
     M5.Display.setFont(&fonts::efontCN_16);
-    M5.Display.setTextColor(TFT_WHITE, 0x18E3);
+    M5.Display.setTextSize(1);
+    M5.Display.setTextColor(TFT_WHITE, kColPanel);
     int tw = M5.Display.textWidth(title);
     M5.Display.setCursor(24 + (272 - tw) / 2, 88);
     M5.Display.print(title);
 
-    M5.Display.setTextColor(kColYellow, 0x18E3);
+    M5.Display.setTextColor(kColTextYellow, kColPanel);
     String sub = subtitle ? String(subtitle) : String("");
     if (sub.length() > 30) sub = sub.substring(0, 29) + "..";
     int sw = M5.Display.textWidth(sub.c_str());
@@ -694,15 +586,15 @@ void UiApp::render() {
     g.fillScreen(kColBg);
     drawTopBar(g);
 
-    switch (page_) {
-        case PAGE_MAIN:
-            drawMainPage(g);
+    switch (state_) {
+        case STATE_IDLE:
+            drawIdlePage(g);
             break;
-        case PAGE_HISTORY:
-            drawHistoryPage(g);
+        case STATE_WAITING_CARD:
+            drawWaitingPage(g);
             break;
-        case PAGE_LOG:
-            drawLogPage(g);
+        case STATE_SHOW_RESULT:
+            drawResultPage(g);
             break;
     }
 

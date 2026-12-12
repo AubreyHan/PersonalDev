@@ -1,16 +1,21 @@
 #include "bambu_rfid.h"
+#include "cloud_sync.h"
+#include "local_store.h"
 #include "pn532_hsu.h"
 #include "uart_transport.h"
 #include "ui_app.h"
 
 #include <Arduino.h>
 #include <M5Unified.h>
+#include <esp_bt.h>
 
 namespace {
 
 UartTransport gUart(Serial2);
 Pn532Hsu gPn532(gUart);
-UiApp gUi(gUart, gPn532);
+LocalStore gStore;
+CloudSync gSync(gStore);
+UiApp gUi(gUart, gPn532, gStore, gSync);
 String gSerialCmdBuf;
 
 void handleSerialCommand(const String& rawCmd) {
@@ -18,28 +23,23 @@ void handleSerialCommand(const String& rawCmd) {
     cmd.trim();
     if (cmd.isEmpty()) return;
 
+    gUi.touchActivity();
     Serial.printf("[CLI] > %s\n", cmd.c_str());
 
     if (cmd == "status") {
         gUi.printStatus();
-    } else if (cmd == "read") {
-        gUi.triggerManualRead();
-    } else if (cmd == "probe") {
-        gUi.probePortC(true);
+    } else if (cmd == "btn_a") {
+        gUi.pressBtnA();
+    } else if (cmd == "btn_b") {
+        gUi.pressBtnB();
+    } else if (cmd == "btn_c") {
+        gUi.pressBtnC();
+    } else if (cmd == "sync") {
+        gSync.triggerSyncNow();
     } else if (cmd == "selftest") {
         bambuSelfTest();
-    } else if (cmd == "ext_on") {
-        M5.Power.setExtOutput(true);
-        delay(180);
-        Serial.printf("[POWER] Ext5V=%s\n", M5.Power.getExtOutput() ? "ON" : "OFF");
-    } else if (cmd == "ext_off") {
-        M5.Power.setExtOutput(false);
-        delay(50);
-        Serial.printf("[POWER] Ext5V=%s\n", M5.Power.getExtOutput() ? "ON" : "OFF");
-    } else if (cmd == "demo") {
-        gUi.triggerDemoFilament();
     } else if (cmd == "help") {
-        Serial.println("[CLI] Commands: status | read | probe | selftest | ext_on | ext_off | demo | help");
+        Serial.println("[CLI] Commands: status | btn_a | btn_b | btn_c | sync | selftest | help");
     } else {
         Serial.printf("[CLI] Unknown command: %s (type 'help')\n", cmd.c_str());
     }
@@ -49,34 +49,34 @@ void handleSerialCommand(const String& rawCmd) {
 
 void setup() {
     auto cfg = M5.config();
+    cfg.output_power = false;
     cfg.internal_imu = false;
     cfg.internal_mic = false;
-    cfg.internal_rtc = true;
-    cfg.internal_spk = true;
+    cfg.internal_rtc = false;
+    cfg.internal_spk = false;
+    cfg.external_display_value = 0;
+    cfg.external_speaker_value = 0;
+    cfg.led_brightness = 0;
     M5.begin(cfg);
 
-    // Enable Grove 5V output for wired Port C PN532 V3 module
-    M5.Power.setExtOutput(true);
-    delay(200);
-
+    M5.Power.setExtOutput(false);
+    M5.Power.setLed(0);
+    M5.Power.setVibration(0);
     M5.Display.setRotation(1);
-    M5.Speaker.setVolume(100);
+    M5.Display.setBrightness(100);
+    setCpuFrequencyMhz(160);
+    btStop();
 
     Serial.begin(115200);
-    delay(200);
+    delay(150);
     Serial.println();
     Serial.println("=======================================================");
-    Serial.println("  M5Core2 Port C Filament Reader (No Bluetooth)");
+    Serial.println("  Bambu Filament Reader (Port C Low-Power Mode)");
     Serial.println("=======================================================");
 
-    bambuSelfTest();
-
-    gPn532.setLogCallback([](const char* msg) {
-        gUi.appendLog(String(msg));
-    });
-
+    gStore.begin();
     gUi.begin();
-    gUi.probePortC(false);
+    gSync.begin();
     gUi.printStatus();
 }
 

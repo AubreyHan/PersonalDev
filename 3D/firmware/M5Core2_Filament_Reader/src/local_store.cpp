@@ -132,7 +132,6 @@ bool LocalStore::begin() {
     if (mounted_) {
         loadPendingQueueLocked();
         for (const auto& p : pending_) {
-            String dummy;
             bool exists = false;
             for (const auto& u : uuidCache_) {
                 if (u.trayUuid == p.trayUuid) {

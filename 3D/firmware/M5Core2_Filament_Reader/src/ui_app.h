@@ -1,71 +1,73 @@
 #pragma once
 
 #include "bambu_rfid.h"
+#include "cloud_sync.h"
+#include "local_store.h"
 #include "pn532_hsu.h"
 #include "uart_transport.h"
 
 #include <Arduino.h>
 #include <M5Unified.h>
-#include <vector>
 
-enum AppPage : uint8_t {
-    PAGE_MAIN = 0,
-    PAGE_HISTORY = 1,
-    PAGE_LOG = 2,
+enum UiState : uint8_t {
+    STATE_IDLE = 0,
+    STATE_WAITING_CARD = 1,
+    STATE_SHOW_RESULT = 2,
 };
 
 class UiApp {
 public:
-    UiApp(UartTransport& uart, Pn532Hsu& pn532);
+    UiApp(UartTransport& uart, Pn532Hsu& pn532, LocalStore& store, CloudSync& sync);
 
     void begin();
     void update();
 
-    void appendLog(const String& msg);
-    bool probePortC(bool showOverlay = true);
-    void triggerDemoFilament();
-    void triggerManualRead();
+    void pressBtnA();
+    void pressBtnB();
+    void pressBtnC();
+    void touchActivity();
     void printStatus();
 
 private:
+    void enterReadingMode();
+    bool probePortC(bool showOverlay);
+    void turnOffNeoPixels();
+    void performAutoPowerOff();
+    void showToast(const String& msg, uint32_t durationMs = 2500);
+
+    void handleTouch(int x, int y);
     void render();
     void drawTopBar(LovyanGFX& g);
     void drawBottomBar(LovyanGFX& g);
-    void drawMainPage(LovyanGFX& g);
-    void drawHistoryPage(LovyanGFX& g);
-    void drawLogPage(LovyanGFX& g);
+    void drawIdlePage(LovyanGFX& g);
+    void drawWaitingPage(LovyanGFX& g);
+    void drawResultPage(LovyanGFX& g);
     void drawOverlay(const char* title, const char* subtitle);
-
-    void handleTouch(int x, int y);
-    void handleBtnA();
-    void handleBtnB();
-    void handleBtnC();
-
-    void applyFilamentResult(const FilamentInfo& info, bool playSound);
-    void setLedSolid(uint8_t r, uint8_t g, uint8_t b);
-    void setLedFilament(const FilamentInfo& info);
-    void updateLedIdleOrPulse();
 
     UartTransport& uart_;
     Pn532Hsu& pn532_;
+    LocalStore& store_;
+    CloudSync& sync_;
+
     M5Canvas canvas_;
     bool hasCanvas_ = false;
-
-    AppPage page_ = PAGE_MAIN;
-
-    std::vector<FilamentInfo> history_;
-    std::vector<String> logs_;
+    UiState state_ = STATE_IDLE;
 
     FilamentInfo currentFilament_;
-    bool hasFilament_ = false;
-    uint8_t demoIndex_ = 0;
-    uint8_t emptyPollStreak_ = 0;
-    String lastPolledUid_;
-    String statusHint_;
+    bool isDuplicate_ = false;
+    String dupSpoolCode_;
 
+    String waitRemoveUid_;
+    uint8_t emptyStreak_ = 0;
+    String rfHint_;
+    String toastMsg_;
+    uint32_t toastUntilMs_ = 0;
+
+    uint32_t lastActivityMs_ = 0;
     uint32_t lastPollMs_ = 0;
+    uint32_t lastProbeAttemptMs_ = 0;
     uint32_t lastUiRefreshMs_ = 0;
-    uint32_t lastLedTickMs_ = 0;
-    uint32_t ledSuccessUntilMs_ = 0;
+    size_t lastTopPending_ = 0;
+    String lastTopWifi_;
     bool dirty_ = true;
 };
