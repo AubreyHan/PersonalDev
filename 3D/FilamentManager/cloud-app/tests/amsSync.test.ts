@@ -993,5 +993,45 @@ describe('Phase 2.1: AMS Full Snapshot Idempotent Sync Engine', () => {
       { headers: { authorization: `Bearer ${env.INGEST_API_TOKEN}` } },
     );
     expect(sameTsvRes.status).toBe(304);
+
+    // Unified sync-bundle endpoint (initial & version-matched)
+    const bundleFullRes = await SELF.fetch('https://example.com/api/ingest/sync-bundle', {
+      headers: { authorization: `Bearer ${env.INGEST_API_TOKEN}` },
+    });
+    expect(bundleFullRes.status).toBe(200);
+    const bundleFull = (await bundleFullRes.json()) as {
+      ok: boolean;
+      catalog_version: string;
+      catalog_unchanged: boolean;
+      catalog_count: number;
+      catalog_tsv?: string;
+      uuid_count: number;
+      uuids_tsv: string;
+    };
+    expect(bundleFull.ok).toBe(true);
+    expect(bundleFull.catalog_version).toBe(catJson.version);
+    expect(bundleFull.catalog_unchanged).toBe(false);
+    expect(bundleFull.catalog_count).toBe(catJson.count);
+    expect(bundleFull.catalog_tsv).toContain('GFG02\tG2\tPETG\tPETG HF\t39541AFF\t丛林绿');
+    expect(bundleFull.uuid_count).toBe(1);
+    expect(bundleFull.uuids_tsv).toBe(`${UUID_2}\t${uuidsJson.items[0].spool_code}`);
+
+    const bundleFastRes = await SELF.fetch(
+      `https://example.com/api/ingest/sync-bundle?version=${catJson.version}`,
+      { headers: { authorization: `Bearer ${env.INGEST_API_TOKEN}` } },
+    );
+    expect(bundleFastRes.status).toBe(200);
+    const bundleFast = (await bundleFastRes.json()) as {
+      ok: boolean;
+      catalog_unchanged: boolean;
+      catalog_tsv?: string;
+      uuid_count: number;
+      uuids_tsv: string;
+    };
+    expect(bundleFast.ok).toBe(true);
+    expect(bundleFast.catalog_unchanged).toBe(true);
+    expect(bundleFast.catalog_tsv).toBeUndefined();
+    expect(bundleFast.uuid_count).toBe(1);
+    expect(bundleFast.uuids_tsv).toBe(`${UUID_2}\t${uuidsJson.items[0].spool_code}`);
   });
 });

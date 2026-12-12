@@ -175,15 +175,20 @@ ingestRoutes.post('/filament-runout', async (c) => {
   return c.json(result.body, result.status);
 });
 
-ingestRoutes.get('/uuids', async (c) => {
-  const rows = await c.env.DB.prepare(
-    `SELECT UPPER(TRIM(tray_uuid)) AS tray_uuid, spool_code
-     FROM spools
-     WHERE tray_uuid IS NOT NULL AND TRIM(tray_uuid) != ''
-     ORDER BY id ASC`,
-  ).all<{ tray_uuid: string; spool_code: string }>();
+async function loadUuidCacheItems(db: D1Database) {
+  const rows = await db
+    .prepare(
+      `SELECT UPPER(TRIM(tray_uuid)) AS tray_uuid, spool_code
+       FROM spools
+       WHERE tray_uuid IS NOT NULL AND TRIM(tray_uuid) != ''
+       ORDER BY id ASC`,
+    )
+    .all<{ tray_uuid: string; spool_code: string }>();
+  return rows.results ?? [];
+}
 
-  const items = rows.results ?? [];
+ingestRoutes.get('/uuids', async (c) => {
+  const items = await loadUuidCacheItems(c.env.DB);
   if (c.req.query('format') === 'tsv') {
     const tsv = items.map((it) => `${it.tray_uuid}\t${it.spool_code}`).join('\n');
     return c.text(tsv, 200);
@@ -222,6 +227,31 @@ ingestRoutes.get('/bambu-catalog', async (c) => {
       count: cat.count,
       updated_at: cat.updated_at,
       tsv: cat.tsv,
+    },
+    200,
+  );
+});
+
+ingestRoutes.get('/sync-bundle', async (c) => {
+  const [cat, items] = await Promise.all([
+    getBambuCatalog(c.env.DB, {
+      forceRefresh: c.req.query('refresh') === '1',
+    }),
+    loadUuidCacheItems(c.env.DB),
+  ]);
+  const clientVer = (c.req.query('version') ?? '').trim().toLowerCase();
+  const catalogUnchanged = Boolean(clientVer && clientVer === cat.version);
+  const uuidsTsv = items.map((it) => `${it.tray_uuid}\t${it.spool_code}`).join('\n');
+
+  return c.json(
+    {
+      ok: true,
+      catalog_version: cat.version,
+      catalog_unchanged: catalogUnchanged,
+      catalog_count: cat.count,
+      ...(catalogUnchanged ? {} : { catalog_tsv: cat.tsv }),
+      uuid_count: items.length,
+      uuids_tsv: uuidsTsv,
     },
     200,
   );
