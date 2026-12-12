@@ -20,6 +20,16 @@ String extractHost(const char* url) {
     if (colon >= 0 && colon < end) end = colon;
     return s.substring(start, end);
 }
+
+void prepareHttpSession(WiFiClientSecure& client, HTTPClient& http) {
+    client.setInsecure();
+    client.setHandshakeTimeout(15);
+    client.setTimeout(12);
+    http.setReuse(true);
+    http.setConnectTimeout(10000);
+    http.setTimeout(12000);
+    http.setUserAgent(kUserAgent);
+}
 }  // namespace
 
 void CloudSync::begin() {
@@ -115,62 +125,89 @@ void CloudSync::taskLoop() {
         }
 
         uint32_t now = millis();
-        if ((forceCatalogUuidSync_ ||
-             (!initialSyncedForLink_ && static_cast<int32_t>(now - nextInitialSyncRetryMs_) >= 0)) &&
-            !shutdownRequested_ &&
-            !rfPaused_) {
+        bool needCatalogSync = forceCatalogUuidSync_ ||
+                               (!initialSyncedForLink_ && static_cast<int32_t>(now - nextInitialSyncRetryMs_) >= 0);
+        if (needCatalogSync && !shutdownRequested_ && !rfPaused_) {
             forceCatalogUuidSync_ = false;
             busy_ = true;
-            bool catOk = syncCatalog();
-            bool uuidOk = (catOk && !shutdownRequested_ && !rfPaused_) ? syncUuids() : false;
-            busy_ = false;
-            if (catOk && uuidOk) {
-                initialSyncedForLink_ = true;
-            } else {
-                nextInitialSyncRetryMs_ = millis() + 15000;
+            WiFi.setSleep(false);
+            {
+                WiFiClientSecure client;
+                HTTPClient http;
+                prepareHttpSession(client, http);
+
+                bool catOk = syncCatalog(client, http);
+                bool uuidOk = (catOk && !shutdownRequested_ && !rfPaused_) ? syncUuids(client, http) : false;
+                http.end();
+                client.stop();
+
+                if (catOk && uuidOk) {
+                    initialSyncedForLink_ = true;
+                } else {
+                    nextInitialSyncRetryMs_ = millis() + 15000;
+                }
             }
+            WiFi.setSleep(true);
+            busy_ = false;
         }
 
-        while (!shutdownRequested_ &&
-               !rfPaused_ &&
-               WiFi.status() == WL_CONNECTED &&
-               store_.pendingCount() > 0 &&
-               static_cast<int32_t>(millis() - nextUploadTryMs_) >= 0) {
-            String uuid;
-            String payload;
-            if (!store_.peekNextPending(uuid, payload)) {
-                break;
-            }
-
+        if (!shutdownRequested_ &&
+            !rfPaused_ &&
+            WiFi.status() == WL_CONNECTED &&
+            store_.pendingCount() > 0 &&
+            static_cast<int32_t>(millis() - nextUploadTryMs_) >= 0) {
             busy_ = true;
-            int httpCode = 0;
-            String assignedCode;
-            String errMsg;
-            bool ok = uploadOnePending(payload, httpCode, assignedCode, errMsg);
-            busy_ = false;
+            WiFi.setSleep(false);
+            {
+                WiFiClientSecure client;
+                HTTPClient http;
+                prepareHttpSession(client, http);
 
-            if (ok) {
-                store_.markPendingUploaded(uuid, assignedCode);
-                backoffMs_ = 3000;
-                nextUploadTryMs_ = 0;
-                Serial.printf("[SYNC] Uploaded %s -> %s (remaining=%u)\n",
-                              uuid.c_str(),
-                              assignedCode.length() ? assignedCode.c_str() : "OK",
-                              static_cast<unsigned>(store_.pendingCount()));
-            } else if (httpCode == 400) {
-                store_.dropPendingByUuid(uuid);
-                Serial.printf("[SYNC] Dropped invalid payload %s (HTTP 400: %s)\n",
-                              uuid.c_str(), errMsg.c_str());
-            } else {
-                nextUploadTryMs_ = millis() + backoffMs_;
-                Serial.printf("[SYNC] Upload deferred %s (HTTP %d %s, retry in %lus)\n",
-                              uuid.c_str(), httpCode, errMsg.c_str(),
-                              static_cast<unsigned long>(backoffMs_ / 1000));
-                if (backoffMs_ < 30000) {
-                    backoffMs_ = min<uint32_t>(backoffMs_ * 2, 30000);
+                while (!shutdownRequested_ &&
+                       !rfPaused_ &&
+                       WiFi.status() == WL_CONNECTED &&
+                       store_.pendingCount() > 0 &&
+                       static_cast<int32_t>(millis() - nextUploadTryMs_) >= 0) {
+                    String uuid;
+                    String payload;
+                    if (!store_.peekNextPending(uuid, payload)) {
+                        break;
+                    }
+
+                    int httpCode = 0;
+                    String assignedCode;
+                    String errMsg;
+                    bool ok = uploadOnePending(client, http, payload, httpCode, assignedCode, errMsg);
+
+                    if (ok) {
+                        store_.markPendingUploaded(uuid, assignedCode);
+                        backoffMs_ = 3000;
+                        nextUploadTryMs_ = 0;
+                        Serial.printf("[SYNC] Uploaded %s -> %s (remaining=%u)\n",
+                                      uuid.c_str(),
+                                      assignedCode.length() ? assignedCode.c_str() : "OK",
+                                      static_cast<unsigned>(store_.pendingCount()));
+                    } else if (httpCode == 400) {
+                        store_.dropPendingByUuid(uuid);
+                        Serial.printf("[SYNC] Dropped invalid payload %s (HTTP 400: %s)\n",
+                                      uuid.c_str(), errMsg.c_str());
+                    } else {
+                        nextUploadTryMs_ = millis() + backoffMs_;
+                        Serial.printf("[SYNC] Upload deferred %s (HTTP %d %s, retry in %lus)\n",
+                                      uuid.c_str(), httpCode, errMsg.c_str(),
+                                      static_cast<unsigned long>(backoffMs_ / 1000));
+                        if (backoffMs_ < 30000) {
+                            backoffMs_ = min<uint32_t>(backoffMs_ * 2, 30000);
+                        }
+                        break;
+                    }
                 }
-                break;
+
+                http.end();
+                client.stop();
             }
+            WiFi.setSleep(true);
+            busy_ = false;
         }
 
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000));
@@ -181,7 +218,7 @@ void CloudSync::taskLoop() {
     vTaskDelete(nullptr);
 }
 
-bool CloudSync::syncCatalog() {
+bool CloudSync::syncCatalog(WiFiClientSecure& client, HTTPClient& http) {
     String host = extractHost(CLOUD_BASE_URL);
     IPAddress resolvedIp;
     if (WiFi.hostByName(host.c_str(), resolvedIp)) {
@@ -196,23 +233,11 @@ bool CloudSync::syncCatalog() {
         url += "&version=" + localVer;
     }
 
-    WiFi.setSleep(false);
-    WiFiClientSecure client;
-    client.setInsecure();
-    client.setHandshakeTimeout(8);
-    client.setTimeout(8);
-
-    HTTPClient http;
-    http.setConnectTimeout(6000);
-    http.setTimeout(8000);
-    http.setUserAgent(kUserAgent);
-
     const char* headerKeys[] = {"X-Catalog-Version"};
     http.collectHeaders(headerKeys, 1);
 
     if (!http.begin(client, url)) {
         Serial.println("[SYNC] Catalog http.begin failed");
-        WiFi.setSleep(true);
         return false;
     }
 
@@ -252,27 +277,14 @@ bool CloudSync::syncCatalog() {
     }
 
     http.end();
-    WiFi.setSleep(true);
     return ok;
 }
 
-bool CloudSync::syncUuids() {
+bool CloudSync::syncUuids(WiFiClientSecure& client, HTTPClient& http) {
     String url = String(CLOUD_BASE_URL) + "/api/ingest/uuids?format=tsv";
-
-    WiFi.setSleep(false);
-    WiFiClientSecure client;
-    client.setInsecure();
-    client.setHandshakeTimeout(8);
-    client.setTimeout(8);
-
-    HTTPClient http;
-    http.setConnectTimeout(6000);
-    http.setTimeout(8000);
-    http.setUserAgent(kUserAgent);
 
     if (!http.begin(client, url)) {
         Serial.println("[SYNC] UUIDs http.begin failed");
-        WiFi.setSleep(true);
         return false;
     }
 
@@ -280,6 +292,7 @@ bool CloudSync::syncUuids() {
     uint32_t t0 = millis();
     int code = http.GET();
     uint32_t dt = millis() - t0;
+
     bool ok = false;
     if (code == 200) {
         String body = http.getString();
@@ -301,11 +314,12 @@ bool CloudSync::syncUuids() {
     }
 
     http.end();
-    WiFi.setSleep(true);
     return ok;
 }
 
-bool CloudSync::uploadOnePending(const String& jsonBody,
+bool CloudSync::uploadOnePending(WiFiClientSecure& client,
+                                 HTTPClient& http,
+                                 const String& jsonBody,
                                  int& outHttpCode,
                                  String& outAssignedCode,
                                  String& outErr) {
@@ -315,20 +329,8 @@ bool CloudSync::uploadOnePending(const String& jsonBody,
 
     String url = String(CLOUD_BASE_URL) + "/api/ingest/rfid-scan";
 
-    WiFi.setSleep(false);
-    WiFiClientSecure client;
-    client.setInsecure();
-    client.setHandshakeTimeout(8);
-    client.setTimeout(8);
-
-    HTTPClient http;
-    http.setConnectTimeout(6000);
-    http.setTimeout(8000);
-    http.setUserAgent(kUserAgent);
-
     if (!http.begin(client, url)) {
         outErr = "http.begin failed";
-        WiFi.setSleep(true);
         return false;
     }
 
@@ -341,7 +343,6 @@ bool CloudSync::uploadOnePending(const String& jsonBody,
     if (outHttpCode == 200 || outHttpCode == 201) {
         String resp = http.getString();
         http.end();
-        WiFi.setSleep(true);
 
         JsonDocument doc;
         if (!deserializeJson(doc, resp) && (doc["ok"] | false)) {
@@ -363,6 +364,5 @@ bool CloudSync::uploadOnePending(const String& jsonBody,
         outErr = http.errorToString(outHttpCode);
     }
     http.end();
-    WiFi.setSleep(true);
     return false;
 }
