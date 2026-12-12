@@ -830,4 +830,168 @@ describe('Phase 2.1: AMS Full Snapshot Idempotent Sync Engine', () => {
       expect(row.tray_uuid).toBeNull();
     }
   });
+
+  it('rfid-scan overwrite=true deletes old spool (and unbinds AMS slot) and assigns a new spool_code', async () => {
+    const firstRes = await postIngest('/rfid-scan', {
+      mode: 'register',
+      tray_uuid: UUID_1,
+      tag_uid: 'B79EEF2A',
+      material: 'PETG',
+      sub_brand: 'PETG HF',
+      tray_info_idx: 'GFG02',
+      variant_id: 'G02-G2',
+      color_hex: '39541AFF',
+      tray_weight_g: 1000,
+    });
+    expect(firstRes.status).toBe(201);
+    const firstBody = (await firstRes.json()) as {
+      ok: boolean;
+      already_exists: boolean;
+      spool: { id: number; spool_code: string; color_name: string };
+    };
+    expect(firstBody.ok).toBe(true);
+    expect(firstBody.already_exists).toBe(false);
+    expect(firstBody.spool.color_name).toBe('丛林绿');
+    const oldCode = firstBody.spool.spool_code;
+
+    // Bind spool to AMS slot first to ensure overwrite unbinds cleanly
+    await postIngest(
+      '/ams-snapshot',
+      make7SlotSnapshot({
+        1: {
+          is_empty: false,
+          tray_uuid: UUID_1,
+          material: 'PETG',
+          sub_brand: 'PETG HF',
+          color_hex: '39541AFF',
+        },
+      }),
+    );
+
+    // Without overwrite -> preserves existing spool_code
+    const dupRes = await postIngest('/rfid-scan', {
+      mode: 'register',
+      tray_uuid: UUID_1,
+      material: 'PETG',
+      sub_brand: 'PETG HF',
+      tray_info_idx: 'GFG02',
+      variant_id: 'G02-G2',
+      color_hex: '39541AFF',
+      tray_weight_g: 1000,
+    });
+    expect(dupRes.status).toBe(200);
+    const dupBody = (await dupRes.json()) as {
+      already_exists: boolean;
+      spool: { spool_code: string };
+    };
+    expect(dupBody.already_exists).toBe(true);
+    expect(dupBody.spool.spool_code).toBe(oldCode);
+
+    // With overwrite=true -> deletes old spool, unbinds AMS slot, and issues new spool_code
+    const ovRes = await postIngest('/rfid-scan', {
+      mode: 'register',
+      overwrite: true,
+      tray_uuid: UUID_1,
+      tag_uid: 'B79EEF2A',
+      material: 'PLA',
+      sub_brand: 'PLA Basic',
+      tray_info_idx: 'GFA00',
+      variant_id: 'A00-G6',
+      color_hex: '00AE42FF',
+      tray_weight_g: 1000,
+    });
+    expect(ovRes.status).toBe(201);
+    const ovBody = (await ovRes.json()) as {
+      ok: boolean;
+      already_exists: boolean;
+      overwritten: boolean;
+      replaced_spool_code: string;
+      spool: { id: number; spool_code: string; material: string; color_name: string };
+    };
+    expect(ovBody.ok).toBe(true);
+    expect(ovBody.already_exists).toBe(false);
+    expect(ovBody.overwritten).toBe(true);
+    expect(ovBody.replaced_spool_code).toBe(oldCode);
+    expect(ovBody.spool.spool_code).not.toBe(oldCode);
+    expect(ovBody.spool.material).toBe('PLA');
+    expect(ovBody.spool.color_name).toBe('拓竹绿');
+
+    const slot = await env.DB
+      .prepare('SELECT spool_id, binding_mode FROM ams_slots WHERE slot_id = ?')
+      .bind('1')
+      .first<{ spool_id: number | null; binding_mode: string }>();
+    expect(slot).toEqual({ spool_id: null, binding_mode: 'none' });
+  });
+
+  it('GET /api/ingest/uuids and /api/ingest/bambu-catalog support JSON, TSV, and version hash 304', async () => {
+    await postIngest('/rfid-scan', {
+      mode: 'register',
+      tray_uuid: UUID_2,
+      material: 'PETG',
+      sub_brand: 'PETG HF',
+      tray_info_idx: 'GFG02',
+      variant_id: 'G02-G2',
+      color_hex: '39541AFF',
+      tray_weight_g: 1000,
+    });
+
+    const uuidsJsonRes = await SELF.fetch('https://example.com/api/ingest/uuids', {
+      headers: { authorization: `Bearer ${env.INGEST_API_TOKEN}` },
+    });
+    expect(uuidsJsonRes.status).toBe(200);
+    const uuidsJson = (await uuidsJsonRes.json()) as {
+      ok: boolean;
+      count: number;
+      items: Array<{ tray_uuid: string; spool_code: string }>;
+    };
+    expect(uuidsJson.ok).toBe(true);
+    expect(uuidsJson.count).toBe(1);
+    expect(uuidsJson.items[0].tray_uuid).toBe(UUID_2);
+
+    const uuidsTsvRes = await SELF.fetch('https://example.com/api/ingest/uuids?format=tsv', {
+      headers: { authorization: `Bearer ${env.INGEST_API_TOKEN}` },
+    });
+    expect(uuidsTsvRes.status).toBe(200);
+    expect(await uuidsTsvRes.text()).toBe(`${UUID_2}\t${uuidsJson.items[0].spool_code}`);
+
+    const catJsonRes = await SELF.fetch('https://example.com/api/ingest/bambu-catalog', {
+      headers: { authorization: `Bearer ${env.INGEST_API_TOKEN}` },
+    });
+    expect(catJsonRes.status).toBe(200);
+    const catJson = (await catJsonRes.json()) as {
+      ok: boolean;
+      unchanged: boolean;
+      version: string;
+      count: number;
+      tsv: string;
+    };
+    expect(catJson.ok).toBe(true);
+    expect(catJson.unchanged).toBe(false);
+    expect(catJson.version).toMatch(/^[0-9a-f]{16}$/);
+    expect(catJson.count).toBeGreaterThanOrEqual(300);
+    expect(catJson.tsv).toContain('GFG02\tG2\tPETG\tPETG HF\t39541AFF\t丛林绿');
+
+    const catTsvRes = await SELF.fetch('https://example.com/api/ingest/bambu-catalog?format=tsv', {
+      headers: { authorization: `Bearer ${env.INGEST_API_TOKEN}` },
+    });
+    expect(catTsvRes.status).toBe(200);
+    expect(catTsvRes.headers.get('x-catalog-version')).toBe(catJson.version);
+    expect(await catTsvRes.text()).toContain('GFG02\tG2\tPETG\tPETG HF\t39541AFF\t丛林绿');
+
+    const sameJsonRes = await SELF.fetch(
+      `https://example.com/api/ingest/bambu-catalog?version=${catJson.version}`,
+      { headers: { authorization: `Bearer ${env.INGEST_API_TOKEN}` } },
+    );
+    expect(sameJsonRes.status).toBe(200);
+    const sameJson = (await sameJsonRes.json()) as { ok: boolean; unchanged: boolean; version: string };
+    expect(sameJson.ok).toBe(true);
+    expect(sameJson.unchanged).toBe(true);
+    expect(sameJson.version).toBe(catJson.version);
+
+    const sameTsvRes = await SELF.fetch(
+      `https://example.com/api/ingest/bambu-catalog?format=tsv&version=${catJson.version}`,
+      { headers: { authorization: `Bearer ${env.INGEST_API_TOKEN}` } },
+    );
+    expect(sameTsvRes.status).toBe(304);
+  });
 });
