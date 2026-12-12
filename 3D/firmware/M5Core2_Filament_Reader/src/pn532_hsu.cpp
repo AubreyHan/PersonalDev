@@ -9,6 +9,7 @@ constexpr uint8_t kPn532HostToPn = 0xD4;
 constexpr uint8_t kPn532PnToHost = 0xD5;
 
 constexpr uint8_t kCmdGetFirmwareVersion = 0x02;
+constexpr uint8_t kCmdReadRegister = 0x06;
 constexpr uint8_t kCmdSamConfiguration = 0x14;
 constexpr uint8_t kCmdRfConfiguration = 0x32;
 constexpr uint8_t kCmdInDataExchange = 0x40;
@@ -40,7 +41,7 @@ bool Pn532Hsu::readByteTimeout(uint8_t& outByte, uint32_t deadlineMs) {
                 return true;
             }
         }
-        delay(2);
+        delay(1);
     }
     return false;
 }
@@ -172,8 +173,14 @@ bool Pn532Hsu::sendCommandAndWaitResponse(uint8_t cmd,
                                           size_t& respLen,
                                           size_t maxRespLen,
                                           uint32_t timeoutMs) {
-    if (!transport_.isConnected()) return false;
-    if (paramLen > 250) return false;
+    if (!transport_.isConnected()) {
+        lastStatus_ = 0xFF;
+        return false;
+    }
+    if (paramLen > 250) {
+        lastStatus_ = 0xFC;
+        return false;
+    }
 
     uint8_t frame[265];
     size_t idx = 0;
@@ -198,18 +205,22 @@ bool Pn532Hsu::sendCommandAndWaitResponse(uint8_t cmd,
 
     transport_.flushRx();
     if (transport_.writeBytes(frame, idx) != idx) {
+        lastStatus_ = 0xFC;
         logLine("[PN532] Write command 0x%02X failed", cmd);
         return false;
     }
 
     uint32_t deadline = millis() + timeoutMs;
     if (!waitForAck(deadline)) {
+        lastStatus_ = 0xFD;
         return false;
     }
 
     if (!waitForFrame(static_cast<uint8_t>(cmd + 1), respBuf, respLen, maxRespLen, deadline)) {
+        lastStatus_ = 0xFE;
         return false;
     }
+    lastStatus_ = 0x00;
     return true;
 }
 
@@ -267,15 +278,40 @@ bool Pn532Hsu::wakeupAndInit() {
     firmwareVersion_ = String(verBuf);
     logLine("[PN532] Handshake OK: %s (Support=0x%02X)", firmwareVersion_.c_str(), resp[3]);
 
-    // Limit passive activation retries so InListPassiveTarget doesn't block forever when no card
-    const uint8_t rfParams[4] = {0x05, 0xFF, 0x01, 0x10};
+    // Limit passive activation retries so InListPassiveTarget doesn't overrun host timeouts
+    const uint8_t rfParams[4] = {0x05, 0xFF, 0x01, 0x05};
     if (!sendCommandAndWaitResponse(kCmdRfConfiguration, rfParams, sizeof(rfParams),
                                     resp, respLen, sizeof(resp), 700)) {
         logLine("[PN532] Warn: RFConfiguration MxRty failed");
     }
 
+    const uint8_t regAddr[2] = {0x63, 0x26};
+    if (sendCommandAndWaitResponse(kCmdReadRegister, regAddr, sizeof(regAddr),
+                                   resp, respLen, sizeof(resp), 500) &&
+        respLen >= 1) {
+        logLine("[PN532] CIU_RFCfg=0x%02X", resp[0]);
+    }
+
     ready_ = true;
     return true;
+}
+
+bool Pn532Hsu::rfFieldReset() {
+    if (!transport_.isConnected()) {
+        lastStatus_ = 0xFF;
+        return false;
+    }
+    uint8_t resp[16];
+    size_t respLen = 0;
+    const uint8_t rfOff[2] = {0x01, 0x00};
+    sendCommandAndWaitResponse(kCmdRfConfiguration, rfOff, sizeof(rfOff),
+                               resp, respLen, sizeof(resp), 300);
+    delay(15);
+    const uint8_t rfOn[2] = {0x01, 0x01};
+    bool ok = sendCommandAndWaitResponse(kCmdRfConfiguration, rfOn, sizeof(rfOn),
+                                         resp, respLen, sizeof(resp), 300);
+    delay(15);
+    return ok;
 }
 
 bool Pn532Hsu::inListPassiveTarget(uint8_t uid[7],
@@ -325,9 +361,16 @@ bool Pn532Hsu::mifareAuthA(uint8_t blockAddr, const uint8_t keyA[6], const uint8
     size_t respLen = 0;
     if (!sendCommandAndWaitResponse(kCmdInDataExchange, params, sizeof(params),
                                     resp, respLen, sizeof(resp), 600)) {
+        logLine("[PN532] AuthA blk=%u transport err=0x%02X", blockAddr, lastStatus_);
         return false;
     }
-    return respLen >= 1 && resp[0] == 0x00;
+    if (respLen < 1 || resp[0] != 0x00) {
+        lastStatus_ = (respLen >= 1) ? resp[0] : 0xFE;
+        logLine("[PN532] AuthA blk=%u status=0x%02X", blockAddr, lastStatus_);
+        return false;
+    }
+    lastStatus_ = 0x00;
+    return true;
 }
 
 bool Pn532Hsu::mifareReadBlock(uint8_t blockAddr, uint8_t out16[16]) {
@@ -336,11 +379,16 @@ bool Pn532Hsu::mifareReadBlock(uint8_t blockAddr, uint8_t out16[16]) {
     size_t respLen = 0;
     if (!sendCommandAndWaitResponse(kCmdInDataExchange, params, sizeof(params),
                                     resp, respLen, sizeof(resp), 600)) {
+        logLine("[PN532] Read blk=%u transport err=0x%02X", blockAddr, lastStatus_);
         return false;
     }
     if (respLen < 17 || resp[0] != 0x00) {
+        lastStatus_ = (respLen >= 1) ? resp[0] : 0xFE;
+        logLine("[PN532] Read blk=%u status=0x%02X len=%u",
+                blockAddr, lastStatus_, static_cast<unsigned>(respLen));
         return false;
     }
+    lastStatus_ = 0x00;
     memcpy(out16, resp + 1, 16);
     return true;
 }
@@ -356,7 +404,7 @@ ReadStatus Pn532Hsu::readSelectedTarget(const uint8_t uid[7],
 
     if (uidLen == 4 && (sak & 0x08)) {
         // MIFARE Classic 1K (Bambu Lab tags)
-        if (progressCb) progressCb("派生 Bambu 密钥...");
+        if (progressCb) progressCb("正在读取 Bambu 标签...");
         uint8_t keyA[16][6];
         bambuDeriveKeys(uid, keyA);
 
@@ -365,27 +413,35 @@ ReadStatus Pn532Hsu::readSelectedTarget(const uint8_t uid[7],
         memcpy(blocks[0], uid, 4);
         blockValid[0] = true;
 
-        auto reselectSameCard = [&]() -> bool {
+        auto reselectSameCard = [&](bool doRfReset) -> bool {
+            if (doRfReset) {
+                rfFieldReset();
+            }
             uint8_t reUid[7] = {};
             uint8_t reLen = 0;
             uint16_t reAtqa = 0;
             uint8_t reSak = 0;
-            return inListPassiveTarget(reUid, reLen, reAtqa, reSak, 350) &&
+            return inListPassiveTarget(reUid, reLen, reAtqa, reSak, 500) &&
                    reLen == 4 &&
                    memcmp(reUid, uid, 4) == 0;
         };
 
-        auto readSectorWithRetry = [&](uint8_t sector, const uint8_t* blkList, size_t blkCount, bool cardAlreadySelected) -> bool {
+        auto readSectorWithRetry = [&](uint8_t sector, const uint8_t* blkList, size_t blkCount,
+                                       bool& cardActive, uint8_t& lastFailCode) -> bool {
             bool everAuthed = false;
-            for (int attempt = 0; attempt < 3; ++attempt) {
-                if (attempt > 0 || !cardAlreadySelected) {
-                    delay(15);
-                    if (!reselectSameCard()) {
+            for (int attempt = 0; attempt < 4; ++attempt) {
+                if (attempt > 0 || !cardActive) {
+                    if (!reselectSameCard(true)) {
+                        lastFailCode = lastStatus_ ? lastStatus_ : 0x01;
+                        cardActive = false;
+                        logLine("[PN532] Sec %u attempt %d reselect failed (err=0x%02X)",
+                                sector, attempt, lastFailCode);
                         continue;
                     }
                 }
-                cardAlreadySelected = false;
+                cardActive = false;
                 if (!mifareAuthA(static_cast<uint8_t>(sector * 4), keyA[sector], uid)) {
+                    lastFailCode = lastStatus_;
                     continue;
                 }
                 everAuthed = true;
@@ -393,42 +449,85 @@ ReadStatus Pn532Hsu::readSelectedTarget(const uint8_t uid[7],
                 for (size_t i = 0; i < blkCount; ++i) {
                     uint8_t b = blkList[i];
                     if (!blockValid[b]) {
-                        blockValid[b] = mifareReadBlock(b, blocks[b]);
-                    }
-                    if (!blockValid[b]) {
-                        allOk = false;
+                        if (mifareReadBlock(b, blocks[b])) {
+                            blockValid[b] = true;
+                        } else {
+                            lastFailCode = lastStatus_;
+                            allOk = false;
+                            cardActive = false;
+                            break;
+                        }
                     }
                 }
                 if (allOk) {
+                    cardActive = true;
                     return true;
                 }
             }
             return everAuthed;
         };
 
-        // Read core Bambu sectors 0..4 with per-sector retry & re-selection
-        if (progressCb) progressCb("读取扇区 0/4...");
+        bool cardActive = true;
+        uint8_t sec0Fail = 0;
+        uint8_t secFail = 0;
+
         static const uint8_t kSec0Blks[] = {1, 2};
-        bool sec0Ok = readSectorWithRetry(0, kSec0Blks, sizeof(kSec0Blks), true);
-        if (sec0Ok) {
-            if (progressCb) progressCb("读取扇区 1/4...");
-            static const uint8_t kSec1Blks[] = {4, 5, 6};
-            bool sec1All = blockValid[1] && blockValid[2];
-            readSectorWithRetry(1, kSec1Blks, sizeof(kSec1Blks), sec1All);
+        bool sec0Ok = readSectorWithRetry(0, kSec0Blks, sizeof(kSec0Blks), cardActive, sec0Fail);
+        bool bambuConfirmed = sec0Ok;
 
-            if (progressCb) progressCb("读取扇区 2 (UUID)...");
-            static const uint8_t kSec2Blks[] = {8, 9, 10};
-            bool sec2Active = blockValid[4] && blockValid[5] && blockValid[6];
-            readSectorWithRetry(2, kSec2Blks, sizeof(kSec2Blks), sec2Active);
+        static const uint8_t kSec1Blks[] = {4, 5, 6};
+        if (!bambuConfirmed) {
+            if (reselectSameCard(true)) {
+                if (mifareAuthA(4, keyA[1], uid)) {
+                    bambuConfirmed = true;
+                    bool sec1Ok = true;
+                    for (uint8_t b : kSec1Blks) {
+                        if (!blockValid[b]) {
+                            if (mifareReadBlock(b, blocks[b])) {
+                                blockValid[b] = true;
+                            } else {
+                                secFail = lastStatus_;
+                                sec1Ok = false;
+                                break;
+                            }
+                        }
+                    }
+                    cardActive = sec1Ok;
+                    readSectorWithRetry(0, kSec0Blks, sizeof(kSec0Blks), cardActive, sec0Fail);
+                } else {
+                    sec0Fail = lastStatus_;
+                    cardActive = false;
+                }
+            } else {
+                sec0Fail = lastStatus_ ? lastStatus_ : 0x01;
+                cardActive = false;
+            }
+        }
 
-            if (progressCb) progressCb("读取扇区 3..4...");
+        if (bambuConfirmed) {
+            readSectorWithRetry(1, kSec1Blks, sizeof(kSec1Blks), cardActive, secFail);
+
+            static const uint8_t kSec2Blks[] = {9, 8, 10};
+            readSectorWithRetry(2, kSec2Blks, sizeof(kSec2Blks), cardActive, secFail);
+
             static const uint8_t kSec3Blks[] = {12, 14};
-            bool sec3Active = blockValid[8] && blockValid[9] && blockValid[10];
-            readSectorWithRetry(3, kSec3Blks, sizeof(kSec3Blks), sec3Active);
+            readSectorWithRetry(3, kSec3Blks, sizeof(kSec3Blks), cardActive, secFail);
 
             static const uint8_t kSec4Blks[] = {16};
-            bool sec4Active = blockValid[12] && blockValid[14];
-            readSectorWithRetry(4, kSec4Blks, sizeof(kSec4Blks), sec4Active);
+            readSectorWithRetry(4, kSec4Blks, sizeof(kSec4Blks), cardActive, secFail);
+
+            // Dedicated Block 9 (tray_uuid) rescue pass
+            if (!blockValid[9]) {
+                static const uint8_t kBlk9Only[] = {9};
+                cardActive = false;
+                readSectorWithRetry(2, kBlk9Only, sizeof(kBlk9Only), cardActive, secFail);
+            }
+
+            // Missing Sector 0 rescue pass
+            if (!blockValid[1] || !blockValid[2]) {
+                cardActive = false;
+                readSectorWithRetry(0, kSec0Blks, sizeof(kSec0Blks), cardActive, sec0Fail);
+            }
 
             if (parseBambuBlocks(uid, blocks, blockValid, out)) {
                 if (out.trayUuid.isEmpty()) {
@@ -449,30 +548,42 @@ ReadStatus Pn532Hsu::readSelectedTarget(const uint8_t uid[7],
                         blkSummary.c_str());
                 return READ_OK;
             }
+            logLine("[PN532] Weak RF / incomplete Bambu blocks UID=%s (secFail=0x%02X)",
+                    out.uidHex.c_str(), secFail ? secFail : sec0Fail);
+            return READ_RF_ERROR;
         }
 
-        // Fallback: re-activate card (failed auth halts card) and try factory default key
-        if (progressCb) progressCb("尝试默认密钥...");
-        uint8_t reUid[7];
-        uint8_t reLen = 0;
-        uint16_t reAtqa = 0;
-        uint8_t reSak = 0;
+        // Fallback: RF-reset & reselect card and try factory default key
         bool defaultAuthOk = false;
-        if (inListPassiveTarget(reUid, reLen, reAtqa, reSak, 500) && reLen == 4) {
+        if (reselectSameCard(true)) {
             const uint8_t defaultKey[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
-            defaultAuthOk = mifareAuthA(0, defaultKey, reUid);
+            defaultAuthOk = mifareAuthA(0, defaultKey, uid);
+        }
+
+        if (defaultAuthOk) {
+            out.valid = true;
+            out.sourceType = "MIFARE Tag";
+            out.filamentType = "MIFARE 1K";
+            out.detailedType = "非拓竹 MIFARE 1K";
+            out.colorRGBA1 = 0x888888FF;
+            out.extraNote = "默认密钥 FFFFFFFFFFFF 认证通过，非 Bambu 耗材";
+            logLine("[PN532] Non-Bambu MIFARE 1K UID=%s (defaultKey=1)", out.uidHex.c_str());
+            return READ_OK;
+        }
+
+        if (sec0Fail != 0x14) {
+            logLine("[PN532] Weak RF / read error UID=%s (sec0Err=0x%02X)", out.uidHex.c_str(), sec0Fail);
+            return READ_RF_ERROR;
         }
 
         out.valid = true;
         out.sourceType = "MIFARE Tag";
         out.filamentType = "MIFARE 1K";
-        out.detailedType = defaultAuthOk ? "非拓竹 MIFARE 1K" : "加密 MIFARE 1K";
+        out.detailedType = "加密 MIFARE 1K";
         out.colorRGBA1 = 0x888888FF;
-        out.extraNote = defaultAuthOk
-                            ? "默认密钥 FFFFFFFFFFFF 认证通过，非 Bambu 耗材"
-                            : "Bambu 密钥与默认密钥均未认证通过";
-        logLine("[PN532] Non-Bambu MIFARE 1K UID=%s (defaultKey=%d)",
-                out.uidHex.c_str(), defaultAuthOk ? 1 : 0);
+        out.extraNote = "Bambu 密钥与默认密钥均未认证通过";
+        logLine("[PN532] Non-Bambu MIFARE 1K UID=%s (defaultKey=0, sec0Err=0x%02X)",
+                out.uidHex.c_str(), sec0Fail);
         return READ_OK;
     }
 

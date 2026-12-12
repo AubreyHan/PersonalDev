@@ -12,6 +12,7 @@ enum ReadStatus : uint8_t {
     READ_NO_CARD = 1,
     READ_NOT_CONNECTED = 2,
     READ_COMM_ERROR = 3,
+    READ_RF_ERROR = 4,
 };
 
 class Pn532Hsu {
@@ -34,6 +35,12 @@ public:
         firmwareVersion_ = "";
     }
     String firmwareVersion() const { return firmwareVersion_; }
+    uint8_t lastStatus() const { return lastStatus_; }
+
+    /**
+     * @brief Power-cycle the PN532 RF field (OFF 15ms -> ON 15ms) to reset stalled cards.
+     */
+    bool rfFieldReset();
 
     /**
      * @brief Poll for one ISO14443A passive target.
@@ -82,5 +89,6 @@ private:
     IPn532Transport& transport_;
     bool ready_ = false;
     String firmwareVersion_;
+    uint8_t lastStatus_ = 0;
     LogCb logCb_;
 };

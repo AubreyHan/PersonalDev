@@ -59,6 +59,7 @@ private:
     FilamentInfo currentFilament_;
     bool hasFilament_ = false;
     uint8_t demoIndex_ = 0;
+    uint8_t emptyPollStreak_ = 0;
     String lastPolledUid_;
     String statusHint_;
 

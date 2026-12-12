@@ -178,6 +178,7 @@ bool UiApp::probePortC(bool showOverlay) {
             appendLog(String("Port C 就绪: ") + pn532_.firmwareVersion() +
                       " (RX=G" + String(c.rxPin) + ",TX=G" + String(c.txPin) + ")");
             lastPolledUid_ = "";
+            emptyPollStreak_ = 0;
             statusHint_ = "就绪，请将耗材贴近天线";
             setLedSolid(0, 140, 40);
             ledSuccessUntilMs_ = millis() + 1500;
@@ -224,20 +225,23 @@ void UiApp::triggerManualRead() {
         }
     }
 
-    drawOverlay("正在读取标签", "请将耗材贴近 PN532...");
+    drawOverlay("正在读取标签", "请保持耗材贴紧 PN532...");
     FilamentInfo info;
-    ReadStatus st = pn532_.readFilament(info, [this](const char* msg) {
-        drawOverlay("正在读取标签", msg);
-    });
+    ReadStatus st = pn532_.readFilament(info, nullptr);
 
     if (st == READ_OK) {
         lastPolledUid_ = info.uidHex;
+        emptyPollStreak_ = 0;
         page_ = PAGE_MAIN;
         applyFilamentResult(info, true);
     } else if (st == READ_NO_CARD) {
         lastPolledUid_ = "";
         statusHint_ = "未检测到标签";
         M5.Speaker.tone(600, 60);
+    } else if (st == READ_RF_ERROR) {
+        lastPolledUid_ = "";
+        statusHint_ = "信号弱/读取中断，请贴紧天线中心重读";
+        M5.Speaker.tone(500, 80);
     } else {
         pn532_.invalidate();
         statusHint_ = "读取失败，请检查 Port C 接线";
@@ -351,27 +355,35 @@ void UiApp::update() {
 
     // Auto-poll Port C PN532 on main page when connected & ready
     if (page_ == PAGE_MAIN && uart_.isConnected() && pn532_.isReady() &&
-        (now - lastPollMs_ >= 900)) {
+        (now - lastPollMs_ >= 1000)) {
         lastPollMs_ = now;
         uint8_t uid[7] = {};
         uint8_t uidLen = 0;
         uint16_t atqa = 0;
         uint8_t sak = 0;
-        if (pn532_.inListPassiveTarget(uid, uidLen, atqa, sak, 250)) {
+        if (pn532_.inListPassiveTarget(uid, uidLen, atqa, sak, 450)) {
+            emptyPollStreak_ = 0;
             String uidHex = bytesToHexStr(uid, uidLen);
             if (uidHex != lastPolledUid_) {
-                drawOverlay("检测到标签", uidHex.c_str());
+                drawOverlay("正在读取耗材", uidHex.c_str());
                 FilamentInfo info;
-                if (pn532_.readSelectedTarget(uid, uidLen, atqa, sak, info, [this](const char* msg) {
-                        drawOverlay("正在读取耗材", msg);
-                    }) == READ_OK) {
+                ReadStatus st = pn532_.readSelectedTarget(uid, uidLen, atqa, sak, info, nullptr);
+                if (st == READ_OK) {
                     lastPolledUid_ = uidHex;
                     applyFilamentResult(info, true);
+                } else if (st == READ_RF_ERROR) {
+                    statusHint_ = "标签信号弱，请贴紧 PN532 天线中心";
+                    lastPolledUid_ = "";
                 }
                 dirty_ = true;
             }
         } else {
-            lastPolledUid_ = "";
+            if (emptyPollStreak_ < 255) {
+                ++emptyPollStreak_;
+            }
+            if (emptyPollStreak_ >= 2) {
+                lastPolledUid_ = "";
+            }
         }
     }
 

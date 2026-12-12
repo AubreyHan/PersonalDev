@@ -26,6 +26,8 @@ void handleSerialCommand(const String& rawCmd) {
         gUi.triggerManualRead();
     } else if (cmd == "probe") {
         gUi.probePortC(true);
+    } else if (cmd == "selftest") {
+        bambuSelfTest();
     } else if (cmd == "ext_on") {
         M5.Power.setExtOutput(true);
         delay(180);
@@ -37,7 +39,7 @@ void handleSerialCommand(const String& rawCmd) {
     } else if (cmd == "demo") {
         gUi.triggerDemoFilament();
     } else if (cmd == "help") {
-        Serial.println("[CLI] Commands: status | read | probe | ext_on | ext_off | demo | help");
+        Serial.println("[CLI] Commands: status | read | probe | selftest | ext_on | ext_off | demo | help");
     } else {
         Serial.printf("[CLI] Unknown command: %s (type 'help')\n", cmd.c_str());
     }
