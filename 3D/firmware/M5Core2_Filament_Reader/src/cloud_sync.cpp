@@ -8,6 +8,18 @@
 
 namespace {
 constexpr const char* kUserAgent = "FilamentManager-M5Core2/1.0";
+
+String extractHost(const char* url) {
+    String s = url ? String(url) : String("");
+    int scheme = s.indexOf("://");
+    int start = (scheme >= 0) ? (scheme + 3) : 0;
+    int slash = s.indexOf('/', start);
+    int colon = s.indexOf(':', start);
+    int end = s.length();
+    if (slash >= 0 && slash < end) end = slash;
+    if (colon >= 0 && colon < end) end = colon;
+    return s.substring(start, end);
+}
 }  // namespace
 
 void CloudSync::begin() {
@@ -33,6 +45,7 @@ void CloudSync::notifyNewPending() {
 
 void CloudSync::triggerSyncNow() {
     forceCatalogUuidSync_ = true;
+    nextInitialSyncRetryMs_ = 0;
     nextUploadTryMs_ = 0;
     backoffMs_ = 3000;
     if (taskHandle_) {
@@ -75,25 +88,34 @@ void CloudSync::taskLoop() {
         if (!connected) {
             wasConnected = false;
             initialSyncedForLink_ = false;
+            nextInitialSyncRetryMs_ = 0;
             ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000));
             continue;
         }
 
         if (!wasConnected) {
             wasConnected = true;
-            Serial.printf("[WIFI] Connected: %s (RSSI %d dBm)\n",
-                          WiFi.localIP().toString().c_str(), WiFi.RSSI());
+            Serial.printf("[WIFI] Connected: ip=%s gw=%s dns=%s rssi=%d\n",
+                          WiFi.localIP().toString().c_str(),
+                          WiFi.gatewayIP().toString().c_str(),
+                          WiFi.dnsIP().toString().c_str(),
+                          WiFi.RSSI());
         }
 
-        if ((!initialSyncedForLink_ || forceCatalogUuidSync_) && !shutdownRequested_) {
+        uint32_t now = millis();
+        if ((forceCatalogUuidSync_ ||
+             (!initialSyncedForLink_ && static_cast<int32_t>(now - nextInitialSyncRetryMs_) >= 0)) &&
+            !shutdownRequested_) {
             forceCatalogUuidSync_ = false;
             busy_ = true;
-            syncCatalog();
-            if (!shutdownRequested_) {
-                syncUuids();
-            }
-            initialSyncedForLink_ = true;
+            bool catOk = syncCatalog();
+            bool uuidOk = (!shutdownRequested_) ? syncUuids() : false;
             busy_ = false;
+            if (catOk && uuidOk) {
+                initialSyncedForLink_ = true;
+            } else {
+                nextInitialSyncRetryMs_ = millis() + 15000;
+            }
         }
 
         while (!shutdownRequested_ &&
@@ -145,13 +167,22 @@ void CloudSync::taskLoop() {
     vTaskDelete(nullptr);
 }
 
-void CloudSync::syncCatalog() {
+bool CloudSync::syncCatalog() {
+    String host = extractHost(CLOUD_BASE_URL);
+    IPAddress resolvedIp;
+    if (WiFi.hostByName(host.c_str(), resolvedIp)) {
+        Serial.printf("[SYNC] DNS %s -> %s\n", host.c_str(), resolvedIp.toString().c_str());
+    } else {
+        Serial.printf("[SYNC] DNS lookup failed for %s\n", host.c_str());
+    }
+
     String localVer = store_.catalogVersion();
     String url = String(CLOUD_BASE_URL) + "/api/ingest/bambu-catalog?format=tsv";
     if (localVer.length()) {
         url += "&version=" + localVer;
     }
 
+    WiFi.setSleep(false);
     WiFiClientSecure client;
     client.setInsecure();
 
@@ -165,15 +196,18 @@ void CloudSync::syncCatalog() {
 
     if (!http.begin(client, url)) {
         Serial.println("[SYNC] Catalog http.begin failed");
-        return;
+        WiFi.setSleep(true);
+        return false;
     }
 
     http.addHeader("Authorization", String("Bearer ") + CLOUD_API_TOKEN);
     int code = http.GET();
 
+    bool ok = false;
     if (code == 304) {
         Serial.printf("[SYNC] Catalog up-to-date (ver=%s, count=%u)\n",
                       localVer.c_str(), static_cast<unsigned>(store_.catalogCount()));
+        ok = true;
     } else if (code == 200) {
         String newVer = http.header("X-Catalog-Version");
         newVer.trim();
@@ -184,20 +218,26 @@ void CloudSync::syncCatalog() {
                           newVer.c_str(),
                           static_cast<unsigned>(store_.catalogCount()),
                           static_cast<unsigned>(body.length()));
+            ok = true;
         } else {
             Serial.println("[SYNC] Catalog save failed");
         }
     } else {
-        Serial.printf("[SYNC] Catalog sync HTTP %d (%s)\n",
-                      code, http.errorToString(code).c_str());
+        char sslErr[96] = {};
+        int err = client.lastError(sslErr, sizeof(sslErr));
+        Serial.printf("[SYNC] Catalog sync HTTP %d (%s) | SSL err=%d (%s)\n",
+                      code, http.errorToString(code).c_str(), err, sslErr);
     }
 
     http.end();
+    WiFi.setSleep(true);
+    return ok;
 }
 
-void CloudSync::syncUuids() {
+bool CloudSync::syncUuids() {
     String url = String(CLOUD_BASE_URL) + "/api/ingest/uuids?format=tsv";
 
+    WiFi.setSleep(false);
     WiFiClientSecure client;
     client.setInsecure();
 
@@ -208,24 +248,33 @@ void CloudSync::syncUuids() {
 
     if (!http.begin(client, url)) {
         Serial.println("[SYNC] UUIDs http.begin failed");
-        return;
+        WiFi.setSleep(true);
+        return false;
     }
 
     http.addHeader("Authorization", String("Bearer ") + CLOUD_API_TOKEN);
     int code = http.GET();
+    bool ok = false;
     if (code == 200) {
         String body = http.getString();
         if (store_.saveUuidCacheTsv(body)) {
             Serial.printf("[SYNC] UUID cache updated: count=%u bytes=%u\n",
                           static_cast<unsigned>(store_.uuidCacheCount()),
                           static_cast<unsigned>(body.length()));
+            ok = true;
+        } else {
+            Serial.println("[SYNC] UUID cache save failed");
         }
     } else {
-        Serial.printf("[SYNC] UUID sync HTTP %d (%s)\n",
-                      code, http.errorToString(code).c_str());
+        char sslErr[96] = {};
+        int err = client.lastError(sslErr, sizeof(sslErr));
+        Serial.printf("[SYNC] UUID sync HTTP %d (%s) | SSL err=%d (%s)\n",
+                      code, http.errorToString(code).c_str(), err, sslErr);
     }
 
     http.end();
+    WiFi.setSleep(true);
+    return ok;
 }
 
 bool CloudSync::uploadOnePending(const String& jsonBody,
@@ -238,6 +287,7 @@ bool CloudSync::uploadOnePending(const String& jsonBody,
 
     String url = String(CLOUD_BASE_URL) + "/api/ingest/rfid-scan";
 
+    WiFi.setSleep(false);
     WiFiClientSecure client;
     client.setInsecure();
 
@@ -248,6 +298,7 @@ bool CloudSync::uploadOnePending(const String& jsonBody,
 
     if (!http.begin(client, url)) {
         outErr = "http.begin failed";
+        WiFi.setSleep(true);
         return false;
     }
 
@@ -258,6 +309,7 @@ bool CloudSync::uploadOnePending(const String& jsonBody,
     if (outHttpCode == 200 || outHttpCode == 201) {
         String resp = http.getString();
         http.end();
+        WiFi.setSleep(true);
 
         JsonDocument doc;
         if (!deserializeJson(doc, resp) && (doc["ok"] | false)) {
@@ -272,8 +324,12 @@ bool CloudSync::uploadOnePending(const String& jsonBody,
         outErr = http.getString();
         if (outErr.length() > 80) outErr = outErr.substring(0, 80);
     } else {
+        char sslErr[96] = {};
+        int err = client.lastError(sslErr, sizeof(sslErr));
+        Serial.printf("[SYNC] Upload SSL err=%d (%s)\n", err, sslErr);
         outErr = http.errorToString(outHttpCode);
     }
     http.end();
+    WiFi.setSleep(true);
     return false;
 }

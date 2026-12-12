@@ -523,6 +523,12 @@ ReadStatus Pn532Hsu::readSelectedTarget(const uint8_t uid[7],
                 readSectorWithRetry(2, kBlk9Only, sizeof(kBlk9Only), cardActive, secFail);
             }
 
+            // Missing Sector 1 rescue pass
+            if (!blockValid[4] || !blockValid[5]) {
+                cardActive = false;
+                readSectorWithRetry(1, kSec1Blks, sizeof(kSec1Blks), cardActive, secFail);
+            }
+
             // Missing Sector 0 rescue pass
             if (!blockValid[1] || !blockValid[2]) {
                 cardActive = false;

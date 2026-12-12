@@ -61,7 +61,7 @@ void setup() {
     M5.Power.setExtOutput(false);
     M5.Power.setLed(0);
     M5.Power.setVibration(0);
-    M5.Display.setRotation(1);
+    M5.Display.setRotation(0);
     M5.Display.setBrightness(100);
     setCpuFrequencyMhz(160);
 
@@ -71,6 +71,10 @@ void setup() {
     Serial.println("=======================================================");
     Serial.println("  Bambu Filament Reader (Port C Low-Power Mode)");
     Serial.println("=======================================================");
+    Serial.printf("[LCD] %dx%d rot=%d\n",
+                  M5.Display.width(),
+                  M5.Display.height(),
+                  M5.Display.getRotation());
 
     gStore.begin();
     gUi.begin();

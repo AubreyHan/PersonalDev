@@ -10,7 +10,7 @@ namespace {
 constexpr uint8_t kNeoPixelPin = 25;
 
 constexpr uint32_t kAutoPowerOffMs = 300000UL;  // 5 minutes inactivity
-constexpr uint32_t kPollIntervalMs = 400;
+constexpr uint32_t kPollIntervalMs = 500;
 constexpr uint32_t kReprobeIntervalMs = 2000;
 
 constexpr uint16_t kColBg = 0x10A2;       // Dark slate
@@ -284,7 +284,7 @@ void UiApp::update() {
 
                     FilamentInfo info;
                     ReadStatus st = pn532_.readSelectedTarget(uid, uidLen, atqa, sak, info, nullptr);
-                    if (st == READ_OK && info.sourceType == "Bambu RFID" && !info.trayUuid.isEmpty()) {
+                    if (st == READ_OK && info.sourceType == "Bambu RFID" && info.coreBlocksComplete) {
                         store_.enrichFromCatalog(info);
                         isDuplicate_ = store_.findExistingUuid(info.trayUuid, dupSpoolCode_);
                         currentFilament_ = info;
@@ -297,8 +297,8 @@ void UiApp::update() {
                         state_ = STATE_SHOW_RESULT;
                         dirty_ = true;
                     } else if (st == READ_RF_ERROR ||
-                               (st == READ_OK && info.sourceType == "Bambu RFID" && info.trayUuid.isEmpty())) {
-                        rfHint_ = "信号弱/未读全UUID，请贴紧天线中心";
+                               (st == READ_OK && info.sourceType == "Bambu RFID" && !info.coreBlocksComplete)) {
+                        rfHint_ = "数据未读全，请贴紧天线中心";
                         dirty_ = true;
                     } else {
                         rfHint_ = "非拓竹耗材标签";
@@ -310,7 +310,7 @@ void UiApp::update() {
                 if (emptyStreak_ < 255) {
                     ++emptyStreak_;
                 }
-                if (emptyStreak_ >= 2 && waitRemoveUid_.length()) {
+                if (emptyStreak_ >= 3 && waitRemoveUid_.length()) {
                     waitRemoveUid_ = "";
                     dirty_ = true;
                 }

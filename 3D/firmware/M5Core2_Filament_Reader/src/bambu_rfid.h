@@ -9,6 +9,7 @@
  */
 struct FilamentInfo {
     bool valid = false;
+    bool coreBlocksComplete = false;
     String sourceType;       // "Bambu RFID", "OpenSpool NFC", "NDEF Tag", "MIFARE Tag", "Demo Bambu"
     String uidHex;
     String trayUuid;         // Block 9 (16 bytes -> 32-char uppercase hex)

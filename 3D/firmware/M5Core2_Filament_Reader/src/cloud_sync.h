@@ -26,8 +26,8 @@ private:
     static void taskEntry(void* arg);
     void taskLoop();
 
-    void syncCatalog();
-    void syncUuids();
+    bool syncCatalog();
+    bool syncUuids();
     bool uploadOnePending(const String& jsonBody, int& outHttpCode, String& outAssignedCode, String& outErr);
 
     LocalStore& store_;
@@ -36,6 +36,7 @@ private:
     volatile bool busy_ = false;
     volatile bool forceCatalogUuidSync_ = false;
     bool initialSyncedForLink_ = false;
+    uint32_t nextInitialSyncRetryMs_ = 0;
     uint32_t nextUploadTryMs_ = 0;
     uint32_t backoffMs_ = 3000;
 };
