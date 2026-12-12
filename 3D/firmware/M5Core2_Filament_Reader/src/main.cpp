@@ -1,6 +1,7 @@
 #include "bambu_rfid.h"
 #include "bt_transport.h"
 #include "pn532_hsu.h"
+#include "uart_transport.h"
 #include "ui_app.h"
 
 #include <Arduino.h>
@@ -10,8 +11,82 @@ namespace {
 
 BtTransport gBtTransport;
 Pn532Hsu gPn532(gBtTransport);
+UartTransport gUartTransport(Serial2);
+Pn532Hsu gWiredPn532(gUartTransport);
 UiApp gUi(gBtTransport, gPn532);
 String gSerialCmdBuf;
+
+struct UartPinCandidate {
+    int rxPin;
+    int txPin;
+    const char* label;
+};
+
+void readAndReportWiredCard() {
+    uint8_t uid[7] = {};
+    uint8_t uidLen = 0;
+    uint16_t atqa = 0;
+    uint8_t sak = 0;
+    if (!gWiredPn532.inListPassiveTarget(uid, uidLen, atqa, sak, 500)) {
+        Serial.println("[WIRED] No card detected right now");
+        return;
+    }
+
+    String uidHex = bytesToHexStr(uid, uidLen);
+    Serial.printf("[WIRED] Card present UID=%s ATQA=0x%04X SAK=0x%02X\n",
+                  uidHex.c_str(), atqa, sak);
+    FilamentInfo info;
+    if (gWiredPn532.readSelectedTarget(uid, uidLen, atqa, sak, info) == READ_OK) {
+        M5.Speaker.tone(1800, 60);
+        Serial.print("[FILAMENT] ");
+        Serial.println(filamentToJson(info));
+        gUi.appendLog(String("[有线] ") + info.detailedType + " (" +
+                      formatRgbHex(info.colorRGBA1) + ") UID=" + info.uidHex);
+    } else {
+        Serial.printf("[WIRED] Failed to read card UID=%s\n", uidHex.c_str());
+    }
+}
+
+bool probeWiredPn532() {
+    Serial.printf("[WIRED] Power: Ext5V=%s | Bat=%d%% (%d mV)\n",
+                  M5.Power.getExtOutput() ? "ON" : "OFF",
+                  static_cast<int>(M5.Power.getBatteryLevel()),
+                  static_cast<int>(M5.Power.getBatteryVoltage()));
+
+    static const UartPinCandidate kCandidates[] = {
+        {13, 14, "Port C"},
+        {14, 13, "Port C swapped"},
+        {32, 33, "Port A"},
+        {33, 32, "Port A swapped"},
+    };
+
+    for (const auto& c : kCandidates) {
+        Serial.printf("[WIRED] Probing %s (RX=G%d, TX=G%d @ 115200)...\n",
+                      c.label, c.rxPin, c.txPin);
+        gUartTransport.begin(c.rxPin, c.txPin, c.label, 115200);
+        delay(30);
+        if (gWiredPn532.wakeupAndInit()) {
+            String msg = String("有线识别成功: ") + gWiredPn532.firmwareVersion() +
+                         " @ " + c.label + " (RX=G" + String(c.rxPin) +
+                         ", TX=G" + String(c.txPin) + ")";
+            Serial.printf("[WIRED] FOUND %s on %s (RX=G%d, TX=G%d)\n",
+                          gWiredPn532.firmwareVersion().c_str(),
+                          c.label,
+                          c.rxPin,
+                          c.txPin);
+            gUi.appendLog(msg);
+            readAndReportWiredCard();
+            return true;
+        }
+        Serial.printf("[WIRED] No response on %s (RX=G%d, TX=G%d)\n",
+                      c.label, c.rxPin, c.txPin);
+    }
+
+    gUartTransport.end();
+    Serial.println("[WIRED] NOT FOUND on Port C or Port A");
+    gUi.appendLog("未在 Port C / Port A 检测到 PN532");
+    return false;
+}
 
 void handleSerialCommand(const String& rawCmd) {
     String cmd = rawCmd;
@@ -22,6 +97,26 @@ void handleSerialCommand(const String& rawCmd) {
 
     if (cmd == "status") {
         gUi.printStatus();
+        Serial.printf("[WIRED] Ext5V=%s | Connected=%s | Ready=%s | Ver=%s\n",
+                      M5.Power.getExtOutput() ? "ON" : "OFF",
+                      gUartTransport.isConnected() ? "YES" : "NO",
+                      gWiredPn532.isReady() ? "YES" : "NO",
+                      gWiredPn532.firmwareVersion().c_str());
+    } else if (cmd == "probe") {
+        probeWiredPn532();
+    } else if (cmd == "read_wired") {
+        if (!gWiredPn532.isReady() && !probeWiredPn532()) {
+            return;
+        }
+        readAndReportWiredCard();
+    } else if (cmd == "ext_on") {
+        M5.Power.setExtOutput(true);
+        delay(100);
+        Serial.printf("[POWER] Ext5V=%s\n", M5.Power.getExtOutput() ? "ON" : "OFF");
+    } else if (cmd == "ext_off") {
+        M5.Power.setExtOutput(false);
+        delay(50);
+        Serial.printf("[POWER] Ext5V=%s\n", M5.Power.getExtOutput() ? "ON" : "OFF");
     } else if (cmd == "demo") {
         gUi.triggerDemoFilament();
     } else if (cmd == "scan_ble") {
@@ -45,7 +140,7 @@ void handleSerialCommand(const String& rawCmd) {
     } else if (cmd == "disconnect") {
         gUi.disconnectBt();
     } else if (cmd == "help") {
-        Serial.println("[CLI] Commands: status | demo | scan_ble | scan_spp | scan_all | connect <idx> | connect_saved | read | disconnect");
+        Serial.println("[CLI] Commands: status | probe | read_wired | ext_on | ext_off | demo | scan_ble | scan_spp | scan_all | connect <idx> | connect_saved | read | disconnect");
     } else {
         Serial.printf("[CLI] Unknown command: %s (type 'help')\n", cmd.c_str());
     }
@@ -61,8 +156,9 @@ void setup() {
     cfg.internal_spk = true;
     M5.begin(cfg);
 
-    // Per user instruction: PCR532 will be externally powered; keep Grove 5V disabled
-    M5.Power.setExtOutput(false);
+    // Enable Grove 5V output for wired PN532 V3 module and wait for LDO startup
+    M5.Power.setExtOutput(true);
+    delay(200);
 
     M5.Display.setRotation(1);
     M5.Speaker.setVolume(100);
@@ -71,7 +167,7 @@ void setup() {
     delay(200);
     Serial.println();
     Serial.println("=======================================================");
-    Serial.println("  M5Core2 + Bluetooth PCR532 Filament Reader");
+    Serial.println("  M5Core2 + Wired/BT PN532 Filament Reader");
     Serial.println("=======================================================");
 
     bambuSelfTest();
@@ -82,9 +178,13 @@ void setup() {
     gPn532.setLogCallback([](const char* msg) {
         gUi.appendLog(String(msg));
     });
+    gWiredPn532.setLogCallback([](const char* msg) {
+        gUi.appendLog(String(msg));
+    });
 
     gBtTransport.begin();
     gUi.begin();
+    probeWiredPn532();
     gUi.printStatus();
 }
 

@@ -32,9 +32,9 @@ void Pn532Hsu::logLine(const char* fmt, ...) {
 
 bool Pn532Hsu::readByteTimeout(uint8_t& outByte, uint32_t deadlineMs) {
     while (static_cast<int32_t>(millis() - deadlineMs) < 0) {
-        if (!bt_.isConnected()) return false;
-        if (bt_.available() > 0) {
-            int b = bt_.readByte();
+        if (!transport_.isConnected()) return false;
+        if (transport_.available() > 0) {
+            int b = transport_.readByte();
             if (b >= 0) {
                 outByte = static_cast<uint8_t>(b);
                 return true;
@@ -172,7 +172,7 @@ bool Pn532Hsu::sendCommandAndWaitResponse(uint8_t cmd,
                                           size_t& respLen,
                                           size_t maxRespLen,
                                           uint32_t timeoutMs) {
-    if (!bt_.isConnected()) return false;
+    if (!transport_.isConnected()) return false;
     if (paramLen > 250) return false;
 
     uint8_t frame[265];
@@ -196,8 +196,8 @@ bool Pn532Hsu::sendCommandAndWaitResponse(uint8_t cmd,
     frame[idx++] = static_cast<uint8_t>(0x100 - sum);
     frame[idx++] = 0x00;
 
-    bt_.flushRx();
-    if (bt_.writeBytes(frame, idx) != idx) {
+    transport_.flushRx();
+    if (transport_.writeBytes(frame, idx) != idx) {
         logLine("[PN532] Write command 0x%02X failed", cmd);
         return false;
     }
@@ -216,25 +216,23 @@ bool Pn532Hsu::sendCommandAndWaitResponse(uint8_t cmd,
 bool Pn532Hsu::wakeupAndInit() {
     ready_ = false;
     firmwareVersion_ = "";
-    if (!bt_.isConnected()) return false;
+    if (!transport_.isConnected()) return false;
 
-    // Wake up PN532 from LowVbat/sleep mode over HSU
     const uint8_t wakeup[16] = {
         0x55, 0x55, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
     };
-    bt_.flushRx();
-    bt_.writeBytes(wakeup, sizeof(wakeup));
-    delay(40);
-    bt_.flushRx();
 
     uint8_t resp[32];
     size_t respLen = 0;
 
-    // SAMConfiguration: Normal mode, timeout=1s, IRQ=1
+    // Wake up PN532 from LowVbat/sleep mode over HSU before each SAMConfiguration attempt
     const uint8_t samParams[3] = {0x01, 0x14, 0x01};
     bool samOk = false;
     for (int attempt = 0; attempt < 2; ++attempt) {
+        transport_.flushRx();
+        transport_.writeBytes(wakeup, sizeof(wakeup));
+        delay(30);
         if (sendCommandAndWaitResponse(kCmdSamConfiguration, samParams, sizeof(samParams),
                                        resp, respLen, sizeof(resp), 900)) {
             samOk = true;
@@ -284,7 +282,7 @@ bool Pn532Hsu::inListPassiveTarget(uint8_t uid[7],
     uidLen = 0;
     atqa = 0;
     sak = 0;
-    if (!bt_.isConnected()) return false;
+    if (!transport_.isConnected()) return false;
 
     const uint8_t params[2] = {0x01, 0x00};  // 1 target, 106kbps Type A
     uint8_t resp[32];
@@ -453,7 +451,7 @@ ReadStatus Pn532Hsu::readSelectedTarget(const uint8_t uid[7],
 }
 
 ReadStatus Pn532Hsu::readFilament(FilamentInfo& out, StatusCb progressCb) {
-    if (!bt_.isConnected()) {
+    if (!transport_.isConnected()) {
         return READ_NOT_CONNECTED;
     }
     if (!ready_) {
