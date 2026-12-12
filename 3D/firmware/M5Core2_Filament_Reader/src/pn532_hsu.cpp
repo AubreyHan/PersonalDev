@@ -365,36 +365,88 @@ ReadStatus Pn532Hsu::readSelectedTarget(const uint8_t uid[7],
         memcpy(blocks[0], uid, 4);
         blockValid[0] = true;
 
-        // Read core Bambu sectors 0..4
+        auto reselectSameCard = [&]() -> bool {
+            uint8_t reUid[7] = {};
+            uint8_t reLen = 0;
+            uint16_t reAtqa = 0;
+            uint8_t reSak = 0;
+            return inListPassiveTarget(reUid, reLen, reAtqa, reSak, 350) &&
+                   reLen == 4 &&
+                   memcmp(reUid, uid, 4) == 0;
+        };
+
+        auto readSectorWithRetry = [&](uint8_t sector, const uint8_t* blkList, size_t blkCount, bool cardAlreadySelected) -> bool {
+            bool everAuthed = false;
+            for (int attempt = 0; attempt < 3; ++attempt) {
+                if (attempt > 0 || !cardAlreadySelected) {
+                    delay(15);
+                    if (!reselectSameCard()) {
+                        continue;
+                    }
+                }
+                cardAlreadySelected = false;
+                if (!mifareAuthA(static_cast<uint8_t>(sector * 4), keyA[sector], uid)) {
+                    continue;
+                }
+                everAuthed = true;
+                bool allOk = true;
+                for (size_t i = 0; i < blkCount; ++i) {
+                    uint8_t b = blkList[i];
+                    if (!blockValid[b]) {
+                        blockValid[b] = mifareReadBlock(b, blocks[b]);
+                    }
+                    if (!blockValid[b]) {
+                        allOk = false;
+                    }
+                }
+                if (allOk) {
+                    return true;
+                }
+            }
+            return everAuthed;
+        };
+
+        // Read core Bambu sectors 0..4 with per-sector retry & re-selection
         if (progressCb) progressCb("读取扇区 0/4...");
-        bool sec0Ok = mifareAuthA(0, keyA[0], uid);
+        static const uint8_t kSec0Blks[] = {1, 2};
+        bool sec0Ok = readSectorWithRetry(0, kSec0Blks, sizeof(kSec0Blks), true);
         if (sec0Ok) {
-            blockValid[1] = mifareReadBlock(1, blocks[1]);
-            blockValid[2] = mifareReadBlock(2, blocks[2]);
-
             if (progressCb) progressCb("读取扇区 1/4...");
-            if (mifareAuthA(4, keyA[1], uid)) {
-                blockValid[4] = mifareReadBlock(4, blocks[4]);
-                blockValid[5] = mifareReadBlock(5, blocks[5]);
-                blockValid[6] = mifareReadBlock(6, blocks[6]);
-            }
+            static const uint8_t kSec1Blks[] = {4, 5, 6};
+            bool sec1All = blockValid[1] && blockValid[2];
+            readSectorWithRetry(1, kSec1Blks, sizeof(kSec1Blks), sec1All);
 
-            if (progressCb) progressCb("读取扇区 2..4...");
-            if (mifareAuthA(8, keyA[2], uid)) {
-                blockValid[8] = mifareReadBlock(8, blocks[8]);
-                blockValid[10] = mifareReadBlock(10, blocks[10]);
-            }
-            if (mifareAuthA(12, keyA[3], uid)) {
-                blockValid[12] = mifareReadBlock(12, blocks[12]);
-                blockValid[14] = mifareReadBlock(14, blocks[14]);
-            }
-            if (mifareAuthA(16, keyA[4], uid)) {
-                blockValid[16] = mifareReadBlock(16, blocks[16]);
-            }
+            if (progressCb) progressCb("读取扇区 2 (UUID)...");
+            static const uint8_t kSec2Blks[] = {8, 9, 10};
+            bool sec2Active = blockValid[4] && blockValid[5] && blockValid[6];
+            readSectorWithRetry(2, kSec2Blks, sizeof(kSec2Blks), sec2Active);
+
+            if (progressCb) progressCb("读取扇区 3..4...");
+            static const uint8_t kSec3Blks[] = {12, 14};
+            bool sec3Active = blockValid[8] && blockValid[9] && blockValid[10];
+            readSectorWithRetry(3, kSec3Blks, sizeof(kSec3Blks), sec3Active);
+
+            static const uint8_t kSec4Blks[] = {16};
+            bool sec4Active = blockValid[12] && blockValid[14];
+            readSectorWithRetry(4, kSec4Blks, sizeof(kSec4Blks), sec4Active);
 
             if (parseBambuBlocks(uid, blocks, blockValid, out)) {
-                logLine("[PN532] Bambu tag parsed: %s (%s)",
-                        out.detailedType.c_str(), formatRgbHex(out.colorRGBA1).c_str());
+                if (out.trayUuid.isEmpty()) {
+                    out.extraNote = "UUID(块9)未读全，请贴紧重读";
+                }
+                String blkSummary;
+                static const uint8_t kTracked[] = {1, 2, 4, 5, 6, 8, 9, 10, 12, 14, 16};
+                for (uint8_t b : kTracked) {
+                    if (blockValid[b]) {
+                        if (blkSummary.length() > 0) blkSummary += ",";
+                        blkSummary += String(b);
+                    }
+                }
+                logLine("[PN532] Bambu tag parsed: %s (%s) UUID=%s [blocks=%s]",
+                        out.detailedType.c_str(),
+                        formatRgbHex(out.colorRGBA1).c_str(),
+                        out.trayUuid.length() ? out.trayUuid.c_str() : "MISSING",
+                        blkSummary.c_str());
                 return READ_OK;
             }
         }

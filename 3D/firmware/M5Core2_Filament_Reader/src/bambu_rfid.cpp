@@ -198,6 +198,16 @@ String formatRgbHex(uint32_t rgba) {
     return String(buf);
 }
 
+String formatRgbaHex(uint32_t rgba) {
+    char buf[10];
+    snprintf(buf, sizeof(buf), "%02X%02X%02X%02X",
+             static_cast<unsigned>((rgba >> 24) & 0xFF),
+             static_cast<unsigned>((rgba >> 16) & 0xFF),
+             static_cast<unsigned>((rgba >> 8) & 0xFF),
+             static_cast<unsigned>(rgba & 0xFF));
+    return String(buf);
+}
+
 bool bambuDeriveKeys(const uint8_t uid4[4], uint8_t keyA[16][6]) {
     uint8_t okm[16 * 6];
     if (!hkdfSha256(kBambuMasterSalt, sizeof(kBambuMasterSalt),
@@ -291,6 +301,9 @@ bool parseBambuBlocks(const uint8_t uid4[4],
 
     if (blockValid[8]) {
         out.nozzleDiameterMm = readF32LE(blocks[8] + 12);
+    }
+    if (blockValid[9]) {
+        out.trayUuid = bytesToHexStr(blocks[9], 16);
     }
     if (blockValid[10]) {
         out.spoolWidthMm = readU16LE(blocks[10] + 4) / 100.0f;
@@ -452,11 +465,14 @@ bool buildDemoFilament(uint8_t idx, FilamentInfo& out) {
         }
     };
 
-    for (int b : {0, 1, 2, 4, 5, 6, 8, 10, 12, 14, 16}) {
+    for (int b : {0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 14, 16}) {
         valid[b] = true;
     }
 
     uint8_t sel = idx % 3;
+    for (int i = 0; i < 16; ++i) {
+        blocks[9][i] = static_cast<uint8_t>(0xD0 + sel * 0x10 + i);
+    }
     if (sel == 0) {
         // Bambu PLA Basic Green
         uid[3] = 0xD4;
@@ -538,14 +554,17 @@ String filamentToJson(const FilamentInfo& info) {
     doc["valid"] = info.valid;
     doc["source"] = info.sourceType;
     doc["uid"] = info.uidHex;
+    doc["tray_uuid"] = info.trayUuid;
     doc["type"] = info.filamentType;
     doc["detail"] = info.detailedType;
     doc["material_id"] = info.materialId;
     doc["variant_id"] = info.variantId;
     doc["color_count"] = info.colorCount;
     doc["color1"] = formatRgbHex(info.colorRGBA1);
+    doc["color_hex"] = formatRgbaHex(info.colorRGBA1);
     if (info.colorCount >= 2) {
         doc["color2"] = formatRgbHex(info.colorRGBA2);
+        doc["color_hex2"] = formatRgbaHex(info.colorRGBA2);
     }
     doc["weight_g"] = info.spoolWeightG;
     doc["length_m"] = info.filamentLengthM;

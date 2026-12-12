@@ -11,6 +11,7 @@ struct FilamentInfo {
     bool valid = false;
     String sourceType;       // "Bambu RFID", "OpenSpool NFC", "NDEF Tag", "MIFARE Tag", "Demo Bambu"
     String uidHex;
+    String trayUuid;         // Block 9 (16 bytes -> 32-char uppercase hex)
     String filamentType;     // e.g. "PLA", "PETG"
     String detailedType;     // e.g. "PLA Basic", "PETG HF"
     String materialId;       // Block 1 [8..15], e.g. "GFA00"
@@ -73,6 +74,11 @@ bool buildDemoFilament(uint8_t idx, FilamentInfo& out);
  * @brief Format a 32-bit RGBA color as "#RRGGBB".
  */
 String formatRgbHex(uint32_t rgba);
+
+/**
+ * @brief Format a 32-bit RGBA color as "RRGGBBAA".
+ */
+String formatRgbaHex(uint32_t rgba);
 
 /**
  * @brief Format UID bytes as space-free uppercase hex string.
