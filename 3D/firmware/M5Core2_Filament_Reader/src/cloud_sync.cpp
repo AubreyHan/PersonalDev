@@ -128,6 +128,53 @@ bool parseHttpHeaders(const String& hdrText, int& outHttpCode, int& outContentLe
     return outHttpCode > 0;
 }
 
+enum ReadChunkStatus : int8_t {
+    READ_CHUNK_DATA = 1,
+    READ_CHUNK_EOF = 0,
+    READ_CHUNK_ERR = -1,
+};
+
+/**
+ * @brief Poll WiFiClientSecure for readable decrypted bytes within a hard deadline.
+ *        Always checks available() before connected() so buffered bytes are never skipped on EOF.
+ */
+ReadChunkStatus readChunkBounded(WiFiClientSecure& client,
+                                 uint32_t ioDeadline,
+                                 volatile bool& shutdownRequested,
+                                 uint8_t* dstBuf,
+                                 size_t maxBytes,
+                                 int& outBytesRead,
+                                 int& outErrCode,
+                                 String& outErrMsg) {
+    outBytesRead = 0;
+    while (true) {
+        if (shutdownRequested) {
+            outErrCode = -11;
+            outErrMsg = "shutdown";
+            return READ_CHUNK_ERR;
+        }
+        int avail = client.available();
+        if (avail > 0) {
+            int toRead = min<int>(avail, static_cast<int>(maxBytes));
+            int n = client.read(dstBuf, toRead);
+            if (n > 0) {
+                outBytesRead = n;
+                return READ_CHUNK_DATA;
+            }
+            continue;
+        }
+        if (!client.connected()) {
+            return READ_CHUNK_EOF;
+        }
+        if (isTimedOut(ioDeadline)) {
+            outErrCode = -11;
+            outErrMsg = "read timeout";
+            return READ_CHUNK_ERR;
+        }
+        delay(5);
+    }
+}
+
 bool readHttpHeadersBounded(WiFiClientSecure& client,
                             uint32_t ioDeadline,
                             volatile bool& shutdownRequested,
@@ -140,89 +187,62 @@ bool readHttpHeadersBounded(WiFiClientSecure& client,
     uint8_t rxBuf[512];
 
     while (true) {
-        if (shutdownRequested) {
-            outErrCode = -11;
-            outErrMsg = "shutdown";
-            return false;
-        }
-        int avail = client.available();
-        if (avail > 0) {
-            int toRead = min<int>(avail, sizeof(rxBuf));
-            int n = client.read(rxBuf, toRead);
-            if (n > 0) {
-                if (hdrBuf.length() + static_cast<size_t>(n) > kMaxHttpHeadersBytes) {
-                    outErrCode = -11;
-                    outErrMsg = "header too large";
-                    return false;
-                }
-                hdrBuf.concat(reinterpret_cast<const char*>(rxBuf), n);
-                int hdrEnd = hdrBuf.indexOf("\r\n\r\n");
-                if (hdrEnd >= 0) {
-                    outHdrText = hdrBuf.substring(0, hdrEnd);
-                    outExtraBody = hdrBuf.substring(hdrEnd + 4);
-                    return true;
-                }
-            }
-            continue;
-        }
-        if (!client.connected()) {
+        int n = 0;
+        ReadChunkStatus st = readChunkBounded(
+            client, ioDeadline, shutdownRequested, rxBuf, sizeof(rxBuf), n, outErrCode, outErrMsg);
+        if (st == READ_CHUNK_EOF) {
             outErrCode = -5;
             outErrMsg = "connection lost before headers";
             return false;
         }
-        if (isTimedOut(ioDeadline)) {
-            outErrCode = -11;
-            outErrMsg = "header read timeout";
+        if (st == READ_CHUNK_ERR) {
+            if (outErrMsg == "read timeout") outErrMsg = "header read timeout";
             return false;
         }
-        delay(5);
+        if (hdrBuf.length() + static_cast<size_t>(n) > kMaxHttpHeadersBytes) {
+            outErrCode = -11;
+            outErrMsg = "header too large";
+            return false;
+        }
+        hdrBuf.concat(reinterpret_cast<const char*>(rxBuf), n);
+        int hdrEnd = hdrBuf.indexOf("\r\n\r\n");
+        if (hdrEnd >= 0) {
+            outHdrText = hdrBuf.substring(0, hdrEnd);
+            outExtraBody = hdrBuf.substring(hdrEnd + 4);
+            return true;
+        }
     }
 }
 
-int refillRawBufferBounded(WiFiClientSecure& client,
-                           uint32_t ioDeadline,
-                           volatile bool& shutdownRequested,
-                           String& rawBody,
-                           size_t& parsePos,
-                           int& outErrCode,
-                           String& outErrMsg) {
+ReadChunkStatus refillRawBufferBounded(WiFiClientSecure& client,
+                                       uint32_t ioDeadline,
+                                       volatile bool& shutdownRequested,
+                                       String& rawBody,
+                                       size_t& parsePos,
+                                       int& outErrCode,
+                                       String& outErrMsg) {
     if (parsePos > 0) {
         rawBody.remove(0, parsePos);
         parsePos = 0;
     }
 
     uint8_t rxBuf[512];
-    while (true) {
-        if (shutdownRequested) {
-            outErrCode = -11;
-            outErrMsg = "shutdown";
-            return -1;
-        }
-        int avail = client.available();
-        if (avail > 0) {
-            int toRead = min<int>(avail, sizeof(rxBuf));
-            int n = client.read(rxBuf, toRead);
-            if (n > 0) {
-                if (rawBody.length() + static_cast<size_t>(n) > kMaxHttpBodyBytes) {
-                    outErrCode = -11;
-                    outErrMsg = "response too large";
-                    return -1;
-                }
-                rawBody.concat(reinterpret_cast<const char*>(rxBuf), n);
-                return 1;
-            }
-            continue;
-        }
-        if (!client.connected()) {
-            return 0;
-        }
-        if (isTimedOut(ioDeadline)) {
-            outErrCode = -11;
+    int n = 0;
+    ReadChunkStatus st = readChunkBounded(
+        client, ioDeadline, shutdownRequested, rxBuf, sizeof(rxBuf), n, outErrCode, outErrMsg);
+    if (st != READ_CHUNK_DATA) {
+        if (st == READ_CHUNK_ERR && outErrMsg == "read timeout") {
             outErrMsg = "body read timeout";
-            return -1;
         }
-        delay(5);
+        return st;
     }
+    if (rawBody.length() + static_cast<size_t>(n) > kMaxHttpBodyBytes) {
+        outErrCode = -11;
+        outErrMsg = "response too large";
+        return READ_CHUNK_ERR;
+    }
+    rawBody.concat(reinterpret_cast<const char*>(rxBuf), n);
+    return READ_CHUNK_DATA;
 }
 
 bool readChunkedBodyBounded(WiFiClientSecure& client,
@@ -236,10 +256,10 @@ bool readChunkedBodyBounded(WiFiClientSecure& client,
     while (true) {
         int crlf = rawBody.indexOf("\r\n", parsePos);
         while (crlf < 0) {
-            int r = refillRawBufferBounded(
+            ReadChunkStatus st = refillRawBufferBounded(
                 client, ioDeadline, shutdownRequested, rawBody, parsePos, outErrCode, outErrMsg);
-            if (r <= 0) {
-                if (r == 0) {
+            if (st != READ_CHUNK_DATA) {
+                if (st == READ_CHUNK_EOF) {
                     outErrCode = -11;
                     outErrMsg = "chunk header EOF";
                 }
@@ -273,10 +293,10 @@ bool readChunkedBodyBounded(WiFiClientSecure& client,
         }
 
         while (rawBody.length() - parsePos < chunkLen + 2) {
-            int r = refillRawBufferBounded(
+            ReadChunkStatus st = refillRawBufferBounded(
                 client, ioDeadline, shutdownRequested, rawBody, parsePos, outErrCode, outErrMsg);
-            if (r <= 0) {
-                if (r == 0) {
+            if (st != READ_CHUNK_DATA) {
+                if (st == READ_CHUNK_EOF) {
                     outErrCode = -11;
                     outErrMsg = "incomplete chunk";
                 }
@@ -317,32 +337,20 @@ bool readFixedBodyBounded(WiFiClientSecure& client,
 
     uint8_t rxBuf[512];
     while (outRespBody.length() < targetLen) {
-        if (shutdownRequested) {
-            outErrCode = -11;
-            outErrMsg = "shutdown";
-            return false;
-        }
-        int avail = client.available();
-        if (avail > 0) {
-            size_t remain = targetLen - outRespBody.length();
-            int toRead = min<int>(avail, static_cast<int>(min<size_t>(remain, sizeof(rxBuf))));
-            int n = client.read(rxBuf, toRead);
-            if (n > 0) {
-                outRespBody.concat(reinterpret_cast<const char*>(rxBuf), n);
-            }
-            continue;
-        }
-        if (!client.connected()) {
+        size_t want = min<size_t>(targetLen - outRespBody.length(), sizeof(rxBuf));
+        int n = 0;
+        ReadChunkStatus st = readChunkBounded(
+            client, ioDeadline, shutdownRequested, rxBuf, want, n, outErrCode, outErrMsg);
+        if (st == READ_CHUNK_EOF) {
             outErrCode = -11;
             outErrMsg = "incomplete body";
             return false;
         }
-        if (isTimedOut(ioDeadline)) {
-            outErrCode = -11;
-            outErrMsg = "body read timeout";
+        if (st == READ_CHUNK_ERR) {
+            if (outErrMsg == "read timeout") outErrMsg = "body read timeout";
             return false;
         }
-        delay(5);
+        outRespBody.concat(reinterpret_cast<const char*>(rxBuf), n);
     }
     return true;
 }
@@ -365,34 +373,22 @@ bool readEofBodyBounded(WiFiClientSecure& client,
     uint8_t rxBuf[512];
 
     while (true) {
-        if (shutdownRequested) {
-            outErrCode = -11;
-            outErrMsg = "shutdown";
-            return false;
-        }
-        int avail = client.available();
-        if (avail > 0) {
-            int toRead = min<int>(avail, sizeof(rxBuf));
-            int n = client.read(rxBuf, toRead);
-            if (n > 0) {
-                if (outRespBody.length() + static_cast<size_t>(n) > kMaxHttpBodyBytes) {
-                    outErrCode = -11;
-                    outErrMsg = "response too large";
-                    return false;
-                }
-                outRespBody.concat(reinterpret_cast<const char*>(rxBuf), n);
-            }
-            continue;
-        }
-        if (!client.connected()) {
+        int n = 0;
+        ReadChunkStatus st = readChunkBounded(
+            client, ioDeadline, shutdownRequested, rxBuf, sizeof(rxBuf), n, outErrCode, outErrMsg);
+        if (st == READ_CHUNK_EOF) {
             return true;
         }
-        if (isTimedOut(ioDeadline)) {
-            outErrCode = -11;
-            outErrMsg = "body read timeout";
+        if (st == READ_CHUNK_ERR) {
+            if (outErrMsg == "read timeout") outErrMsg = "body read timeout";
             return false;
         }
-        delay(5);
+        if (outRespBody.length() + static_cast<size_t>(n) > kMaxHttpBodyBytes) {
+            outErrCode = -11;
+            outErrMsg = "response too large";
+            return false;
+        }
+        outRespBody.concat(reinterpret_cast<const char*>(rxBuf), n);
     }
 }
 }  // namespace
