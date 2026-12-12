@@ -221,7 +221,7 @@ void UiApp::printStatus() {
     else if (state_ == STATE_SHOW_RESULT) stStr = "SHOW_RESULT";
 
     uint32_t idleSec = (millis() - lastActivityMs_) / 1000;
-    Serial.printf("[STATUS] State=%s | Idle=%lus | Bat=%d%% (%dmV) | Ext5V=%s | PN532=%s | WiFi=%s (%s) | Catalog=%u (ver=%s) | UuidCache=%u | Pending=%u | FreeHeap=%u\n",
+    Serial.printf("[STATUS] State=%s | Idle=%lus | Bat=%d%% (%dmV) | Ext5V=%s | PN532=%s | WiFi=%s (%s) | Catalog=%u (ver=%s) | UuidCache=%u | Pending=%u | FreeHeap=%u | Sync=%s\n",
                   stStr,
                   static_cast<unsigned long>(idleSec),
                   static_cast<int>(M5.Power.getBatteryLevel()),
@@ -234,7 +234,8 @@ void UiApp::printStatus() {
                   store_.catalogVersion().length() ? store_.catalogVersion().c_str() : "builtin",
                   static_cast<unsigned>(store_.uuidCacheCount()),
                   static_cast<unsigned>(store_.pendingCount()),
-                  ESP.getFreeHeap());
+                  ESP.getFreeHeap(),
+                  sync_.isBusy() ? "BUSY" : "IDLE");
 }
 
 void UiApp::update() {
