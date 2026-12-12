@@ -31,7 +31,7 @@ void CloudSync::begin() {
 
     shutdownRequested_ = false;
     if (!taskHandle_) {
-        xTaskCreatePinnedToCore(taskEntry, "cloudSync", 10240, this, 1, &taskHandle_, 0);
+        xTaskCreatePinnedToCore(taskEntry, "cloudSync", 12288, this, 1, &taskHandle_, 0);
     }
 }
 
@@ -122,7 +122,7 @@ void CloudSync::taskLoop() {
             forceCatalogUuidSync_ = false;
             busy_ = true;
             bool catOk = syncCatalog();
-            bool uuidOk = (!shutdownRequested_ && !rfPaused_) ? syncUuids() : false;
+            bool uuidOk = (catOk && !shutdownRequested_ && !rfPaused_) ? syncUuids() : false;
             busy_ = false;
             if (catOk && uuidOk) {
                 initialSyncedForLink_ = true;
@@ -199,6 +199,8 @@ bool CloudSync::syncCatalog() {
     WiFi.setSleep(false);
     WiFiClientSecure client;
     client.setInsecure();
+    client.setHandshakeTimeout(8);
+    client.setTimeout(8);
 
     HTTPClient http;
     http.setConnectTimeout(6000);
@@ -215,12 +217,16 @@ bool CloudSync::syncCatalog() {
     }
 
     http.addHeader("Authorization", String("Bearer ") + CLOUD_API_TOKEN);
+    Serial.printf("[SYNC] GET catalog start (heap=%u)\n", ESP.getFreeHeap());
+    uint32_t t0 = millis();
     int code = http.GET();
+    uint32_t dt = millis() - t0;
 
     bool ok = false;
     if (code == 304) {
-        Serial.printf("[SYNC] Catalog up-to-date (ver=%s, count=%u)\n",
-                      localVer.c_str(), static_cast<unsigned>(store_.catalogCount()));
+        Serial.printf("[SYNC] Catalog up-to-date (ver=%s, count=%u, %lums)\n",
+                      localVer.c_str(), static_cast<unsigned>(store_.catalogCount()),
+                      static_cast<unsigned long>(dt));
         ok = true;
     } else if (code == 200) {
         String newVer = http.header("X-Catalog-Version");
@@ -228,10 +234,11 @@ bool CloudSync::syncCatalog() {
         newVer.toLowerCase();
         String body = http.getString();
         if (store_.saveCatalogTsv(body, newVer)) {
-            Serial.printf("[SYNC] Catalog updated: ver=%s count=%u bytes=%u\n",
+            Serial.printf("[SYNC] Catalog updated: ver=%s count=%u bytes=%u (%lums)\n",
                           newVer.c_str(),
                           static_cast<unsigned>(store_.catalogCount()),
-                          static_cast<unsigned>(body.length()));
+                          static_cast<unsigned>(body.length()),
+                          static_cast<unsigned long>(dt));
             ok = true;
         } else {
             Serial.println("[SYNC] Catalog save failed");
@@ -239,8 +246,9 @@ bool CloudSync::syncCatalog() {
     } else {
         char sslErr[96] = {};
         int err = client.lastError(sslErr, sizeof(sslErr));
-        Serial.printf("[SYNC] Catalog sync HTTP %d (%s) | SSL err=%d (%s)\n",
-                      code, http.errorToString(code).c_str(), err, sslErr);
+        Serial.printf("[SYNC] Catalog sync HTTP %d (%s, %lums) | SSL err=%d (%s)\n",
+                      code, http.errorToString(code).c_str(),
+                      static_cast<unsigned long>(dt), err, sslErr);
     }
 
     http.end();
@@ -254,6 +262,8 @@ bool CloudSync::syncUuids() {
     WiFi.setSleep(false);
     WiFiClientSecure client;
     client.setInsecure();
+    client.setHandshakeTimeout(8);
+    client.setTimeout(8);
 
     HTTPClient http;
     http.setConnectTimeout(6000);
@@ -267,14 +277,17 @@ bool CloudSync::syncUuids() {
     }
 
     http.addHeader("Authorization", String("Bearer ") + CLOUD_API_TOKEN);
+    uint32_t t0 = millis();
     int code = http.GET();
+    uint32_t dt = millis() - t0;
     bool ok = false;
     if (code == 200) {
         String body = http.getString();
         if (store_.saveUuidCacheTsv(body)) {
-            Serial.printf("[SYNC] UUID cache updated: count=%u bytes=%u\n",
+            Serial.printf("[SYNC] UUID cache updated: count=%u bytes=%u (%lums)\n",
                           static_cast<unsigned>(store_.uuidCacheCount()),
-                          static_cast<unsigned>(body.length()));
+                          static_cast<unsigned>(body.length()),
+                          static_cast<unsigned long>(dt));
             ok = true;
         } else {
             Serial.println("[SYNC] UUID cache save failed");
@@ -282,8 +295,9 @@ bool CloudSync::syncUuids() {
     } else {
         char sslErr[96] = {};
         int err = client.lastError(sslErr, sizeof(sslErr));
-        Serial.printf("[SYNC] UUID sync HTTP %d (%s) | SSL err=%d (%s)\n",
-                      code, http.errorToString(code).c_str(), err, sslErr);
+        Serial.printf("[SYNC] UUID sync HTTP %d (%s, %lums) | SSL err=%d (%s)\n",
+                      code, http.errorToString(code).c_str(),
+                      static_cast<unsigned long>(dt), err, sslErr);
     }
 
     http.end();
@@ -304,6 +318,8 @@ bool CloudSync::uploadOnePending(const String& jsonBody,
     WiFi.setSleep(false);
     WiFiClientSecure client;
     client.setInsecure();
+    client.setHandshakeTimeout(8);
+    client.setTimeout(8);
 
     HTTPClient http;
     http.setConnectTimeout(6000);
@@ -318,7 +334,9 @@ bool CloudSync::uploadOnePending(const String& jsonBody,
 
     http.addHeader("Content-Type", "application/json");
     http.addHeader("Authorization", String("Bearer ") + CLOUD_API_TOKEN);
+    uint32_t t0 = millis();
     outHttpCode = http.POST(jsonBody);
+    uint32_t dt = millis() - t0;
 
     if (outHttpCode == 200 || outHttpCode == 201) {
         String resp = http.getString();
@@ -340,7 +358,8 @@ bool CloudSync::uploadOnePending(const String& jsonBody,
     } else {
         char sslErr[96] = {};
         int err = client.lastError(sslErr, sizeof(sslErr));
-        Serial.printf("[SYNC] Upload SSL err=%d (%s)\n", err, sslErr);
+        Serial.printf("[SYNC] Upload SSL err=%d (%s, %lums)\n",
+                      err, sslErr, static_cast<unsigned long>(dt));
         outErr = http.errorToString(outHttpCode);
     }
     http.end();
