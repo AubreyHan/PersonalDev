@@ -32,6 +32,14 @@ private:
                           int& outHttpCode,
                           String& outAssignedCode,
                           String& outErr);
+    bool httpsRequest(const char* method,
+                      const String& pathAndQuery,
+                      const String& reqBody,
+                      int& outHttpCode,
+                      String& outRespBody,
+                      String& outErr,
+                      uint32_t& outElapsedMs,
+                      uint32_t ioTimeoutMs = 15000);
 
     LocalStore& store_;
     TaskHandle_t taskHandle_ = nullptr;
