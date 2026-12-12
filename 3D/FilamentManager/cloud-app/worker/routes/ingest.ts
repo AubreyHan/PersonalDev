@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import { requireIngestAuth } from '../middleware/auth';
 import { handleHeartbeat, handleRfidScan, syncAmsSnapshot } from '../services/amsSync';
+import { getBambuCatalog } from '../services/bambuCatalog';
 import { ingestPrintJob } from '../services/jobIngest';
 import { handleFilamentRunoutEvent } from '../services/spoolReconcile';
 import type { AppEnv } from '../types';
@@ -56,6 +57,7 @@ const heartbeatSchema = z.object({
 
 const rfidScanSchema = z.object({
   mode: z.enum(['register', 'lookup', 'finish']),
+  overwrite: z.boolean().optional(),
   tray_uuid: z.string().min(1),
   tag_uid: z.string().nullable().optional(),
   brand: z.string().nullable().optional(),
@@ -171,4 +173,56 @@ ingestRoutes.post('/filament-runout', async (c) => {
 
   const result = await handleFilamentRunoutEvent(c.env.DB, parsed.data);
   return c.json(result.body, result.status);
+});
+
+ingestRoutes.get('/uuids', async (c) => {
+  const rows = await c.env.DB.prepare(
+    `SELECT UPPER(TRIM(tray_uuid)) AS tray_uuid, spool_code
+     FROM spools
+     WHERE tray_uuid IS NOT NULL AND TRIM(tray_uuid) != ''
+     ORDER BY id ASC`,
+  ).all<{ tray_uuid: string; spool_code: string }>();
+
+  const items = rows.results ?? [];
+  if (c.req.query('format') === 'tsv') {
+    const tsv = items.map((it) => `${it.tray_uuid}\t${it.spool_code}`).join('\n');
+    return c.text(tsv, 200);
+  }
+  return c.json({ ok: true, count: items.length, items }, 200);
+});
+
+ingestRoutes.get('/bambu-catalog', async (c) => {
+  const cat = await getBambuCatalog(c.env.DB, {
+    forceRefresh: c.req.query('refresh') === '1',
+  });
+  const clientVer = (c.req.query('version') ?? '').trim().toLowerCase();
+  const isUnchanged = Boolean(clientVer && clientVer === cat.version);
+
+  if (c.req.query('format') === 'tsv') {
+    if (isUnchanged) {
+      return c.body(null, 304, {
+        'X-Catalog-Version': cat.version,
+        'X-Catalog-Count': String(cat.count),
+      });
+    }
+    return c.text(cat.tsv, 200, {
+      'X-Catalog-Version': cat.version,
+      'X-Catalog-Count': String(cat.count),
+    });
+  }
+
+  if (isUnchanged) {
+    return c.json({ ok: true, unchanged: true, version: cat.version, count: cat.count }, 200);
+  }
+  return c.json(
+    {
+      ok: true,
+      unchanged: false,
+      version: cat.version,
+      count: cat.count,
+      updated_at: cat.updated_at,
+      tsv: cat.tsv,
+    },
+    200,
+  );
 });

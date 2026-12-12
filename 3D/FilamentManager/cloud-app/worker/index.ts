@@ -4,6 +4,7 @@ import { ingestRoutes } from './routes/ingest';
 import { printersRoutes } from './routes/printers';
 import { jobsRoutes, projectsRoutes } from './routes/projects';
 import { spoolsRoutes } from './routes/spools';
+import { refreshBambuCatalogCache } from './services/bambuCatalog';
 import { purgeExpiredTrashedProjects } from './services/projectMerge';
 import type { AppEnv, Env } from './types';
 
@@ -37,6 +38,6 @@ app.all('*', async (c) => {
 export default {
   fetch: app.fetch,
   async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext) {
-    ctx.waitUntil(purgeExpiredTrashedProjects(env.DB));
+    ctx.waitUntil(Promise.all([purgeExpiredTrashedProjects(env.DB), refreshBambuCatalogCache(env.DB)]));
   },
 };

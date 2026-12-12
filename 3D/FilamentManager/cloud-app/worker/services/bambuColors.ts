@@ -1,8 +1,8 @@
 // Auto-generated from Bambu Studio official filaments_color_codes.json (342 entries)
 // Tuple: [filaId, colorCode, filaType, colorHexRgba8, zhName, enName]
-type BambuColorTuple = readonly [string, string, string, string, string, string];
+export type BambuColorTuple = readonly [string, string, string, string, string, string];
 
-const BAMBU_OFFICIAL_COLORS: readonly BambuColorTuple[] = [
+export const BAMBU_OFFICIAL_COLORS: readonly BambuColorTuple[] = [
   ["GFA00", "A0", "PLA Basic", "FF6A13FF", "橙色", "Orange"],
   ["GFA00", "A1", "PLA Basic", "FF9016FF", "南瓜橙", "Pumpkin Orange"],
   ["GFA00", "B1", "PLA Basic", "5B6579FF", "蓝灰", "Blue Gray"],

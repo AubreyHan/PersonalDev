@@ -53,6 +53,7 @@ export interface HeartbeatPayload {
 
 export interface RfidScanPayload {
   mode: 'register' | 'lookup' | 'finish';
+  overwrite?: boolean;
   tray_uuid: string;
   tag_uid?: string | null;
   brand?: string | null;
@@ -1078,29 +1079,47 @@ export async function handleRfidScan(db: D1Database, payload: RfidScanPayload) {
   }
 
   // mode === 'register'
+  const useExistingFallback = Boolean(existing && !payload.overwrite);
   const resolvedColorName = resolveOfficialColorName({
     colorName: payload.color_name,
-    trayInfoIdx: payload.tray_info_idx ?? (existing?.tray_info_idx as string | null),
+    trayInfoIdx: payload.tray_info_idx ?? (useExistingFallback ? (existing?.tray_info_idx as string | null) : null),
     variantId: payload.variant_id,
-    subBrand: payload.sub_brand ?? (existing?.sub_brand as string | null),
-    material: payload.material ?? (existing?.material as string | null),
-    colorHex: payload.color_hex ?? (existing?.color_hex as string | null),
+    subBrand: payload.sub_brand ?? (useExistingFallback ? (existing?.sub_brand as string | null) : null),
+    material: payload.material ?? (useExistingFallback ? (existing?.material as string | null) : null),
+    colorHex: payload.color_hex ?? (useExistingFallback ? (existing?.color_hex as string | null) : null),
   });
 
+  let replacedSpoolCode: string | undefined;
   if (existing) {
-    let spoolResult = existing;
-    if (!(String(existing.color_name ?? '').trim()) && resolvedColorName) {
-      await db
-        .prepare('UPDATE spools SET color_name = ?, updated_at = ? WHERE id = ?')
-        .bind(resolvedColorName, now, existing.id)
-        .run();
-      spoolResult =
-        (await db.prepare('SELECT * FROM spools WHERE id = ?').bind(existing.id).first()) ?? existing;
+    if (!payload.overwrite) {
+      let spoolResult = existing;
+      if (!(String(existing.color_name ?? '').trim()) && resolvedColorName) {
+        await db
+          .prepare('UPDATE spools SET color_name = ?, updated_at = ? WHERE id = ?')
+          .bind(resolvedColorName, now, existing.id)
+          .run();
+        spoolResult =
+          (await db.prepare('SELECT * FROM spools WHERE id = ?').bind(existing.id).first()) ?? existing;
+      }
+      return {
+        status: 200 as const,
+        body: { ok: true, already_exists: true, spool: spoolResult },
+      };
     }
-    return {
-      status: 200 as const,
-      body: { ok: true, already_exists: true, spool: spoolResult },
-    };
+
+    const oldId = Number(existing.id);
+    const oldCode = String(existing.spool_code ?? '').trim();
+    if (oldCode) replacedSpoolCode = oldCode;
+    await db.batch([
+      db
+        .prepare(
+          `UPDATE ams_slots
+           SET spool_id = NULL, binding_mode = 'none', updated_at = ?
+           WHERE spool_id = ?`,
+        )
+        .bind(now, oldId),
+      db.prepare('DELETE FROM spools WHERE id = ?').bind(oldId),
+    ]);
   }
 
   const initialWeight =
@@ -1166,5 +1185,13 @@ export async function handleRfidScan(db: D1Database, payload: RfidScanPayload) {
   ]);
 
   const created = await db.prepare('SELECT * FROM spools WHERE id = ?').bind(spoolId).first();
-  return { status: 201 as const, body: { ok: true, already_exists: false, spool: created } };
+  return {
+    status: 201 as const,
+    body: {
+      ok: true,
+      already_exists: false,
+      ...(replacedSpoolCode ? { overwritten: true, replaced_spool_code: replacedSpoolCode } : {}),
+      spool: created,
+    },
+  };
 }
