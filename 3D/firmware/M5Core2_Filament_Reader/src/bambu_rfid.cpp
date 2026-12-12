@@ -137,7 +137,6 @@ bool tryParseOpenSpoolJson(const String& jsonText, FilamentInfo& out) {
     if (!hasOpenSpoolKeys) return false;
 
     out.valid = true;
-    out.coreBlocksComplete = blockValid[1] && blockValid[2] && blockValid[4] && blockValid[5] && blockValid[9];
     out.sourceType = "OpenSpool NFC";
     String brand = doc["brand"] | "";
     String type = doc["type"] | "";
@@ -343,7 +342,6 @@ bool parseNtagNdef(const uint8_t* uid,
                    FilamentInfo& out) {
     out = FilamentInfo{};
     out.valid = true;
-    out.coreBlocksComplete = blockValid[1] && blockValid[2] && blockValid[4] && blockValid[5] && blockValid[9];
     out.uidHex = bytesToHexStr(uid, uidLen);
     out.sourceType = "NDEF Tag";
     out.filamentType = "NTAG";
