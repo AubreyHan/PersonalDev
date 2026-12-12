@@ -218,27 +218,31 @@ bool Pn532Hsu::wakeupAndInit() {
     firmwareVersion_ = "";
     if (!transport_.isConnected()) return false;
 
-    const uint8_t wakeup[16] = {
+    // Wake up PN532 from LowVbat/sleep mode over HSU with concatenated wakeup + SAMConfiguration
+    static const uint8_t kWakeupSam[28] = {
         0x55, 0x55, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0xFF, 0x05, 0xFB, 0xD4, 0x14, 0x01, 0x14, 0x01, 0x02, 0x00
     };
-
+    const uint8_t samParams[3] = {0x01, 0x14, 0x01};
     uint8_t resp[32];
     size_t respLen = 0;
 
-    // Wake up PN532 from LowVbat/sleep mode over HSU before each SAMConfiguration attempt
-    const uint8_t samParams[3] = {0x01, 0x14, 0x01};
     bool samOk = false;
-    for (int attempt = 0; attempt < 2; ++attempt) {
-        transport_.flushRx();
-        transport_.writeBytes(wakeup, sizeof(wakeup));
+    transport_.flushRx();
+    if (transport_.writeBytes(kWakeupSam, sizeof(kWakeupSam)) == sizeof(kWakeupSam)) {
+        uint32_t deadline = millis() + 500;
+        if (waitForAck(deadline) &&
+            waitForFrame(static_cast<uint8_t>(kCmdSamConfiguration + 1), resp, respLen, sizeof(resp), deadline)) {
+            samOk = true;
+        }
+    }
+    if (!samOk) {
         delay(30);
         if (sendCommandAndWaitResponse(kCmdSamConfiguration, samParams, sizeof(samParams),
-                                       resp, respLen, sizeof(resp), 900)) {
+                                       resp, respLen, sizeof(resp), 500)) {
             samOk = true;
-            break;
         }
-        delay(50);
     }
     if (!samOk) {
         logLine("[PN532] SAMConfiguration failed");

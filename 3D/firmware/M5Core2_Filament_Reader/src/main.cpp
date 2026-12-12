@@ -6,6 +6,7 @@
 
 #include <Arduino.h>
 #include <M5Unified.h>
+#include <Wire.h>
 
 namespace {
 
@@ -21,6 +22,65 @@ struct UartPinCandidate {
     int txPin;
     const char* label;
 };
+
+void diagGrovePins() {
+    gUartTransport.end();
+    pinMode(13, INPUT_PULLDOWN);
+    pinMode(14, INPUT_PULLDOWN);
+    pinMode(32, INPUT_PULLDOWN);
+    pinMode(33, INPUT_PULLDOWN);
+    pinMode(26, INPUT_PULLDOWN);
+    pinMode(36, INPUT);
+    delay(10);
+    Serial.printf("[DIAG] GPIO(pd): C(G13=%d G14=%d) | A(G32=%d G33=%d) | B(G26=%d G36_in=%d)\n",
+                  digitalRead(13), digitalRead(14),
+                  digitalRead(32), digitalRead(33),
+                  digitalRead(26), digitalRead(36));
+}
+
+void dumpRawUartBurst(const char* label) {
+    static const uint8_t kWakeupSam[28] = {
+        0x55, 0x55, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0xFF, 0x05, 0xFB, 0xD4, 0x14, 0x01, 0x14, 0x01, 0x02, 0x00
+    };
+    gUartTransport.flushRx();
+    gUartTransport.writeBytes(kWakeupSam, sizeof(kWakeupSam));
+
+    uint8_t raw[32] = {};
+    size_t count = 0;
+    uint32_t startMs = millis();
+    while ((millis() - startMs) < 250 && count < sizeof(raw)) {
+        if (gUartTransport.available() > 0) {
+            int b = gUartTransport.readByte();
+            if (b >= 0) {
+                raw[count++] = static_cast<uint8_t>(b);
+            }
+        } else {
+            delay(2);
+        }
+    }
+
+    char hexStr[100] = {};
+    size_t pos = 0;
+    for (size_t i = 0; i < count && (pos + 4) < sizeof(hexStr); ++i) {
+        pos += snprintf(hexStr + pos, sizeof(hexStr) - pos, "%s%02X", i == 0 ? "" : " ", raw[i]);
+    }
+    Serial.printf("[DIAG] Raw RX on %s: %u bytes [%s]\n",
+                  label, static_cast<unsigned>(count), hexStr);
+}
+
+uint8_t probeI2cAddr24(int sdaPin, int sclPin) {
+    Wire.begin(sdaPin, sclPin, 100000);
+    delay(15);
+    Wire.beginTransmission(0x24);
+    uint8_t err = Wire.endTransmission();
+    delay(10);
+    Wire.beginTransmission(0x24);
+    err = Wire.endTransmission();
+    Wire.end();
+    return err;
+}
 
 void readAndReportWiredCard() {
     uint8_t uid[7] = {};
@@ -52,19 +112,21 @@ bool probeWiredPn532() {
                   M5.Power.getExtOutput() ? "ON" : "OFF",
                   static_cast<int>(M5.Power.getBatteryLevel()),
                   static_cast<int>(M5.Power.getBatteryVoltage()));
+    diagGrovePins();
 
     static const UartPinCandidate kCandidates[] = {
         {13, 14, "Port C"},
         {14, 13, "Port C swapped"},
         {32, 33, "Port A"},
         {33, 32, "Port A swapped"},
+        {36, 26, "Port B"},
     };
 
     for (const auto& c : kCandidates) {
         Serial.printf("[WIRED] Probing %s (RX=G%d, TX=G%d @ 115200)...\n",
                       c.label, c.rxPin, c.txPin);
         gUartTransport.begin(c.rxPin, c.txPin, c.label, 115200);
-        delay(30);
+        delay(20);
         if (gWiredPn532.wakeupAndInit()) {
             String msg = String("有线识别成功: ") + gWiredPn532.firmwareVersion() +
                          " @ " + c.label + " (RX=G" + String(c.rxPin) +
@@ -80,11 +142,17 @@ bool probeWiredPn532() {
         }
         Serial.printf("[WIRED] No response on %s (RX=G%d, TX=G%d)\n",
                       c.label, c.rxPin, c.txPin);
+        dumpRawUartBurst(c.label);
     }
 
     gUartTransport.end();
-    Serial.println("[WIRED] NOT FOUND on Port C or Port A");
-    gUi.appendLog("未在 Port C / Port A 检测到 PN532");
+    uint8_t i2cA = probeI2cAddr24(32, 33);
+    uint8_t i2cC = probeI2cAddr24(13, 14);
+    Serial.printf("[DIAG] I2C 0x24 on Port A (32/33): err=%u | Port C (13/14): err=%u\n",
+                  static_cast<unsigned>(i2cA), static_cast<unsigned>(i2cC));
+
+    Serial.println("[WIRED] NOT FOUND on Port C, Port A, or Port B");
+    gUi.appendLog("未在 Port C / Port A / Port B 检测到 PN532");
     return false;
 }
 
