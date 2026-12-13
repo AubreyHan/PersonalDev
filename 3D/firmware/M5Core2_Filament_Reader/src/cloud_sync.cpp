@@ -4,6 +4,8 @@
 #include <ArduinoJson.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
+#include <lwip/netdb.h>
+#include <lwip/sockets.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -11,6 +13,90 @@ namespace {
 constexpr const char* kUserAgent = "FilamentManager-M5Core2/1.0";
 constexpr size_t kMaxHttpHeadersBytes = 4096;
 constexpr size_t kMaxHttpBodyBytes = 65536;
+constexpr int kTcpConnectTimeoutSec = 5;
+constexpr int kTlsHandshakeTimeoutSec = 7;
+constexpr uint32_t kUploadIoTimeoutMs = 10000;
+constexpr uint32_t kSyncBundleIoTimeoutMs = 12000;
+constexpr uint32_t kInitialBackoffMs = 2000;
+constexpr uint32_t kMaxBackoffMs = 15000;
+constexpr uint32_t kInitialSyncRetryMs = 10000;
+
+size_t resolveHostIps(const char* host, IPAddress* outIps, size_t maxIps) {
+    if (!host || !outIps || maxIps == 0) return 0;
+
+    size_t count = 0;
+    struct addrinfo hints = {};
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    struct addrinfo* res = nullptr;
+
+    if (lwip_getaddrinfo(host, nullptr, &hints, &res) == 0 && res != nullptr) {
+        for (struct addrinfo* p = res; p != nullptr && count < maxIps; p = p->ai_next) {
+            if (p->ai_family == AF_INET && p->ai_addr != nullptr) {
+                const struct sockaddr_in* sa = reinterpret_cast<const struct sockaddr_in*>(p->ai_addr);
+                IPAddress ip(sa->sin_addr.s_addr);
+                if (static_cast<uint32_t>(ip) == 0) continue;
+                bool dup = false;
+                for (size_t i = 0; i < count; ++i) {
+                    if (outIps[i] == ip) {
+                        dup = true;
+                        break;
+                    }
+                }
+                if (!dup) {
+                    outIps[count++] = ip;
+                }
+            }
+        }
+        lwip_freeaddrinfo(res);
+    }
+
+    if (count == 0) {
+        IPAddress fallback;
+        if (WiFi.hostByName(host, fallback) && static_cast<uint32_t>(fallback) != 0) {
+            outIps[count++] = fallback;
+        }
+    }
+    return count;
+}
+
+bool ipPoolContains(const IPAddress* pool, size_t count, const IPAddress& target) {
+    if (static_cast<uint32_t>(target) == 0) return false;
+    for (size_t i = 0; i < count; ++i) {
+        if (pool[i] == target) return true;
+    }
+    return false;
+}
+
+void mergeUniqueIps(IPAddress* pool,
+                    size_t& poolCount,
+                    size_t maxPool,
+                    const IPAddress* incoming,
+                    size_t incomingCount) {
+    for (size_t i = 0; i < incomingCount; ++i) {
+        const IPAddress& ip = incoming[i];
+        if (static_cast<uint32_t>(ip) == 0 || ipPoolContains(pool, poolCount, ip)) {
+            continue;
+        }
+        if (poolCount < maxPool) {
+            pool[poolCount++] = ip;
+        } else {
+            for (size_t j = 1; j < maxPool; ++j) {
+                pool[j - 1] = pool[j];
+            }
+            pool[maxPool - 1] = ip;
+        }
+    }
+}
+
+IPAddress findAlternateIp(const IPAddress* pool, size_t count, const IPAddress& excludeIp) {
+    for (size_t i = 0; i < count; ++i) {
+        if (static_cast<uint32_t>(pool[i]) != 0 && pool[i] != excludeIp) {
+            return pool[i];
+        }
+    }
+    return IPAddress(0, 0, 0, 0);
+}
 
 bool isTimedOut(uint32_t deadlineMs) {
     return static_cast<int32_t>(millis() - deadlineMs) >= 0;
@@ -408,7 +494,7 @@ void CloudSync::begin() {
 
 void CloudSync::notifyNewPending() {
     nextUploadTryMs_ = 0;
-    backoffMs_ = 3000;
+    backoffMs_ = kInitialBackoffMs;
     if (taskHandle_) {
         xTaskNotifyGive(taskHandle_);
     }
@@ -418,7 +504,7 @@ void CloudSync::triggerSyncNow() {
     forceCatalogUuidSync_ = true;
     nextInitialSyncRetryMs_ = 0;
     nextUploadTryMs_ = 0;
-    backoffMs_ = 3000;
+    backoffMs_ = kInitialBackoffMs;
     if (taskHandle_) {
         xTaskNotifyGive(taskHandle_);
     }
@@ -467,6 +553,8 @@ void CloudSync::taskLoop() {
             wasConnected = false;
             initialSyncedForLink_ = false;
             nextInitialSyncRetryMs_ = 0;
+            cachedIpCount_ = 0;
+            lastGoodIp_ = IPAddress(0, 0, 0, 0);
             ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000));
             continue;
         }
@@ -496,7 +584,7 @@ void CloudSync::taskLoop() {
             if (ok) {
                 initialSyncedForLink_ = true;
             } else {
-                nextInitialSyncRetryMs_ = millis() + 15000;
+                nextInitialSyncRetryMs_ = millis() + kInitialSyncRetryMs;
             }
         }
 
@@ -520,7 +608,7 @@ void CloudSync::taskLoop() {
 
             if (ok) {
                 store_.markPendingUploaded(uuid, assignedCode);
-                backoffMs_ = 3000;
+                backoffMs_ = kInitialBackoffMs;
                 nextUploadTryMs_ = 0;
                 Serial.printf("[SYNC] Uploaded %s -> %s (remaining=%u)\n",
                               uuid.c_str(),
@@ -535,8 +623,8 @@ void CloudSync::taskLoop() {
                 Serial.printf("[SYNC] Upload deferred %s (HTTP %d %s, retry in %lus)\n",
                               uuid.c_str(), httpCode, errMsg.c_str(),
                               static_cast<unsigned long>(backoffMs_ / 1000));
-                if (backoffMs_ < 30000) {
-                    backoffMs_ = min<uint32_t>(backoffMs_ * 2, 30000);
+                if (backoffMs_ < kMaxBackoffMs) {
+                    backoffMs_ = min<uint32_t>(backoffMs_ * 2, kMaxBackoffMs);
                 }
                 break;
             }
@@ -550,42 +638,21 @@ void CloudSync::taskLoop() {
     vTaskDelete(nullptr);
 }
 
-bool CloudSync::httpsRequest(const char* method,
-                             const String& pathAndQuery,
-                             const String& reqBody,
-                             int& outHttpCode,
-                             String& outRespBody,
-                             String& outErr,
-                             uint32_t& outElapsedMs,
-                             uint32_t ioTimeoutMs) {
+bool CloudSync::httpsRequestOnce(const char* method,
+                                 const String& host,
+                                 uint16_t port,
+                                 const String& fullPath,
+                                 const IPAddress& targetIp,
+                                 const String& reqBody,
+                                 int& outHttpCode,
+                                 String& outRespBody,
+                                 String& outErr,
+                                 uint32_t& outElapsedMs,
+                                 uint32_t ioTimeoutMs) {
     outHttpCode = 0;
     outRespBody = "";
     outErr = "";
     outElapsedMs = 0;
-
-    String host;
-    uint16_t port = 443;
-    String basePath;
-    if (!parseBaseUrl(CLOUD_BASE_URL, host, port, basePath)) {
-        outHttpCode = -1;
-        outErr = "invalid URL";
-        return false;
-    }
-
-    String normPath = pathAndQuery;
-    if (!normPath.startsWith("/")) {
-        normPath = String("/") + normPath;
-    }
-    String fullPath = basePath + normPath;
-
-    IPAddress resolvedIp;
-    if (!WiFi.hostByName(host.c_str(), resolvedIp)) {
-        Serial.printf("[SYNC] DNS lookup failed for %s\n", host.c_str());
-        outHttpCode = -1;
-        outErr = "DNS failed";
-        return false;
-    }
-    Serial.printf("[SYNC] DNS %s -> %s\n", host.c_str(), resolvedIp.toString().c_str());
 
     WiFi.setSleep(false);
     uint32_t t0 = millis();
@@ -594,17 +661,18 @@ bool CloudSync::httpsRequest(const char* method,
     {
         WiFiClientSecure client;
         client.setInsecure();
-        client.setTimeout(12);
-        client.setHandshakeTimeout(15);
+        client.setTimeout(kTcpConnectTimeoutSec);
+        client.setHandshakeTimeout(kTlsHandshakeTimeoutSec);
 
         do {
-            if (!client.connect(resolvedIp, port, host.c_str(), nullptr, nullptr, nullptr)) {
+            if (!client.connect(targetIp, port, host.c_str(), nullptr, nullptr, nullptr)) {
                 char sslErr[96] = {};
                 int sslCode = client.lastError(sslErr, sizeof(sslErr));
                 outElapsedMs = millis() - t0;
-                Serial.printf("[SYNC] %s %s connect failed (%lums) | SSL err=%d (%s)\n",
+                Serial.printf("[SYNC] %s %s (%s) connect failed (%lums) | SSL err=%d (%s)\n",
                               method,
                               fullPath.c_str(),
+                              targetIp.toString().c_str(),
                               static_cast<unsigned long>(outElapsedMs),
                               sslCode,
                               sslErr);
@@ -706,6 +774,107 @@ bool CloudSync::httpsRequest(const char* method,
     return reqOk;
 }
 
+bool CloudSync::httpsRequest(const char* method,
+                             const String& pathAndQuery,
+                             const String& reqBody,
+                             int& outHttpCode,
+                             String& outRespBody,
+                             String& outErr,
+                             uint32_t& outElapsedMs,
+                             uint32_t ioTimeoutMs) {
+    outHttpCode = 0;
+    outRespBody = "";
+    outErr = "";
+    outElapsedMs = 0;
+
+    String host;
+    uint16_t port = 443;
+    String basePath;
+    if (!parseBaseUrl(CLOUD_BASE_URL, host, port, basePath)) {
+        outHttpCode = -1;
+        outErr = "invalid URL";
+        return false;
+    }
+
+    String normPath = pathAndQuery;
+    if (!normPath.startsWith("/")) {
+        normPath = String("/") + normPath;
+    }
+    String fullPath = basePath + normPath;
+
+    IPAddress freshIps[kMaxCachedIps];
+    size_t freshCount = resolveHostIps(host.c_str(), freshIps, kMaxCachedIps);
+    mergeUniqueIps(cachedIps_, cachedIpCount_, kMaxCachedIps, freshIps, freshCount);
+
+    if (cachedIpCount_ == 0) {
+        Serial.printf("[SYNC] DNS lookup failed for %s\n", host.c_str());
+        outHttpCode = -1;
+        outErr = "DNS failed";
+        return false;
+    }
+
+    IPAddress primaryIp = ipPoolContains(cachedIps_, cachedIpCount_, lastGoodIp_)
+                              ? lastGoodIp_
+                              : (freshCount > 0 ? freshIps[0] : cachedIps_[0]);
+
+    Serial.printf("[SYNC] DNS %s -> %s (pool=%u)\n",
+                  host.c_str(),
+                  primaryIp.toString().c_str(),
+                  static_cast<unsigned>(cachedIpCount_));
+
+    uint32_t totalT0 = millis();
+    for (int attempt = 1; attempt <= 2; ++attempt) {
+        IPAddress targetIp = primaryIp;
+        if (attempt == 2) {
+            IPAddress alt = findAlternateIp(cachedIps_, cachedIpCount_, primaryIp);
+            if (static_cast<uint32_t>(alt) == 0 && cachedIpCount_ < 2) {
+                IPAddress retryIps[kMaxCachedIps];
+                size_t retryCount = resolveHostIps(host.c_str(), retryIps, kMaxCachedIps);
+                mergeUniqueIps(cachedIps_, cachedIpCount_, kMaxCachedIps, retryIps, retryCount);
+                alt = findAlternateIp(cachedIps_, cachedIpCount_, primaryIp);
+            }
+            if (static_cast<uint32_t>(alt) != 0) {
+                targetIp = alt;
+            }
+            Serial.printf("[SYNC] %s %s retry 2/2 ip=%s (prev code=%d %s, %lums)\n",
+                          method,
+                          fullPath.c_str(),
+                          targetIp.toString().c_str(),
+                          outHttpCode,
+                          outErr.c_str(),
+                          static_cast<unsigned long>(millis() - totalT0));
+        }
+
+        uint32_t attemptElapsed = 0;
+        bool ok = httpsRequestOnce(method,
+                                   host,
+                                   port,
+                                   fullPath,
+                                   targetIp,
+                                   reqBody,
+                                   outHttpCode,
+                                   outRespBody,
+                                   outErr,
+                                   attemptElapsed,
+                                   ioTimeoutMs);
+        if (ok) {
+            lastGoodIp_ = targetIp;
+            outElapsedMs = millis() - totalT0;
+            return true;
+        }
+
+        if (targetIp == lastGoodIp_) {
+            lastGoodIp_ = IPAddress(0, 0, 0, 0);
+        }
+        if (outHttpCode > 0 || shutdownRequested_) {
+            break;
+        }
+    }
+
+    outElapsedMs = millis() - totalT0;
+    return false;
+}
+
 bool CloudSync::syncBundle() {
     String localVer = store_.catalogVersion();
     String path = "/api/ingest/sync-bundle";
@@ -719,7 +888,7 @@ bool CloudSync::syncBundle() {
     uint32_t dt = 0;
 
     Serial.printf("[SYNC] GET sync-bundle start (heap=%u)\n", ESP.getFreeHeap());
-    bool ioOk = httpsRequest("GET", path, "", code, body, httpErr, dt, 18000);
+    bool ioOk = httpsRequest("GET", path, "", code, body, httpErr, dt, kSyncBundleIoTimeoutMs);
     if (!ioOk || code != 200) {
         if (code > 0 && httpErr.isEmpty()) {
             httpErr = body.length() > 80 ? body.substring(0, 80) : body;
@@ -785,7 +954,7 @@ bool CloudSync::uploadOnePending(const String& jsonBody,
     Serial.printf("[SYNC] POST rfid-scan start (len=%u, heap=%u)\n",
                   static_cast<unsigned>(jsonBody.length()),
                   ESP.getFreeHeap());
-    bool ioOk = httpsRequest("POST", "/api/ingest/rfid-scan", jsonBody, outHttpCode, resp, outErr, dt, 15000);
+    bool ioOk = httpsRequest("POST", "/api/ingest/rfid-scan", jsonBody, outHttpCode, resp, outErr, dt, kUploadIoTimeoutMs);
     if (!ioOk) {
         Serial.printf("[SYNC] POST rfid-scan failed (code=%d %s, %lums)\n",
                       outHttpCode, outErr.c_str(), static_cast<unsigned long>(dt));
