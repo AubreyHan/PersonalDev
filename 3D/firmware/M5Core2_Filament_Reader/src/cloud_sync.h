@@ -3,6 +3,7 @@
 #include "local_store.h"
 
 #include <Arduino.h>
+#include <IPAddress.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 
@@ -39,7 +40,18 @@ private:
                       String& outRespBody,
                       String& outErr,
                       uint32_t& outElapsedMs,
-                      uint32_t ioTimeoutMs = 15000);
+                      uint32_t ioTimeoutMs = 10000);
+    bool httpsRequestOnce(const char* method,
+                          const String& host,
+                          uint16_t port,
+                          const String& fullPath,
+                          const IPAddress& targetIp,
+                          const String& reqBody,
+                          int& outHttpCode,
+                          String& outRespBody,
+                          String& outErr,
+                          uint32_t& outElapsedMs,
+                          uint32_t ioTimeoutMs);
 
     LocalStore& store_;
     TaskHandle_t taskHandle_ = nullptr;
@@ -50,5 +62,10 @@ private:
     bool initialSyncedForLink_ = false;
     uint32_t nextInitialSyncRetryMs_ = 0;
     uint32_t nextUploadTryMs_ = 0;
-    uint32_t backoffMs_ = 3000;
+    uint32_t backoffMs_ = 2000;
+
+    static constexpr size_t kMaxCachedIps = 4;
+    IPAddress cachedIps_[kMaxCachedIps];
+    size_t cachedIpCount_ = 0;
+    IPAddress lastGoodIp_;
 };
