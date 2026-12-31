@@ -11,6 +11,8 @@ use crate::models::{FolderItem, TrashRuleConfig};
 pub struct AppConfig {
     pub folders: Vec<FolderItem>,
     pub trash_config: TrashRuleConfig,
+    #[serde(default)]
+    pub autostart_initialized: bool,
 }
 
 impl Default for AppConfig {
@@ -49,6 +51,7 @@ impl Default for AppConfig {
                 days_threshold: 0,
                 max_capacity_gb: 0,
             },
+            autostart_initialized: false,
         }
     }
 }

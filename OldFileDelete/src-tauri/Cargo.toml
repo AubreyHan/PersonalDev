@@ -1,6 +1,6 @@
 [package]
 name = "file-purger"
-version = "0.1.0"
+version = "0.1.1"
 description = "macOS Pure Status Bar Old File Purger"
 authors = ["aubreyhan"]
 edition = "2021"

@@ -1,7 +1,10 @@
 use std::fs;
-use tauri::AppHandle;
+use tauri::{menu::CheckMenuItem, AppHandle, Manager, Wry};
 
 use crate::core::autostart::{get_macos_autostart_status, set_macos_autostart};
+use crate::storage::ConfigStore;
+
+pub struct AutostartMenuState(pub CheckMenuItem<Wry>);
 
 #[tauri::command]
 pub fn get_autostart_status() -> Result<bool, String> {
@@ -9,8 +12,15 @@ pub fn get_autostart_status() -> Result<bool, String> {
 }
 
 #[tauri::command]
-pub fn set_autostart(enabled: bool) -> Result<bool, String> {
-    set_macos_autostart(enabled)
+pub fn set_autostart(app: AppHandle, enabled: bool) -> Result<bool, String> {
+    let result = set_macos_autostart(enabled);
+    if let Some(menu_state) = app.try_state::<AutostartMenuState>() {
+        let _ = menu_state.0.set_checked(get_macos_autostart_status());
+    }
+    if let Some(store) = app.try_state::<ConfigStore>() {
+        let _ = store.update_config(|c| c.autostart_initialized = true);
+    }
+    result
 }
 
 #[tauri::command]

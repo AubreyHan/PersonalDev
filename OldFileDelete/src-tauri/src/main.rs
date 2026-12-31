@@ -16,7 +16,10 @@ use tauri::{
 use tokio::sync::mpsc;
 
 use commands::*;
-use core::{spawn_hourly_heartbeat, FsEventsWatcher, TrashController, WaterfallEngine};
+use core::{
+    get_macos_autostart_status, is_installed_app_bundle, set_macos_autostart,
+    spawn_hourly_heartbeat, FsEventsWatcher, TrashController, WaterfallEngine,
+};
 use storage::ConfigStore;
 
 fn main() {
@@ -25,13 +28,35 @@ fn main() {
     tauri::Builder::default()
         .manage(store)
         .setup(|app| {
+            let store_state = app.state::<ConfigStore>();
+            let cfg = store_state.get_config();
+
+            if !cfg.autostart_initialized && is_installed_app_bundle() {
+                if !get_macos_autostart_status() {
+                    if let Err(err) = set_macos_autostart(true) {
+                        eprintln!("[FilePurger] Initial autostart registration failed: {err}");
+                    }
+                }
+                let _ = store_state.update_config(|c| c.autostart_initialized = true);
+            }
+
+            let autostart_enabled = get_macos_autostart_status();
+
             // Build Tray Menu items as required by specification:
             // 1. 打开主界面
-            // 2. ✓ 开机自启动
+            // 2. 开机自启动 (CheckMenuItem displays native checkmark when checked)
             // 3. 彻底卸载本应用
             // 4. 退出应用
             let open_i = MenuItem::with_id(app, "open", "打开主界面", true, None::<&str>)?;
-            let autostart_i = CheckMenuItem::with_id(app, "autostart", "✓ 开机自启动", true, true, None::<&str>)?;
+            let autostart_i = CheckMenuItem::with_id(
+                app,
+                "autostart",
+                "开机自启动",
+                true,
+                autostart_enabled,
+                None::<&str>,
+            )?;
+            app.manage(AutostartMenuState(autostart_i.clone()));
             let separator = PredefinedMenuItem::separator(app)?;
             let uninstall_i = MenuItem::with_id(app, "uninstall", "彻底卸载本应用", true, None::<&str>)?;
             let quit_i = MenuItem::with_id(app, "quit", "退出应用", true, None::<&str>)?;
@@ -52,11 +77,12 @@ fn main() {
             let icon = Image::from_bytes(icon_bytes)?;
 
             // Configure macOS pure menu bar tray icon (Left click directly opens popup menu)
+            let autostart_menu = autostart_i.clone();
             let _tray = TrayIconBuilder::with_id("main_tray")
                 .icon(icon)
                 .menu(&tray_menu)
                 .show_menu_on_left_click(true)
-                .on_menu_event(|app, event| {
+                .on_menu_event(move |app, event| {
                     match event.id.as_ref() {
                         "open" => {
                             if let Some(window) = app.get_webview_window("main") {
@@ -65,7 +91,17 @@ fn main() {
                             }
                         }
                         "autostart" => {
-                            println!("[FilePurger] Autostart menu clicked");
+                            let desired = autostart_menu
+                                .is_checked()
+                                .unwrap_or_else(|_| !get_macos_autostart_status());
+                            if let Err(err) = set_macos_autostart(desired) {
+                                eprintln!("[FilePurger] Failed to set autostart={desired}: {err}");
+                            }
+                            let actual = get_macos_autostart_status();
+                            let _ = autostart_menu.set_checked(actual);
+                            if let Some(store) = app.try_state::<ConfigStore>() {
+                                let _ = store.update_config(|c| c.autostart_initialized = true);
+                            }
                         }
                         "uninstall" => {
                             if let Some(window) = app.get_webview_window("main") {
@@ -86,8 +122,6 @@ fn main() {
             let (scan_tx, mut scan_rx) = mpsc::channel::<PathBuf>(32);
             let mut watcher = FsEventsWatcher::new(Duration::from_secs(3), scan_tx)?;
 
-            let store_state = app.state::<ConfigStore>();
-            let cfg = store_state.get_config();
             let watch_paths: Vec<PathBuf> = cfg
                 .folders
                 .iter()

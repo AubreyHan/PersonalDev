@@ -160,7 +160,7 @@ export const App: React.FC = () => {
         </nav>
 
         <div className="p-3 border-t border-black/10 dark:border-white/10 text-[11px] text-gray-400 flex items-center justify-between">
-          <span>FilePurger v0.1.0</span>
+          <span>FilePurger v0.1.1</span>
           <span className="inline-flex items-center gap-1 text-mac-success">
             <span className="w-1.5 h-1.5 rounded-full bg-mac-success animate-pulse" />
             0.0% CPU
