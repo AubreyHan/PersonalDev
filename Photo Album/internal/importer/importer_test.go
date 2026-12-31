@@ -103,7 +103,7 @@ func TestFullScenario(t *testing.T) {
 	e.in(t, "c/IMG_0003.JPG", "three", day(7), "")               // batch dup
 	e.in(t, "live/IMG_0004.HEIC", "heic4", day(6), "CID-AAAA-4") // live photo (MOV dated next day)
 	e.in(t, "live/IMG_0004.MOV", "mov4", day(7), "CID-AAAA-4")
-	e.in(t, "lp/IMG_0005.HEIC", "heic5", day(7), "") // live partial dup (paired by stem)
+	e.in(t, "lp/IMG_0005.HEIC", "heic5", day(7), "") // live partial dup: HEIC imported, MOV moved to duplicates
 	e.in(t, "lp/IMG_0005.MOV", "dupcontent", day(7), "")
 	e.in(t, "lr/IMG_0006.HEIC", "h6", day(5), "CID-BBBB-6") // live rename (MOV name taken)
 	e.in(t, "lr/IMG_0006.mov", "m6", day(5), "CID-BBBB-6")
@@ -133,6 +133,7 @@ func TestFullScenario(t *testing.T) {
 		"2026/2026-11/2026-11-06/", "2026/2026-11/2026-11-06/IMG_0004.HEIC", "2026/2026-11/2026-11-06/IMG_0004.MOV",
 		"2026/2026-11/2026-11-07/", "2026/2026-11/2026-11-07/IMG_0001.JPG", "2026/2026-11/2026-11-07/IMG_0002.JPG",
 		"2026/2026-11/2026-11-07/IMG_0002_2.jpg", "2026/2026-11/2026-11-07/IMG_0003.JPG",
+		"2026/2026-11/2026-11-07/IMG_0005.HEIC",
 		"2026/2026-11/2026-11-07/img_0002_1.jpg",
 	}
 	if got := tree(t, e.album); strings.Join(got, "\n") != strings.Join(wantAlbum, "\n") {
@@ -145,7 +146,7 @@ func TestFullScenario(t *testing.T) {
 		d + "a/", d + "a/IMG_0001.JPG",
 		d + "c/", d + "c/IMG_0003.JPG",
 		d + "copy.jpg",
-		d + "lp/", d + "lp/IMG_0005.HEIC", d + "lp/IMG_0005.MOV",
+		d + "lp/", d + "lp/IMG_0005.MOV",
 		"empty/", "notes.txt",
 	}
 	if got := tree(t, e.inbox); strings.Join(got, "\n") != strings.Join(wantInbox, "\n") {
@@ -164,7 +165,6 @@ func TestFullScenario(t *testing.T) {
 		"同名重复 | " + I("a/IMG_0001.JPG") + " | " + A("2026/2026-11/2026-11-07/IMG_0001.JPG"),
 		"本次重复 | " + I("c/IMG_0003.JPG") + " | " + A("2026/2026-11/2026-11-07/IMG_0003.JPG"),
 		"内容重复 | " + I("copy.jpg") + " | " + A("2025/2025-01/2025-01-01/IMG_9999.JPG"),
-		"Live Photo 部分重复 | " + I("lp/IMG_0005.HEIC") + " | -",
 		"Live Photo 部分重复 | " + I("lp/IMG_0005.MOV") + " | " + A("2025/2025-01/2025-01-01/IMG_9999.JPG"),
 		"Live Photo 同名改名 | " + I("lr/IMG_0006.HEIC") + " | " + A("2026/2026-11/2026-11-05/IMG_0006_1.HEIC"),
 		"Live Photo 同名改名 | " + I("lr/IMG_0006.mov") + " | " + A("2026/2026-11/2026-11-05/IMG_0006_1.mov"),
@@ -237,14 +237,23 @@ func TestFailureKeepsFileAndContinues(t *testing.T) {
 
 func entry(rel string) walk.Entry { return walk.Entry{Rel: rel} }
 
-func TestBuildUnitsAmbiguousStem(t *testing.T) {
-	mk := func(rel, cid string) *file {
-		return &file{Info: metadata.Info{ContentID: cid}, Entry: entry(rel)}
+func TestBuildUnitsAmbiguousStemAndFallbackGuards(t *testing.T) {
+	mk := func(rel, cid string, size int64, taken time.Time) *file {
+		return &file{
+			Info:  metadata.Info{ContentID: cid, Taken: taken},
+			Entry: walk.Entry{Rel: rel, Size: size},
+		}
 	}
 	files := []*file{
-		mk("x/IMG_1.HEIC", ""), mk("x/IMG_1.JPG", ""), mk("x/IMG_1.MOV", ""),
-		mk("y/A.heic", "C1"), mk("y/B.mov", "C1"), // paired by CID despite different names
-		mk("z/P.jpg", "C2"), mk("z/P.mov", "C3"), // conflicting CIDs: not paired
+		mk("a/IMG_7634.HEIC", "", 2_000_000, time.Date(2023, 6, 1, 10, 0, 0, 0, cst)),
+		mk("a/IMG_7634.MOV", "", 50*1024*1024, time.Date(2023, 6, 1, 10, 0, 0, 0, cst)), // > 30 MiB: NOT paired
+		mk("b/IMG_0303.HEIC", "", 2_000_000, time.Date(2023, 6, 1, 10, 0, 0, 0, cst)),
+		mk("b/IMG_0303.MOV", "", 4_000_000, time.Date(2026, 9, 30, 10, 0, 0, 0, cst)), // > 24h apart: NOT paired
+		mk("c/IMG_3117.HEIC", "", 2_000_000, time.Date(2024, 4, 4, 9, 11, 0, 0, cst)),
+		mk("c/IMG_3117.MOV", "", 3_000_000, time.Date(2024, 4, 4, 9, 11, 2, 0, cst)), // valid fallback pair
+		mk("x/IMG_1.HEIC", "", 0, time.Time{}), mk("x/IMG_1.JPG", "", 0, time.Time{}), mk("x/IMG_1.MOV", "", 0, time.Time{}),
+		mk("y/A.heic", "C1", 0, time.Time{}), mk("y/B.mov", "C1", 0, time.Time{}), // paired by CID despite different names
+		mk("z/P.jpg", "C2", 0, time.Time{}), mk("z/P.mov", "C3", 0, time.Time{}), // conflicting CIDs: not paired
 	}
 	units := buildUnits(files)
 	var got []string
@@ -255,18 +264,19 @@ func TestBuildUnitsAmbiguousStem(t *testing.T) {
 		}
 		got = append(got, strings.Join(names, "+"))
 	}
-	want := "x/IMG_1.HEIC|x/IMG_1.JPG|x/IMG_1.MOV|y/A.heic+y/B.mov|z/P.jpg|z/P.mov"
+	want := "a/IMG_7634.HEIC|a/IMG_7634.MOV|b/IMG_0303.HEIC|b/IMG_0303.MOV|c/IMG_3117.HEIC+c/IMG_3117.MOV|x/IMG_1.HEIC|x/IMG_1.JPG|x/IMG_1.MOV|y/A.heic+y/B.mov|z/P.jpg|z/P.mov"
 	if strings.Join(got, "|") != want {
-		t.Fatal(strings.Join(got, "|"))
+		t.Fatalf("got:\n%s\nwant:\n%s", strings.Join(got, "|"), want)
 	}
 }
 
-func TestImmediateDirCleanupAndM4V(t *testing.T) {
+func TestImmediateDirCleanupAndM4VAndHIF(t *testing.T) {
 	e := newEnv(t)
 	e.im.Indexer.Initial(context.Background())
 	e.in(t, "dir1/sub/1.jpg", "one", day(7), "")
 	put(t, e.inbox, "dir1/sub/.DS_Store", "junk")
 	e.in(t, "dir2/2.m4v", "two-m4v", day(7), "")
+	e.in(t, "dir2/HAN02662.HIF", "sony-hif", day(7), "")
 
 	origHash := e.im.Hash
 	dir1GoneBeforeDir2 := false
@@ -281,7 +291,7 @@ func TestImmediateDirCleanupAndM4V(t *testing.T) {
 	}
 
 	res, err := e.im.Run(context.Background(), time.Date(2026, 11, 7, 13, 0, 0, 0, cst))
-	if err != nil || res.Imported != 2 {
+	if err != nil || res.Imported != 3 {
 		t.Fatalf("res=%+v err=%v", res, err)
 	}
 	if !dir1GoneBeforeDir2 {
@@ -289,6 +299,85 @@ func TestImmediateDirCleanupAndM4V(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(e.album, "2026/2026-11/2026-11-07/2.m4v")); err != nil {
 		t.Fatalf("m4v not imported: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(e.album, "2026/2026-11/2026-11-07/HAN02662.HIF")); err != nil {
+		t.Fatalf("hif not imported: %v", err)
+	}
+}
+
+func TestPanoramicInsta360AndGoProMaxAtomicNoRename(t *testing.T) {
+	e := newEnv(t)
+	// Pre-populate an existing Insta360 clip with the same name but different content
+	// to verify strict no-rename protection.
+	put(t, e.album, "insta/2024/2024-05/2024-05-03/VID_20240503_151009_00_002.insv", "existing-different")
+	if err := e.im.Indexer.Initial(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	dInsta := time.Date(2024, 5, 3, 14, 53, 24, 0, cst)
+	dInstaNext := time.Date(2024, 5, 4, 0, 1, 0, 0, cst)
+	// 1. Insta360 pair + paired LRV: kept together in insta/2024/2024-05/2024-05-03/
+	e.in(t, "insta_src/VID_20240503_145324_00_001.insv", "insv0", dInsta, "")
+	e.in(t, "insta_src/VID_20240503_145324_10_001.insv", "insv1", dInstaNext, "") // different date on lens 10 must NOT split!
+	put(t, e.inbox, "insta_src/LRV_20240503_145324_11_001.lrv", "lrv1")
+	e.in(t, "insta_src/IMG_20240503_145500_00_004.insp", "insp4", dInsta, "")
+
+	// 2. Conflicting Insta360 pair: must NOT rename _1, move whole pair to duplicates/
+	e.in(t, "insta_conflict/VID_20240503_151009_00_002.insv", "new-002-00", dInsta, "")
+	e.in(t, "insta_conflict/VID_20240503_151009_10_002.insv", "new-002-10", dInsta, "")
+
+	// 3. GoPro MAX multi-chapter clip + paired GL*.LRV + GS*.THM -> gopro-max/2026/2026-11/2026-11-06/
+	dGP := time.Date(2026, 11, 6, 23, 55, 0, 0, cst)
+	dGPNext := time.Date(2026, 11, 7, 0, 5, 0, 0, cst)
+	e.in(t, "gp/GS010042.360", "gp-ch1", dGP, "")
+	e.in(t, "gp/GS020042.360", "gp-ch2", dGPNext, "") // chapter 02 across midnight stays with chapter 01!
+	put(t, e.inbox, "gp/GL010042.LRV", "gp-lrv1")
+	put(t, e.inbox, "gp/GS010042.THM", "gp-thm1")
+
+	// 4. Orphan regular GoPro Hero LRV/THM (no .360) must stay untouched in inbox!
+	put(t, e.inbox, "hero/GL010099.LRV", "hero-lrv")
+	put(t, e.inbox, "hero/GH010099.THM", "hero-thm")
+
+	start := time.Date(2026, 11, 7, 16, 0, 0, 0, cst)
+	res, err := e.im.Run(context.Background(), start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Imported != 8 || res.Duplicates != 2 || res.Failed != 0 {
+		t.Fatalf("res=%+v", res)
+	}
+
+	wantAlbum := []string{
+		"gopro-max/", "gopro-max/2026/", "gopro-max/2026/2026-11/", "gopro-max/2026/2026-11/2026-11-06/",
+		"gopro-max/2026/2026-11/2026-11-06/GL010042.LRV",
+		"gopro-max/2026/2026-11/2026-11-06/GS010042.360",
+		"gopro-max/2026/2026-11/2026-11-06/GS010042.THM",
+		"gopro-max/2026/2026-11/2026-11-06/GS020042.360",
+		"insta/", "insta/2024/", "insta/2024/2024-05/", "insta/2024/2024-05/2024-05-03/",
+		"insta/2024/2024-05/2024-05-03/IMG_20240503_145500_00_004.insp",
+		"insta/2024/2024-05/2024-05-03/LRV_20240503_145324_11_001.lrv",
+		"insta/2024/2024-05/2024-05-03/VID_20240503_145324_00_001.insv",
+		"insta/2024/2024-05/2024-05-03/VID_20240503_145324_10_001.insv",
+		"insta/2024/2024-05/2024-05-03/VID_20240503_151009_00_002.insv",
+	}
+	if got := tree(t, e.album); strings.Join(got, "\n") != strings.Join(wantAlbum, "\n") {
+		t.Fatalf("album:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(wantAlbum, "\n"))
+	}
+
+	d := "duplicates/20261107_160000/"
+	wantInbox := []string{
+		"duplicates/", d[:len(d)-1] + "/",
+		d + "insta_conflict/",
+		d + "insta_conflict/VID_20240503_151009_00_002.insv",
+		d + "insta_conflict/VID_20240503_151009_10_002.insv",
+		"hero/", "hero/GH010099.THM", "hero/GL010099.LRV",
+	}
+	if got := tree(t, e.inbox); strings.Join(got, "\n") != strings.Join(wantInbox, "\n") {
+		t.Fatalf("inbox:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(wantInbox, "\n"))
+	}
+	logb, _ := os.ReadFile(filepath.Join(e.inbox, "logs", "20261107.log"))
+	if !strings.Contains(string(logb), "全景 同名冲突（不改名）") {
+		t.Fatalf("expected panoramic conflict log, got:\n%s", logb)
 	}
 }
 
@@ -299,6 +388,7 @@ func TestWatchDirCopyModeAndSilentSkipOnRescan(t *testing.T) {
 		t.Fatal(err)
 	}
 	put(t, e.album, "2026/2026-11/2026-11-07/IMG_0001.JPG", "existing-diff-content")
+	put(t, e.album, "2026/2026-11/2026-11-07/IMG_3117.HEIC", "existing-live-heic")
 	if err := e.im.Indexer.Initial(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -307,9 +397,12 @@ func TestWatchDirCopyModeAndSilentSkipOnRescan(t *testing.T) {
 	// 1. sub/IMG_0001.JPG: same name in target date dir, different content -> copied as IMG_0001_1.JPG
 	// 2. sub/photo.jpg: brand new -> copied as photo.jpg
 	// 3. sub/z_dup_of_photo.jpg: same content in same batch -> silently skipped
+	// 4. sub/IMG_3117.HEIC + IMG_3117.MOV: partial Live Photo dup -> missing MOV is copied!
 	put(t, watch, "sub/IMG_0001.JPG", "watch-content-1")
 	put(t, watch, "sub/photo.jpg", "watch-content-2")
 	put(t, watch, "sub/z_dup_of_photo.jpg", "watch-content-2")
+	put(t, watch, "sub/IMG_3117.HEIC", "existing-live-heic")
+	put(t, watch, "sub/IMG_3117.MOV", "missing-live-mov")
 	e.im.ReadMeta = func(p string, _ *time.Location) (metadata.Info, error) {
 		return metadata.Info{Taken: day(7)}, nil
 	}
@@ -323,20 +416,20 @@ func TestWatchDirCopyModeAndSilentSkipOnRescan(t *testing.T) {
 		return origHash(p)
 	}
 
-	// First scan: copies IMG_0001_1.JPG and photo.jpg, keeps all source files in watchDir.
+	// First scan: copies IMG_0001_1.JPG, photo.jpg, and IMG_3117.MOV; keeps all source files in watchDir.
 	res1, err := e.im.Run(context.Background(), time.Date(2026, 11, 7, 14, 0, 0, 0, cst))
-	if err != nil || res1.Imported != 2 || res1.Duplicates != 0 || res1.Failed != 0 {
+	if err != nil || res1.Imported != 3 || res1.Duplicates != 0 || res1.Failed != 0 {
 		t.Fatalf("scan 1: %+v err=%v", res1, err)
 	}
-	if hashCalls != 3 {
-		t.Fatalf("expected 3 hash calls on scan 1, got %d", hashCalls)
+	if hashCalls != 5 {
+		t.Fatalf("expected 5 hash calls on scan 1, got %d", hashCalls)
 	}
-	for _, rel := range []string{"sub/IMG_0001.JPG", "sub/photo.jpg", "sub/z_dup_of_photo.jpg"} {
+	for _, rel := range []string{"sub/IMG_0001.JPG", "sub/photo.jpg", "sub/z_dup_of_photo.jpg", "sub/IMG_3117.HEIC", "sub/IMG_3117.MOV"} {
 		if _, err := os.Stat(filepath.Join(watch, rel)); err != nil {
 			t.Fatalf("source file %s was removed from watchDir: %v", rel, err)
 		}
 	}
-	for _, name := range []string{"IMG_0001.JPG", "IMG_0001_1.JPG", "photo.jpg"} {
+	for _, name := range []string{"IMG_0001.JPG", "IMG_0001_1.JPG", "photo.jpg", "IMG_3117.HEIC", "IMG_3117.MOV"} {
 		if _, err := os.Stat(filepath.Join(e.album, "2026/2026-11/2026-11-07", name)); err != nil {
 			t.Fatalf("album file %s missing: %v", name, err)
 		}
