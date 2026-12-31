@@ -19,13 +19,16 @@ const RetentionDays = 90
 
 // Conflict / result types.
 const (
-	TypeBatchDup    = "本次重复"
-	TypeSameNameDup = "同名重复"
-	TypeContentDup  = "内容重复"
-	TypeRenamed     = "同名改名"
-	TypeLivePartial = "Live Photo 部分重复"
-	TypeFailed      = "失败"
-	LivePrefix      = "Live Photo "
+	TypeBatchDup     = "本次重复"
+	TypeSameNameDup  = "同名重复"
+	TypeContentDup   = "内容重复"
+	TypeRenamed      = "同名改名"
+	TypeLivePartial  = "Live Photo 部分重复"
+	TypePanoConflict = "全景 同名冲突（不改名）"
+	TypePanoPartial  = "全景 部分重复"
+	TypeFailed       = "失败"
+	LivePrefix       = "Live Photo "
+	PanoPrefix       = "全景 "
 )
 
 // Skip reasons.
