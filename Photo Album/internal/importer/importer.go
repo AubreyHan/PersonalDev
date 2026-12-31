@@ -112,13 +112,20 @@ func (im *Importer) Run(ctx context.Context, start time.Time) (Result, error) {
 	}
 
 	// 3. Collect files and metadata in importDir (move mode).
-	entries, _, err := walk.Walk(im.ImportDir, walk.Options{ExcludeTop: ExcludeTop})
+	rawEntries, _, err := walk.Walk(im.ImportDir, walk.Options{
+		ExcludeTop:          ExcludeTop,
+		IncludePanoSidecars: true,
+	})
 	if err != nil {
 		return res, err
 	}
+	entries := dropOrphanSidecars(rawEntries)
 	files := make([]*file, 0, len(entries))
 	for _, e := range entries {
-		info, _ := im.ReadMeta(e.Abs, im.Loc)
+		var info metadata.Info
+		if !walk.IsPanoSidecar(e.Rel) {
+			info, _ = im.ReadMeta(e.Abs, im.Loc)
+		}
 		files = append(files, &file{Entry: e, Info: info})
 	}
 
@@ -246,7 +253,11 @@ func (sc *scan) fail(u unit, culprit *file, err error) {
 	for _, f := range u.files {
 		reason := err.Error()
 		if f != culprit {
-			reason = "Live Photo 另一半处理失败"
+			if u.panoDir != "" {
+				reason = "全景同组文件处理失败"
+			} else {
+				reason = "Live Photo 另一半处理失败"
+			}
 		}
 		sc.logf(importlog.TypeFailed, f.Abs, reason)
 		sc.failed++
@@ -254,7 +265,8 @@ func (sc *scan) fail(u unit, culprit *file, err error) {
 }
 
 // unitDate returns the capture date that decides the target directory: the
-// image's for a Live Photo, otherwise the file's; falls back to mtime.
+// image's for a Live Photo, the primary file's for a panoramic group, otherwise
+// the file's; falls back to mtime.
 func (sc *scan) unitDate(u unit) time.Time {
 	f := u.files[0]
 	if !f.Info.Taken.IsZero() {
@@ -311,11 +323,14 @@ func (sc *scan) process(u unit) error {
 	}
 
 	dateRel := DateDir(sc.unitDate(u))
+	if u.panoDir != "" {
+		dateRel = u.panoDir + "/" + dateRel
+	}
 	targetDir := sc.albumAbs(dateRel)
 	names := listNames(targetDir)
 
 	verdicts := make([]verdict, len(u.files))
-	anyDup, allDup, anyRename := false, true, false
+	anyDup, allDup, anyRename, anyNonDupRename := false, true, false, false
 	for i, f := range u.files {
 		v, err := sc.classify(f, sums[i], dateRel, names)
 		if err != nil {
@@ -326,12 +341,39 @@ func (sc *scan) process(u unit) error {
 			anyDup = true
 		} else {
 			allDup = false
+			anyNonDupRename = anyNonDupRename || v.rename
 		}
 		anyRename = anyRename || v.rename
 	}
 
+	// Panoramic files must never be renamed (breaks lens/chapter pairing in
+	// Insta360 Studio / GoPro Player); move conflicting group intact to duplicates.
+	if u.panoDir != "" && anyNonDupRename {
+		return sc.toDuplicates(u, verdicts, true, importlog.TypePanoConflict)
+	}
+	if allDup {
+		return sc.toDuplicates(u, verdicts, true, "")
+	}
 	if anyDup {
-		return sc.toDuplicates(u, verdicts, allDup)
+		// Partial duplicate (Live Photo or panoramic group): import non-duplicate
+		// member(s) into targetDir so unique media are never lost, and move only
+		// the duplicate member(s) to duplicates/.
+		var impFiles, dupFiles []*file
+		var impSums []string
+		var dupVerdicts []verdict
+		for i, f := range u.files {
+			if verdicts[i].dupType == "" {
+				impFiles = append(impFiles, f)
+				impSums = append(impSums, sums[i])
+			} else {
+				dupFiles = append(dupFiles, f)
+				dupVerdicts = append(dupVerdicts, verdicts[i])
+			}
+		}
+		if err := sc.importUnit(unit{files: impFiles, panoDir: u.panoDir}, impSums, dateRel, targetDir, names, anyNonDupRename); err != nil {
+			return err
+		}
+		return sc.toDuplicates(unit{files: dupFiles, live: u.live, panoDir: u.panoDir}, dupVerdicts, false, "")
 	}
 	return sc.importUnit(u, sums, dateRel, targetDir, names, anyRename)
 }
@@ -341,6 +383,7 @@ func (sc *scan) classify(f *file, sum, dateRel string, names map[string]string) 
 		return verdict{dupType: importlog.TypeBatchDup, ref: p}, nil
 	}
 	rename := false
+	conflictRef := ""
 	if actual, ok := names[strings.ToLower(f.name())]; ok {
 		rel := dateRel + "/" + actual
 		existing, err := sc.existingMD5(rel)
@@ -348,6 +391,7 @@ func (sc *scan) classify(f *file, sum, dateRel string, names map[string]string) 
 			return verdict{dupType: importlog.TypeSameNameDup, ref: sc.albumAbs(rel)}, nil
 		}
 		rename = true
+		conflictRef = sc.albumAbs(rel)
 	}
 	rel, ok, err := sc.im.Store.FindByMD5(sum)
 	if err != nil {
@@ -356,10 +400,10 @@ func (sc *scan) classify(f *file, sum, dateRel string, names map[string]string) 
 	if ok {
 		return verdict{dupType: importlog.TypeContentDup, ref: sc.albumAbs(rel)}, nil
 	}
-	return verdict{rename: rename}, nil
+	return verdict{rename: rename, ref: conflictRef}, nil
 }
 
-func (sc *scan) toDuplicates(u unit, vs []verdict, allDup bool) error {
+func (sc *scan) toDuplicates(u unit, vs []verdict, allDup bool, overrideType string) error {
 	stamp := sc.start.In(sc.im.Loc).Format("20060102_150405")
 	base := filepath.Join(sc.im.ImportDir, DuplicatesDir, stamp)
 	type moved struct{ from, to string }
@@ -387,6 +431,14 @@ func (sc *scan) toDuplicates(u unit, vs []verdict, allDup bool) error {
 		sc.dups++
 		typ, ref := vs[i].dupType, vs[i].ref
 		switch {
+		case overrideType != "":
+			typ = overrideType
+		case u.panoDir != "":
+			if allDup {
+				typ = importlog.PanoPrefix + typ
+			} else {
+				typ = importlog.TypePanoPartial
+			}
 		case !u.live:
 		case allDup:
 			typ = importlog.LivePrefix + typ
@@ -479,10 +531,11 @@ func (sc *scan) importUnit(u unit, sums []string, dateRel, targetDir string, nam
 // album (preserving source files in watchDir), while files whose MD5 already
 // exists in the album or the current scan are silently skipped.
 func (sc *scan) runWatch(ctx context.Context, watchDir string) error {
-	entries, _, err := walk.Walk(watchDir, walk.Options{})
+	rawEntries, _, err := walk.Walk(watchDir, walk.Options{IncludePanoSidecars: true})
 	if err != nil {
 		return err
 	}
+	entries := dropOrphanSidecars(rawEntries)
 	cached, err := sc.im.Store.AllWatchFiles()
 	if err != nil {
 		return err
@@ -515,7 +568,10 @@ func (sc *scan) runWatch(ctx context.Context, watchDir string) error {
 			sc.failed++
 			continue
 		}
-		info, _ := sc.im.ReadMeta(e.Abs, sc.im.Loc)
+		var info metadata.Info
+		if !walk.IsPanoSidecar(e.Rel) {
+			info, _ = sc.im.ReadMeta(e.Abs, sc.im.Loc)
+		}
 		var takenNs int64
 		if !info.Taken.IsZero() {
 			takenNs = info.Taken.UnixNano()
@@ -556,23 +612,46 @@ func (sc *scan) processWatchUnit(u unit, watchSums map[string]string) error {
 		sums[i] = watchSums[f.Rel]
 	}
 	dateRel := DateDir(sc.unitDate(u))
+	if u.panoDir != "" {
+		dateRel = u.panoDir + "/" + dateRel
+	}
 	targetDir := sc.albumAbs(dateRel)
 	names := listNames(targetDir)
 
-	anyDup, anyRename := false, false
+	anyDup, allDup, anyRename, anyNonDupRename := false, true, false, false
+	verdicts := make([]verdict, len(u.files))
 	for i, f := range u.files {
 		v, err := sc.classify(f, sums[i], dateRel, names)
 		if err != nil {
 			return err
 		}
+		verdicts[i] = v
 		if v.dupType != "" {
 			anyDup = true
+		} else {
+			allDup = false
+			anyNonDupRename = anyNonDupRename || v.rename
 		}
 		anyRename = anyRename || v.rename
 	}
-	if anyDup {
+	if allDup {
 		// Copy-watched directory: silently skip already-imported / duplicate files.
 		return nil
+	}
+	if u.panoDir != "" && anyNonDupRename {
+		// Panoramic files are never renamed; skip conflicting unit in watch mode.
+		return nil
+	}
+	if anyDup {
+		var impFiles []*file
+		var impSums []string
+		for i, f := range u.files {
+			if verdicts[i].dupType == "" {
+				impFiles = append(impFiles, f)
+				impSums = append(impSums, sums[i])
+			}
+		}
+		return sc.copyUnit(unit{files: impFiles, panoDir: u.panoDir}, impSums, dateRel, targetDir, names, anyNonDupRename)
 	}
 	return sc.copyUnit(u, sums, dateRel, targetDir, names, anyRename)
 }
