@@ -26,7 +26,7 @@ const (
 )
 
 var extKinds = map[string]Kind{
-	"jpg": KindImage, "jpeg": KindImage, "heic": KindImage, "heif": KindImage, "hif": KindImage,
+	"jpg": KindImage, "jpeg": KindImage, "heic": KindImage, "heif": KindImage, "hif": KindImage, "avif": KindImage,
 	"png": KindImage, "gif": KindImage, "webp": KindImage, "tif": KindImage, "tiff": KindImage,
 	"cr2": KindRaw, "cr3": KindRaw, "nef": KindRaw, "arw": KindRaw, "dng": KindRaw,
 	"raf": KindRaw, "orf": KindRaw, "rw2": KindRaw,
