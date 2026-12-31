@@ -235,6 +235,18 @@ func TestHEICAndSonyHIF(t *testing.T) {
 	if got := hifInfo.Taken.In(shanghai).Format("2006-01-02 15:04:05"); got != "2024-12-31 07:59:10" {
 		t.Fatalf("hif taken %s", got)
 	}
+
+	avifTiff := buildTIFF(nil, []tg{
+		asciiTag(tagDateTimeOriginal, "2025:10:28 08:31:08"),
+		asciiTag(tagOffsetTimeOrig, "+08:00"),
+	})
+	avifInfo, err := Read(write(t, "IMG_4052.AVIF", buildHEIFWithBrand("avif", avifTiff)), shanghai)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := avifInfo.Taken.In(shanghai).Format("2006-01-02 15:04:05"); got != "2025-10-28 08:31:08" {
+		t.Fatalf("avif taken %s", got)
+	}
 }
 
 func TestInsta360AndGoProMax360(t *testing.T) {
