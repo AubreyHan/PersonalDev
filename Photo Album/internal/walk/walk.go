@@ -20,14 +20,20 @@ const (
 	KindImage
 	KindRaw
 	KindVideo
+	KindInsta
+	KindGoPro360
+	KindPanoSidecar
 )
 
 var extKinds = map[string]Kind{
-	"jpg": KindImage, "jpeg": KindImage, "heic": KindImage, "heif": KindImage,
+	"jpg": KindImage, "jpeg": KindImage, "heic": KindImage, "heif": KindImage, "hif": KindImage,
 	"png": KindImage, "gif": KindImage, "webp": KindImage, "tif": KindImage, "tiff": KindImage,
 	"cr2": KindRaw, "cr3": KindRaw, "nef": KindRaw, "arw": KindRaw, "dng": KindRaw,
 	"raf": KindRaw, "orf": KindRaw, "rw2": KindRaw,
 	"mp4": KindVideo, "mov": KindVideo, "m4v": KindVideo,
+	"insv": KindInsta, "insp": KindInsta,
+	"360":  KindGoPro360,
+	"lrv":  KindPanoSidecar, "thm": KindPanoSidecar,
 }
 
 // KindOf returns the kind of a file name (extension match is case-insensitive).
@@ -36,8 +42,15 @@ func KindOf(name string) Kind {
 	return extKinds[strings.ToLower(ext)]
 }
 
-// Supported reports whether a file name has a supported extension.
-func Supported(name string) bool { return KindOf(name) != KindNone }
+// Supported reports whether a file name has a primary supported media extension
+// (excluding panoramic companion sidecars .lrv/.thm).
+func Supported(name string) bool {
+	k := KindOf(name)
+	return k != KindNone && k != KindPanoSidecar
+}
+
+// IsPanoSidecar reports whether name is a panoramic companion file (.lrv/.thm).
+func IsPanoSidecar(name string) bool { return KindOf(name) == KindPanoSidecar }
 
 // Skipped reports whether a directory entry name must be ignored: every name
 // starting with "@" or "." (QTS system folders, macOS metadata, our own data).
@@ -59,6 +72,10 @@ type Options struct {
 	ExcludeTop []string
 	// AllFiles includes files with unsupported extensions as well.
 	AllFiles bool
+	// IncludePanoSidecars includes .lrv/.thm companion files so callers can
+	// pair them with panoramic primaries (.insv/.360) or index them under
+	// panoramic archive directories.
+	IncludePanoSidecars bool
 	// OnSkipped, when set, is called for every skipped file (not directory).
 	OnSkipped func(abs string)
 }
@@ -107,7 +124,7 @@ func Walk(root string, opt Options) (entries []Entry, errs []error, err error) {
 		if !d.Type().IsRegular() {
 			return nil
 		}
-		if !opt.AllFiles && !Supported(name) {
+		if !opt.AllFiles && !Supported(name) && !(opt.IncludePanoSidecars && IsPanoSidecar(name)) {
 			return nil
 		}
 		info, e := d.Info()
