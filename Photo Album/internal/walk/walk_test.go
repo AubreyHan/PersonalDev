@@ -20,7 +20,7 @@ func touch(t *testing.T, root, rel string) {
 
 func TestKindOf(t *testing.T) {
 	cases := map[string]Kind{
-		"a.JPG": KindImage, "a.HeIc": KindImage, "k.HIF": KindImage, "b.CR3": KindRaw, "c.rw2": KindRaw,
+		"a.JPG": KindImage, "a.HeIc": KindImage, "k.HIF": KindImage, "l.AVIF": KindImage, "b.CR3": KindRaw, "c.rw2": KindRaw,
 		"d.MOV": KindVideo, "e.mp4": KindVideo, "i.M4V": KindVideo, "j.m4v": KindVideo,
 		"p.insv": KindInsta, "q.INSP": KindInsta, "r.360": KindGoPro360,
 		"s.LRV": KindPanoSidecar, "t.thm": KindPanoSidecar,
@@ -35,8 +35,8 @@ func TestKindOf(t *testing.T) {
 	if Supported("s.LRV") || Supported("t.thm") {
 		t.Fatal("panoramic sidecars should not count as standalone Supported()")
 	}
-	if !Supported("k.HIF") || !Supported("p.insv") || !Supported("q.insp") || !Supported("r.360") {
-		t.Fatal("hif/insv/insp/360 must be Supported()")
+	if !Supported("k.HIF") || !Supported("l.AVIF") || !Supported("p.insv") || !Supported("q.insp") || !Supported("r.360") {
+		t.Fatal("hif/avif/insv/insp/360 must be Supported()")
 	}
 }
 
