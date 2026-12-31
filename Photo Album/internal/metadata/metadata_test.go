@@ -99,8 +99,8 @@ func bx(typ string, parts ...[]byte) []byte {
 func u16(v uint16) []byte { b := make([]byte, 2); binary.BigEndian.PutUint16(b, v); return b }
 func u32(v uint32) []byte { b := make([]byte, 4); binary.BigEndian.PutUint32(b, v); return b }
 
-func buildHEIC(tiff []byte) []byte {
-	ftyp := bx("ftyp", []byte("heic"), u32(0), []byte("mif1heic"))
+func buildHEIFWithBrand(brand string, tiff []byte) []byte {
+	ftyp := bx("ftyp", []byte(brand), u32(0), []byte("mif1"+brand))
 	hdlr := bx("hdlr", u32(0), u32(0), []byte("pict"), make([]byte, 13))
 	infe := bx("infe", []byte{2, 0, 0, 0}, u16(1), u16(0), []byte("Exif"), []byte{0})
 	iinf := bx("iinf", u32(0), u16(1), infe)
@@ -114,6 +114,8 @@ func buildHEIC(tiff []byte) []byte {
 	meta = mkMeta(off)
 	return bytes.Join([][]byte{ftyp, meta, bx("mdat", payload)}, nil)
 }
+
+func buildHEIC(tiff []byte) []byte { return buildHEIFWithBrand("heic", tiff) }
 
 func buildMOV(mvhdSecs uint32, kv map[string]string) []byte {
 	mvhd := bx("mvhd", u32(0), u32(mvhdSecs), u32(mvhdSecs), make([]byte, 88))
@@ -204,7 +206,7 @@ func TestInvalidDateYieldsZero(t *testing.T) {
 	}
 }
 
-func TestHEIC(t *testing.T) {
+func TestHEICAndSonyHIF(t *testing.T) {
 	cid := "11112222-3333-4444-5555-666677778888"
 	tiff := buildTIFF([]tg{asciiTag(0x010F, "Apple")}, []tg{
 		asciiTag(tagDateTimeOriginal, "2025:12:31 23:00:00"),
@@ -220,6 +222,53 @@ func TestHEIC(t *testing.T) {
 	}
 	if info.ContentID != cid {
 		t.Fatalf("cid=%q", info.ContentID)
+	}
+
+	hifTiff := buildTIFF([]tg{asciiTag(0x010F, "SONY")}, []tg{
+		asciiTag(tagDateTimeOriginal, "2024:12:31 07:59:10"),
+		asciiTag(tagOffsetTimeOrig, "+08:00"),
+	})
+	hifInfo, err := Read(write(t, "HAN02662.HIF", buildHEIFWithBrand("heix", hifTiff)), shanghai)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := hifInfo.Taken.In(shanghai).Format("2006-01-02 15:04:05"); got != "2024-12-31 07:59:10" {
+		t.Fatalf("hif taken %s", got)
+	}
+}
+
+func TestInsta360AndGoProMax360(t *testing.T) {
+	// Insta360 .insv writes local wall-clock time into mvhd tagged as UTC.
+	// Recording at 22:30 local time must stay on 2024-05-03 (not shift +8h to 2024-05-04).
+	fakeUTC := time.Date(2024, 5, 3, 22, 30, 0, 0, time.UTC)
+	secs := uint32(fakeUTC.Sub(epoch1904) / time.Second)
+	insvInfo, err := Read(write(t, "VID_20240503_223000_00_001.insv", buildMOV(secs, nil)), shanghai)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := insvInfo.Taken.In(shanghai).Format("2006-01-02 15:04:05"); got != "2024-05-03 22:30:00" {
+		t.Fatalf("insv taken %s", got)
+	}
+
+	// Insta360 .insp uses JPEG EXIF and falls back to filename time if EXIF missing.
+	inspTiff := buildTIFF(nil, []tg{asciiTag(tagDateTimeOriginal, "2023:06:15 18:24:47")})
+	inspInfo, err := Read(write(t, "IMG_20230615_182447_00_003.insp", buildJPEG(inspTiff)), shanghai)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := inspInfo.Taken.In(shanghai).Format("2006-01-02 15:04:05"); got != "2023-06-15 18:24:47" {
+		t.Fatalf("insp taken %s", got)
+	}
+
+	// GoPro MAX .360 reads QuickTime mvhd creation time.
+	gpUTC := time.Date(2026, 11, 6, 20, 0, 0, 0, time.UTC)
+	gpSecs := uint32(gpUTC.Sub(epoch1904) / time.Second)
+	gpInfo, err := Read(write(t, "GS010042.360", buildMOV(gpSecs, nil)), shanghai)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := gpInfo.Taken.In(shanghai).Format("2006-01-02"); got != "2026-11-07" {
+		t.Fatalf("360 taken %s", got)
 	}
 }
 
