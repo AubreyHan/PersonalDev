@@ -5,6 +5,7 @@ package indexer
 import (
 	"context"
 	"log"
+	"strings"
 	"time"
 
 	"photo-album/internal/hashing"
@@ -12,6 +13,16 @@ import (
 	"photo-album/internal/store"
 	"photo-album/internal/walk"
 )
+
+// Panoramic top-level archive directories inside AlbumDir.
+const (
+	InstaDir    = "insta"
+	GoProMaxDir = "gopro-max"
+)
+
+func isPanoRel(rel string) bool {
+	return strings.HasPrefix(rel, InstaDir+"/") || strings.HasPrefix(rel, GoProMaxDir+"/")
+}
 
 // Indexer syncs the files table with the album directory.
 type Indexer struct {
@@ -40,12 +51,22 @@ func (ix *Indexer) Initial(ctx context.Context) error {
 func (ix *Indexer) Incremental(ctx context.Context) error { return ix.sync(ctx, false) }
 
 func (ix *Indexer) sync(ctx context.Context, progress bool) error {
-	entries, errs, err := walk.Walk(ix.AlbumDir, walk.Options{OnSkipped: func(abs string) { mover.CleanTemp(abs) }})
+	rawEntries, errs, err := walk.Walk(ix.AlbumDir, walk.Options{
+		IncludePanoSidecars: true,
+		OnSkipped:           func(abs string) { mover.CleanTemp(abs) },
+	})
 	if err != nil {
 		return err
 	}
 	for _, e := range errs {
 		log.Printf("indexer: %v", e)
+	}
+	entries := make([]walk.Entry, 0, len(rawEntries))
+	for _, e := range rawEntries {
+		if walk.IsPanoSidecar(e.Rel) && !isPanoRel(e.Rel) {
+			continue
+		}
+		entries = append(entries, e)
 	}
 	existing, err := ix.Store.AllFiles()
 	if err != nil {
