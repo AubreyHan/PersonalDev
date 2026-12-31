@@ -6,6 +6,8 @@ package metadata
 import (
 	"bytes"
 	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -21,6 +23,26 @@ type Info struct {
 
 // now is replaceable in tests.
 var now = time.Now
+
+var instaNameRe = regexp.MustCompile(`(?i)^(?:(?:PRO_)?(?:VID|IMG)|LRV)_(\d{8})_(\d{6})_\d{2}_\d+\.(?:insv|insp|lrv)$`)
+
+// ParseInstaFilenameTime extracts the camera local capture time encoded in
+// Insta360 filenames such as VID_20240503_145324_00_001.insv or
+// IMG_20230615_182447_00_003.insp.
+func ParseInstaFilenameTime(name string, loc *time.Location) (time.Time, bool) {
+	m := instaNameRe.FindStringSubmatch(filepath.Base(name))
+	if m == nil {
+		return time.Time{}, false
+	}
+	if loc == nil {
+		loc = time.Local
+	}
+	t, err := time.ParseInLocation("20060102_150405", m[1]+"_"+m[2], loc)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return t, valid(t)
+}
 
 // Read extracts metadata from path. loc is the NAS time zone, used for EXIF
 // times without an offset. Errors only indicate unreadable files; unknown or
@@ -40,7 +62,16 @@ func Read(path string, loc *time.Location) (Info, error) {
 	n, _ := f.ReadAt(head, 0)
 	head = head[:n]
 
-	if walk.KindOf(path) == walk.KindVideo || isQuickTime(head) && ftypBrand(f) != "crx " && !isHEIF(ftypBrand(f)) {
+	kind := walk.KindOf(path)
+	// Insta360 .insv writes local wall-clock time tagged as UTC in mvhd; prefer
+	// the local capture timestamp encoded in the camera filename when present.
+	if kind == walk.KindInsta && strings.EqualFold(filepath.Ext(path), ".insv") {
+		if t, ok := ParseInstaFilenameTime(path, loc); ok {
+			return Info{Taken: t}, nil
+		}
+	}
+
+	if kind == walk.KindVideo || kind == walk.KindGoPro360 || (isQuickTime(head) && ftypBrand(f) != "crx " && !isHEIF(ftypBrand(f))) {
 		q, err := readQuickTime(f, size)
 		if err != nil {
 			return Info{}, nil
@@ -69,9 +100,20 @@ func Read(path string, loc *time.Location) (Info, error) {
 		}
 	}
 	if err != nil {
+		if kind == walk.KindInsta {
+			if t, ok := ParseInstaFilenameTime(path, loc); ok {
+				return Info{Taken: t}, nil
+			}
+		}
 		return Info{}, nil
 	}
-	return Info{Taken: imageTime(fields, loc), ContentID: fields.ContentID}, nil
+	taken := imageTime(fields, loc)
+	if taken.IsZero() && kind == walk.KindInsta {
+		if t, ok := ParseInstaFilenameTime(path, loc); ok {
+			taken = t
+		}
+	}
+	return Info{Taken: taken, ContentID: fields.ContentID}, nil
 }
 
 func isQuickTime(head []byte) bool {
